@@ -15,8 +15,11 @@ pub mod content_store;
 pub mod device_store;
 pub mod friend_store;
 pub mod history_sync;
+pub mod identity_store;
 pub mod signal_store;
 
+/// `SCHEMA` runs on every open, so a new table needs no bump: an existing database gains it.
+/// Bump only for a change an existing database cannot absorb, which forces a reset.
 pub const CORE_SCHEMA_VERSION: i64 = 100;
 
 static OPEN_DB_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
@@ -264,6 +267,8 @@ impl DbHandle {
                  DELETE FROM device_identity;
                  DELETE FROM signal_local_identity;
                  DELETE FROM signal_identities;
+                 DELETE FROM verified_identities;
+                 DELETE FROM identity_change_notices;
                  DELETE FROM signal_prekeys;
                  DELETE FROM signal_signed_prekeys;
                  DELETE FROM signal_kyber_prekeys;
@@ -454,6 +459,18 @@ CREATE TABLE IF NOT EXISTS signal_local_identity (
 CREATE TABLE IF NOT EXISTS signal_identities (
     user_id TEXT NOT NULL PRIMARY KEY,
     identity_key BLOB NOT NULL
+);
+
+-- The identity key a friend was verified against. A row's key differing from the friend's
+-- current key in signal_identities is what makes them ChangedSinceVerified.
+CREATE TABLE IF NOT EXISTS verified_identities (
+    user_id TEXT NOT NULL PRIMARY KEY,
+    identity_key BLOB NOT NULL
+);
+
+-- Identity changes the user has not acknowledged yet.
+CREATE TABLE IF NOT EXISTS identity_change_notices (
+    user_id TEXT NOT NULL PRIMARY KEY
 );
 
 CREATE TABLE IF NOT EXISTS signal_prekeys (

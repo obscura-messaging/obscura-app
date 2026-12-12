@@ -17,8 +17,8 @@ use obscura_core::proto::server::{
     send_message_response, web_socket_frame,
 };
 use obscura_core::types::{
-    AttachmentRef, AuthState, ConnectionState, ConversationContent, EntryModel, FriendStatus,
-    LoginScenario, MediaType, ObscuraClientConfig,
+    AttachmentRef, AuthState, ConnectionState, ConversationContent, EntryModel, FriendIdentity,
+    FriendStatus, IdentityVerification, LoginScenario, MediaType, ObscuraClientConfig,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
 use obscura_core::{ObscuraClient, link_code_device_name, validate_username};
@@ -82,6 +82,7 @@ struct TestListener {
     pub auth_states: Mutex<Vec<AuthState>>,
     pub conn_states: Mutex<Vec<ConnectionState>>,
     pub friends_changes: Mutex<u32>,
+    pub identity_changes: Mutex<u32>,
     pub friend_requests_received: Mutex<u32>,
     pub models_received: Mutex<Vec<EntryModel>>,
     pub typing_events: Mutex<Vec<(String, bool)>>,
@@ -96,6 +97,9 @@ impl ClientEventListener for TestListener {
     }
     fn on_friends_changed(&self) {
         *self.friends_changes.lock().unwrap() += 1;
+    }
+    fn on_identity_changed(&self) {
+        *self.identity_changes.lock().unwrap() += 1;
     }
     fn on_friend_request_received(&self) {
         *self.friend_requests_received.lock().unwrap() += 1;
@@ -1241,6 +1245,147 @@ async fn crossed_friend_requests_and_pending_friend_replies_crash_recovery() {
             .unwrap()
             .contains(&bob_uid)
     );
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+fn friend_identity(harness: &ClientHarness, user_id: &str) -> FriendIdentity {
+    futures::executor::block_on(harness.client.get_friends())
+        .unwrap()
+        .into_iter()
+        .find(|f| f.user_id == user_id)
+        .expect("friend is listed")
+        .identity
+}
+
+#[tokio::test]
+async fn safety_numbers_verification_and_identity_change_after_peer_reset() {
+    let server = FakeServerTransport::default();
+    let alice = make_client(&server, "Alice", None);
+    let bob = make_client(&server, "Bob", None);
+    alice
+        .client
+        .register("alice".to_owned(), "pass123".to_owned())
+        .await
+        .unwrap();
+    bob.client
+        .register("bob".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    alice.client.connect().await.unwrap();
+    bob.client.connect().await.unwrap();
+    let alice_uid = alice.client.user_id().unwrap();
+    let bob_uid = bob.client.user_id().unwrap();
+
+    // Not a friend yet: no safety number, nothing to verify.
+    assert!(matches!(
+        alice.client.safety_number(bob_uid.clone()).await,
+        Err(ObscuraError::InvalidArgument { .. })
+    ));
+    assert!(matches!(
+        alice.client.mark_verified(bob_uid.clone()).await,
+        Err(ObscuraError::InvalidArgument { .. })
+    ));
+
+    alice
+        .client
+        .add_friend_by_code(bob.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        futures::executor::block_on(bob.client.get_friends())
+            .unwrap()
+            .iter()
+            .any(|f| f.user_id == alice_uid && f.status == FriendStatus::PendingReceived)
+    })
+    .await;
+    bob.client.accept_friend(alice_uid.clone()).await.unwrap();
+    wait_until(|| {
+        futures::executor::block_on(alice.client.get_friends())
+            .unwrap()
+            .iter()
+            .any(|f| f.user_id == bob_uid && f.status == FriendStatus::Accepted)
+    })
+    .await;
+
+    // Symmetric: Alice's view of Bob is Bob's view of Alice.
+    let alice_view = alice.client.safety_number(bob_uid.clone()).await.unwrap();
+    let bob_view = bob.client.safety_number(alice_uid.clone()).await.unwrap();
+    assert_eq!(alice_view.len(), 60);
+    assert!(alice_view.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(alice_view, bob_view);
+
+    // Trust on first use: a new friend is unverified and has no change to acknowledge.
+    assert_eq!(friend_identity(&alice, &bob_uid), FriendIdentity::default());
+    let friends_changes = *alice.listener.friends_changes.lock().unwrap();
+    alice.client.mark_verified(bob_uid.clone()).await.unwrap();
+    assert_eq!(
+        friend_identity(&alice, &bob_uid).verification,
+        IdentityVerification::Verified
+    );
+    assert_eq!(
+        *alice.listener.friends_changes.lock().unwrap(),
+        friends_changes + 1
+    );
+    // Verifying again changes nothing, so no event.
+    alice.client.mark_verified(bob_uid.clone()).await.unwrap();
+    assert_eq!(
+        *alice.listener.friends_changes.lock().unwrap(),
+        friends_changes + 1
+    );
+    assert_eq!(*alice.listener.identity_changes.lock().unwrap(), 0);
+
+    // Bob resets his account: same user id, new identity key.
+    bob.client.wipe_device().await.unwrap();
+    bob.client
+        .reset_account("bob".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    bob.client.connect().await.unwrap();
+    assert_eq!(bob.client.user_id().unwrap(), bob_uid);
+    bob.client
+        .add_friend_by_code(alice.client.friend_code().unwrap())
+        .await
+        .unwrap();
+
+    wait_until(|| *alice.listener.identity_changes.lock().unwrap() == 1).await;
+    assert_eq!(
+        friend_identity(&alice, &bob_uid),
+        FriendIdentity {
+            verification: IdentityVerification::ChangedSinceVerified,
+            unacknowledged_change: true,
+        }
+    );
+    let alice_new_view = alice.client.safety_number(bob_uid.clone()).await.unwrap();
+    assert_ne!(alice_new_view, alice_view);
+    assert_eq!(
+        alice_new_view,
+        bob.client.safety_number(alice_uid.clone()).await.unwrap()
+    );
+
+    // Acknowledging clears the notice but not the broken verification.
+    alice
+        .client
+        .acknowledge_identity_change(bob_uid.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        friend_identity(&alice, &bob_uid),
+        FriendIdentity {
+            verification: IdentityVerification::ChangedSinceVerified,
+            unacknowledged_change: false,
+        }
+    );
+
+    // Re-verifying binds to the new key; clearing returns to unverified.
+    alice.client.mark_verified(bob_uid.clone()).await.unwrap();
+    assert_eq!(
+        friend_identity(&alice, &bob_uid).verification,
+        IdentityVerification::Verified
+    );
+    alice.client.clear_verified(bob_uid.clone()).await.unwrap();
+    assert_eq!(friend_identity(&alice, &bob_uid), FriendIdentity::default());
 
     alice.client.shutdown().await;
     bob.client.shutdown().await;

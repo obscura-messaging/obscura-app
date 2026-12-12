@@ -36,9 +36,9 @@ pub use network::transport::{
 };
 pub use types::{
     AttachmentRef, AuthState, CaptureResult, ConnectionState, ConversationContent,
-    ConversationItem, DeviceInfo, EntryModel, Friend, FriendStatus, LinkRequest, LoginScenario,
-    MediaType, ObscuraClientConfig, ProfileItem, StoryItem, SubmissionResult, SubmissionStatus,
-    TypingState,
+    ConversationItem, DeviceInfo, EntryModel, Friend, FriendIdentity, FriendStatus,
+    IdentityVerification, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
+    StoryItem, SubmissionResult, SubmissionStatus, TypingState,
 };
 
 uniffi::setup_scaffolding!("obscura_core");
