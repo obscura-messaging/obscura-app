@@ -35,7 +35,7 @@ enum SharedContainer {
     /// items that do not name one, so the app's own identifier must be listed first or existing
     /// items move out from under the code that wrote them.
     ///
-    /// `nil` when the group is unavailable, which is exactly what both the kit and `KeychainSession`
+    /// `nil` when the group is unavailable, which is exactly what both the core and `KeychainSession`
     /// treat as "use the default group".
     static var keychainAccessGroup: String? { isAvailable ? appGroupId : nil }
 

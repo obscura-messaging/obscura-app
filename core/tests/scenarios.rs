@@ -183,6 +183,8 @@ struct FakeServerState {
     /// Fire `on_open` inside `open_websocket`, before it returns, as a
     /// platform socket may.
     open_synchronously: bool,
+    /// Runs while an attachment download is being served.
+    on_attachment_get: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Clone, Default)]
@@ -732,6 +734,9 @@ impl Transport for FakeServerTransport {
                     let Some(bytes) = st.attachments.get(id).cloned() else {
                         return Ok(json_resp(404, json!({"error": "not found"})));
                     };
+                    if let Some(hook) = st.on_attachment_get.clone() {
+                        hook();
+                    }
                     HttpResponse {
                         status: 200,
                         body: bytes,
@@ -892,12 +897,29 @@ fn make_client(
     device_name: &str,
     cache_dir: Option<String>,
 ) -> ClientHarness {
+    make_client_with_clock(server, device_name, cache_dir, Arc::new(wall_clock_ms))
+}
+
+fn wall_clock_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+fn make_client_with_clock(
+    server: &FakeServerTransport,
+    device_name: &str,
+    cache_dir: Option<String>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+) -> ClientHarness {
     open_client(
         server,
         device_name,
         cache_dir,
         Arc::new(MemorySessionStorage::default()),
         None,
+        clock,
     )
 }
 
@@ -907,6 +929,7 @@ fn open_client(
     cache_dir: Option<String>,
     storage: Arc<MemorySessionStorage>,
     database_path: Option<String>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> ClientHarness {
     let logger = Arc::new(TestLogger::default());
     let listener = Arc::new(TestListener::default());
@@ -915,7 +938,7 @@ fn open_client(
     } else {
         vec![]
     };
-    let client = ObscuraClient::open(
+    let client = ObscuraClient::open_with_clock(
         ObscuraClientConfig {
             api_url: "https://obscura.test".to_owned(),
             database_path,
@@ -927,6 +950,7 @@ fn open_client(
         Arc::new(server.clone()) as Arc<dyn Transport>,
         Arc::clone(&logger) as Arc<dyn ObscuraLogger>,
         Arc::clone(&listener) as Arc<dyn ClientEventListener>,
+        clock,
     )
     .unwrap();
     ClientHarness {
@@ -1924,6 +1948,7 @@ async fn restore_connects_only_when_foregrounded() {
         None,
         Arc::clone(&storage),
         Some(db.clone()),
+        Arc::new(wall_clock_ms),
     );
     first
         .client
@@ -1939,6 +1964,7 @@ async fn restore_connects_only_when_foregrounded() {
         None,
         Arc::clone(&storage),
         Some(db.clone()),
+        Arc::new(wall_clock_ms),
     );
     background.client.app_backgrounded();
     assert!(background.client.restore_persisted_session().await);
@@ -1960,7 +1986,14 @@ async fn restore_connects_only_when_foregrounded() {
     background.client.shutdown().await;
     drop(background);
 
-    let foreground = open_client(&server, "Alice", None, storage, Some(db));
+    let foreground = open_client(
+        &server,
+        "Alice",
+        None,
+        storage,
+        Some(db),
+        Arc::new(wall_clock_ms),
+    );
     assert!(foreground.client.restore_persisted_session().await);
     assert_eq!(
         foreground.client.connection_state(),
@@ -2103,4 +2136,108 @@ async fn drain_notice_ranks_pix_over_message_over_friend_request() {
     for c in [alice, bob, carol, dave] {
         c.client.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn attachment_that_expires_during_download_leaves_no_cached_file() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+    let bob_cache = temp.path().join("bob_cache");
+
+    // Bob's clock runs at real time plus an offset the server can move.
+    let offset = Arc::new(AtomicI64::new(0));
+    let bob_offset = Arc::clone(&offset);
+    let alice = make_client(&server, "Alice", None);
+    let bob = make_client_with_clock(
+        &server,
+        "Bob",
+        Some(bob_cache.to_string_lossy().into_owned()),
+        Arc::new(move || wall_clock_ms() + bob_offset.load(Ordering::SeqCst)),
+    );
+
+    alice
+        .client
+        .register("alice".to_owned(), "pass123".to_owned())
+        .await
+        .unwrap();
+    bob.client
+        .register("bob".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    alice.client.connect().await.unwrap();
+    bob.client.connect().await.unwrap();
+    let alice_uid = alice.client.user_id().unwrap();
+    let bob_uid = bob.client.user_id().unwrap();
+
+    alice
+        .client
+        .add_friend_by_code(bob.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_friends())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    bob.client.accept_friend(alice_uid).await.unwrap();
+    wait_until(|| {
+        futures::executor::block_on(alice.client.get_friends())
+            .unwrap()
+            .first()
+            .is_some_and(|f| f.status == FriendStatus::Accepted)
+    })
+    .await;
+
+    let src = temp.path().join("photo.jpg");
+    std::fs::write(
+        &src,
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
+    alice
+        .client
+        .send_capture(
+            src.to_string_lossy().into_owned(),
+            MediaType::Photo,
+            String::new(),
+            None,
+            5,
+            vec![bob_uid],
+            false,
+        )
+        .await
+        .unwrap();
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_messages())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    let pix_id = bob.client.get_messages().await.unwrap()[0].id.clone();
+
+    // While the server serves the download, Bob's clock passes the 30-day
+    // limit, as if the sweep ran and purged this pix mid-download.
+    let hook_offset = Arc::clone(&offset);
+    server.state.lock().unwrap().on_attachment_get = Some(Arc::new(move || {
+        hook_offset.store(31 * 24 * 60 * 60 * 1000, Ordering::SeqCst);
+    }));
+
+    let result = bob.client.download_attachment_to_cache(pix_id).await;
+    assert!(
+        result.is_err(),
+        "an expired entry must not return a cached path"
+    );
+    let leftover: Vec<_> = std::fs::read_dir(&bob_cache)
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        leftover.is_empty(),
+        "decrypted media left in the cache: {leftover:?}"
+    );
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
 }

@@ -39,7 +39,7 @@ use crate::types::{
     AuthState, CaptureResult, ConnectionState, ConversationItem, DeviceInfo, EntryModel, Friend,
     FriendStatus, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
     StoredAttachment, StoryItem, SubmissionResult, SubmissionStatus, TypingState,
-    clamp_future_timestamp,
+    clamp_future_timestamp, display_duration_from_wire,
 };
 use crate::wire::codec::{self, PayloadDisposition, payload_disposition};
 use crate::wire::friend_code;
@@ -806,6 +806,23 @@ impl ObscuraClient {
             .download_decrypted_attachment(&att.id, &att.content_key, &att.nonce)
             .await?;
         let written = attachment::write_cached(&dir, &att.id, &data)?;
+
+        // The entry may have expired, and the sweep may already have purged
+        // this id, while the download was in flight. Nothing would remove a
+        // file written after that purge, so check again and remove it here.
+        let now = (self.clock)();
+        let eid = entry_id.clone();
+        let still_live = self
+            .db
+            .read(move |conn| content_store::get_attachment(conn, &eid, now))
+            .await?
+            .is_some();
+        if !still_live {
+            attachment::purge_cached(&dir, &att.id);
+            return Err(ObscuraError::invalid_arg(format!(
+                "Entry {entry_id} expired during download"
+            )));
+        }
         Ok(written.to_string_lossy().into_owned())
     }
 
@@ -2316,7 +2333,7 @@ fn store_decrypted_in_tx(
                             att.as_ref(),
                             (!pix.caption.is_empty()).then_some(pix.caption),
                             (!pix.caption_meta.is_empty()).then_some(pix.caption_meta),
-                            pix.display_duration_secs as i32,
+                            display_duration_from_wire(pix.display_duration_secs),
                             None,
                         );
                         content_store::insert_conversation(ctx.conn, &item, Some(&att))?;

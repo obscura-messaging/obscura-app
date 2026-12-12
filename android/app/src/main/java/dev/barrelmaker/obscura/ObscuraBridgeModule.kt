@@ -471,8 +471,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getFriendCode(promise: Promise) {
-        // Delegates rather than re-encoding. The format is the kit's (`FriendCode`), it is what
-        // `addFriendByCode` decodes on the other side, and it is covered by the kit's tests — a
+        // Delegates rather than re-encoding. The format is the core's (`wire::friend_code`), it is what
+        // `addFriendByCode` decodes on the other side, and it is covered by the core's tests — a
         // second copy here was one edit away from producing codes this app could not read back.
         promise.settle("FRIEND_CODE_ERROR") { requireClient().friendCode() }
     }
@@ -480,8 +480,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun addFriendByCode(code: String, promise: Promise) {
         // Delegates rather than re-decoding, and this direction was the strictly worse copy:
-        // the kit additionally normalises url-safe base64 and rejects a code whose fields are
-        // present but empty. Both halves of the format now live in `FriendCode`, where the
+        // the core additionally normalises url-safe base64 and rejects a code whose fields are
+        // present but empty. Both halves of the format live in the core's `wire::friend_code`, where the
         // tests are.
         promise.settle("ADD_FRIEND_ERROR") {
             requireClient().addFriendByCode(code)

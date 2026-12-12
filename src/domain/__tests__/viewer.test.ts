@@ -17,6 +17,13 @@ describe('displayMs', () => {
     expect(displayMs(0)).toBe(5_000);
     expect(displayMs(undefined)).toBe(5_000);
   });
+
+  it('uses the default for a negative or non-finite duration', () => {
+    expect(displayMs(-1)).toBe(5_000);
+    expect(displayMs(-2_147_483_648)).toBe(5_000);
+    expect(displayMs(Number.NaN)).toBe(5_000);
+    expect(displayMs(Number.POSITIVE_INFINITY)).toBe(5_000);
+  });
 });
 
 describe('stepViewer', () => {

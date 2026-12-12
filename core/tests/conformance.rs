@@ -10,8 +10,8 @@ use obscura_core::proto::client::{
     LinkCode, LinkEnvelope, PixMessage, client_message::Payload,
 };
 use obscura_core::types::{
-    ConversationKind, Friend, FriendIdentity, FriendStatus, MediaType, ObscuraClientConfig,
-    TypingState,
+    ConversationKind, Friend, FriendIdentity, FriendStatus, MAX_DISPLAY_DURATION_SECS, MediaType,
+    ObscuraClientConfig, TypingState, display_duration_from_wire,
 };
 use obscura_core::wire::{codec, friend_code, typing::TypingTracker, uuid_codec};
 use prost::Message as _;
@@ -517,4 +517,18 @@ fn friend_code_uuid_attachment_typing_and_config_validation() {
             ("bob".to_owned(), false),
         ]
     );
+}
+
+#[test]
+fn display_duration_from_wire_is_bounded_and_never_negative() {
+    assert_eq!(display_duration_from_wire(0), 0);
+    assert_eq!(display_duration_from_wire(7), 7);
+    let max = MAX_DISPLAY_DURATION_SECS as i32;
+    assert_eq!(
+        display_duration_from_wire(MAX_DISPLAY_DURATION_SECS + 1),
+        max
+    );
+    // Above i32::MAX an `as i32` cast would wrap to a negative duration.
+    assert_eq!(display_duration_from_wire(u32::MAX), max);
+    assert_eq!(display_duration_from_wire(i32::MAX as u32 + 1), max);
 }
