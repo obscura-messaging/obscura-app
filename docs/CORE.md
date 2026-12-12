@@ -48,6 +48,24 @@ via UniFFI avoids maintaining two parallel protocol, storage, and protobuf stack
   through the `devices` directory means an account reset (`POST /v1/users/reset`)
   atomically drops all stale sessions and old device entries for that user and
   notifies `identityChanged(userId)`.
+- **Trust on first use, explicit verification, never blocking:** As in Signal,
+  the first identity key seen for a user is trusted, and a later change is
+  accepted rather than refused. An account reset is the only way to recover a
+  lost primary and legitimately changes the key; refusing it would stop
+  delivery both ways until the user acted, and blocking prompts teach users to
+  tap through them. Instead, the decrypt transaction that replaces the key also
+  records a notice, and the core emits `on_identity_changed` after `COMMIT`,
+  so the change is never silent. Users who compare safety numbers mark a
+  friend verified against the current key, so a later change shows as
+  `ChangedSinceVerified` rather than quietly re-trusting. That state is derived
+  from the verified and current keys, never stored, so it cannot disagree with
+  them.
+- **Account-level safety numbers:** Because every device shares the account's
+  identity key, a safety number is computed per user, from each user's id and
+  identity key with Signal's fingerprint format. It stays the same as devices
+  are linked and unlinked and changes exactly when the account is reset.
+  Verification is local to each device and is not synced: a linked device
+  verifies for itself.
 - **Targeted bundle fetches:** Fetching a prekey bundle consumes a one-time EC
   and Kyber prekey on the server. Once a user has entries in `devices`, the
   sender fetches bundles only for devices missing a local session (`GET /v1/keys/{userId}/devices/{deviceId}`)
