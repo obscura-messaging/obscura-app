@@ -5,12 +5,12 @@ import ObscuraCore
 final class BridgeLogger: ObscuraLogger, @unchecked Sendable {
     func log(_ message: String) { NSLog("[ObscuraCore] %@", message) }
     func log(message: String) { log(message) }
-    func decryptFailed(sourceUserId: String, reason: String) { log("decrypt failed from \(sourceUserId): \(reason)") }
-    func ackFailed(envelopeId: String, reason: String) { log("ack failed \(envelopeId): \(reason)") }
+    func decryptFailed(reason: String) { log("decrypt failed: \(reason)") }
+    func ackFailed(reason: String) { log("ack failed: \(reason)") }
     func tokenRefreshFailed(attempt: Int32, reason: String) { log("token refresh failed (\(attempt)): \(reason)") }
     func preKeySyncFailed(reason: String) { log("prekey sync failed: \(reason)") }
-    func identityChanged(userId: String) { log("identity changed: \(userId)") }
-    func sessionEstablishFailed(userId: String, reason: String) { log("session establish failed \(userId): \(reason)") }
+    func identityChanged() { log("identity changed for a peer") }
+    func sessionEstablishFailed(reason: String) { log("session establish failed: \(reason)") }
     func databaseError(store: String, operation: String, reason: String) { log("db error \(store).\(operation): \(reason)") }
 }
 

@@ -74,13 +74,11 @@ export async function sendCapture(
   toStory: boolean,
 ): Promise<string[]> {
   const { path, mediaType, caption, captionMeta, displayDuration } = capture;
-  // Photos are resized natively; video is uploaded as recorded.
+  // Photos are re-encoded natively, which drops the camera's EXIF (location, device). A failed
+  // resize fails the send rather than uploading the original file with that metadata.
   const resized =
     mediaType === 'photo'
-      ? await Obscura.resizeImage(path, PHOTO_MAX_DIMENSION, PHOTO_QUALITY).catch(e => {
-          logError('resize', e);
-          return null;
-        })
+      ? await Obscura.resizeImage(path, PHOTO_MAX_DIMENSION, PHOTO_QUALITY)
       : null;
   const result = await Obscura.sendCapture({
     path: resized?.path ?? path,

@@ -124,8 +124,17 @@ describe('sendCapture', () => {
     expect(bridge.__calls.filter(c => c === 'downloadAttachment')).toHaveLength(1);
   });
 
-  it('falls back to the original path if resizeImage fails, and supports capture helpers', async () => {
-    bridge.__failNext('resizeImage', 'STORAGE_ERROR');
+  it('fails the send and keeps the capture when resizeImage fails, never uploading the original', async () => {
+    bridge.__failNext('resizeImage', 'RESIZE_ERROR');
+
+    await expect(sendCapture(CAPTURE, [BOB], true)).rejects.toMatchObject({ code: 'RESIZE_ERROR' });
+    expect(bridge.__calls).not.toContain('sendCapture');
+    expect(bridge.deletedFiles).not.toContain(CAPTURE.path);
+    expect(await Obscura.getMessages()).toEqual([]);
+    expect(await Obscura.getStories()).toEqual([]);
+  });
+
+  it('supports capture helpers', async () => {
     bridge.__failNext('deleteFile', 'STORAGE_ERROR');
 
     expect(await sendCapture(CAPTURE, [BOB], false)).toEqual([]);

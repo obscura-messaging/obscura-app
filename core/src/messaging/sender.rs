@@ -145,10 +145,7 @@ impl MessageSender {
 
             for user_id in &pending {
                 if !is_uuid(user_id) {
-                    settled.insert(
-                        user_id.clone(),
-                        vec![rejected(user_id, format!("Invalid user ID: {user_id}"))],
-                    );
+                    settled.insert(user_id.clone(), vec![rejected(user_id, "Invalid user ID")]);
                     continue;
                 }
                 match self.session_targets(user_id).await {
@@ -180,8 +177,7 @@ impl MessageSender {
                             }
                         }
                         if let Some(e) = prep_err {
-                            self.logger
-                                .session_establish_failed(user_id.clone(), e.to_string());
+                            self.logger.session_establish_failed(e.to_string());
                             settled.insert(user_id.clone(), vec![rejected(user_id, e.to_string())]);
                             continue;
                         }
@@ -189,8 +185,7 @@ impl MessageSender {
                         batch_submissions.extend(subs);
                     }
                     Err(e) => {
-                        self.logger
-                            .session_establish_failed(user_id.clone(), e.to_string());
+                        self.logger.session_establish_failed(e.to_string());
                         settled.insert(user_id.clone(), vec![rejected(user_id, e.to_string())]);
                     }
                 }
@@ -363,10 +358,9 @@ impl MessageSender {
             Ok(val) => {
                 let bundle = PeerBundle::try_from(val)?;
                 if bundle.device_id != device_id {
-                    return Err(ObscuraError::protocol(format!(
-                        "Bundle for {device_id} names device {}",
-                        bundle.device_id
-                    )));
+                    return Err(ObscuraError::protocol(
+                        "Bundle names a different device than was requested",
+                    ));
                 }
                 Ok(Some(bundle))
             }

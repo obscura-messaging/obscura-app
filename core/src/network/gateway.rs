@@ -401,7 +401,7 @@ impl GatewayInner {
             }
         };
         let Some(web_socket_frame::Payload::EnvelopeBatch(batch)) = frame.payload else {
-            (self.log)(format!("GATEWAY invalid server frame: {:?}", frame.payload));
+            (self.log)("GATEWAY invalid server frame (not an envelope batch)".to_owned());
             self.fail_socket(
                 generation,
                 ObscuraError::protocol("Unexpected gateway frame"),

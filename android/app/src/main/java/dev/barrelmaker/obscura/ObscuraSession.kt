@@ -66,12 +66,12 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
     val logger: ObscuraLogger = this
 
     override fun log(message: String) { Log.d(TAG, message) }
-    override fun decryptFailed(sourceUserId: String, reason: String) { Log.w(TAG, "decrypt failed from $sourceUserId: $reason") }
-    override fun ackFailed(envelopeId: String, reason: String) { Log.w(TAG, "ack failed $envelopeId: $reason") }
+    override fun decryptFailed(reason: String) { Log.w(TAG, "decrypt failed: $reason") }
+    override fun ackFailed(reason: String) { Log.w(TAG, "ack failed: $reason") }
     override fun tokenRefreshFailed(attempt: Int, reason: String) { Log.e(TAG, "token refresh failed ($attempt): $reason") }
     override fun preKeySyncFailed(reason: String) { Log.w(TAG, "prekey sync failed: $reason") }
-    override fun identityChanged(userId: String) { Log.w(TAG, "identity changed: $userId") }
-    override fun sessionEstablishFailed(userId: String, reason: String) { Log.w(TAG, "session establish failed $userId: $reason") }
+    override fun identityChanged() { Log.w(TAG, "identity changed for a peer") }
+    override fun sessionEstablishFailed(reason: String) { Log.w(TAG, "session establish failed: $reason") }
     override fun databaseError(store: String, operation: String, reason: String) { Log.e(TAG, "db error $store.$operation: $reason") }
 
     override fun onConnectionStateChanged(state: ConnectionState) {
