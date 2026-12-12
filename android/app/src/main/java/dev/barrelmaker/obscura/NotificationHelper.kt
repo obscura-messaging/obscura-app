@@ -9,17 +9,14 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import uniffi.obscura_core.GenericNotice
 
 /**
- * Single place that turns generic text into a local notification.
+ * Single place that turns a core [GenericNotice] into a local notification.
  *
  * Privacy invariant — enforced here, never relaxed: the title and body are
- * ONLY ever generic ("Obscura" / "New pix" / "New message"). No sender,
- * no content, no conversation/IDs in the visible notification or its extras.
- *
- * Used by BOTH delivery paths so the UX is identical regardless of transport:
- *   - [ObscuraMessagingService] (FCM silent-push drain, when the process was dead)
- *   - [ObscuraBridgeModule] (live envelope loop, when the process is alive in background)
+ * ONLY ever the generic copy mapped from [GenericNotice]. No sender, no
+ * content, no conversation/IDs in the visible notification or its extras.
  *
  * Fixed NOTIFICATION_ID means repeat posts replace rather than stack — no spam.
  */
@@ -44,9 +41,15 @@ object NotificationHelper {
         }
     }
 
-    /** Post the generic notification. [text] MUST be hardcoded generic text only. */
-    fun postGeneric(context: Context, text: String) {
+    private fun text(notice: GenericNotice): String = when (notice) {
+        GenericNotice.NEW_PIX -> "New pix"
+        GenericNotice.NEW_MESSAGE -> "New message"
+        GenericNotice.NEW_FRIEND_REQUEST -> "New friend request"
+    }
+
+    fun postGeneric(context: Context, notice: GenericNotice) {
         ensureChannel(context)
+        val text = text(notice)
 
         // Deep link just opens the app — NO conversationId, NO sender in extras.
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
