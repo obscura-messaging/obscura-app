@@ -1,6 +1,7 @@
 import { nextPeerTypingState, notifyTyping, sendChatMessage } from '../chat';
 import { loadSession, resetSession, useStore } from '../store';
 import { Obscura, type Friend } from '../../native/ObscuraModule';
+import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
 import { getJsLog } from '../../utils/log';
 
@@ -12,6 +13,7 @@ const BOB: Friend = {
   userId: '22222222-2222-4222-8222-222222222222',
   username: 'bob',
   status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
 };
 
 beforeEach(() => {

@@ -1,9 +1,26 @@
 import type { DeviceRole } from './session';
 
+/** Whether this device's user compared safety numbers with a friend; derived by the kit from keys. */
+export type IdentityVerification = 'unverified' | 'verified' | 'changedSinceVerified';
+
+/** A friend's identity trust on this device. Never synced to linked devices. */
+export interface FriendIdentity {
+  verification: IdentityVerification;
+  /** Their identity key changed and the user has not acknowledged it. */
+  unacknowledgedChange: boolean;
+}
+
+/** Trust on first use: how every friend starts. */
+export const UNVERIFIED_IDENTITY: FriendIdentity = Object.freeze({
+  verification: 'unverified',
+  unacknowledgedChange: false,
+});
+
 export interface Friend {
   userId: string;
   username: string;
   status: 'pending_sent' | 'pending_received' | 'accepted';
+  identity: FriendIdentity;
 }
 
 export function isAccepted(friend: Friend): boolean {

@@ -10,11 +10,21 @@ import {
   type DirectMessageItem,
   type PixItem,
 } from '../chats';
-import type { Friend } from '../friends';
+import { UNVERIFIED_IDENTITY, type Friend } from '../friends';
 
 const ME = 'uMe';
-const BOB: Friend = { userId: 'uBob', username: 'bob', status: 'accepted' };
-const CAROL: Friend = { userId: 'uCarol', username: 'carol', status: 'accepted' };
+const BOB: Friend = {
+  userId: 'uBob',
+  username: 'bob',
+  status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
+};
+const CAROL: Friend = {
+  userId: 'uCarol',
+  username: 'carol',
+  status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
+};
 
 function msg(
   id: string,

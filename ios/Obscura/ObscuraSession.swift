@@ -9,7 +9,7 @@ final class BridgeLogger: ObscuraLogger, @unchecked Sendable {
     func ackFailed(envelopeId: String, reason: String) { log("ack failed \(envelopeId): \(reason)") }
     func tokenRefreshFailed(attempt: Int32, reason: String) { log("token refresh failed (\(attempt)): \(reason)") }
     func preKeySyncFailed(reason: String) { log("prekey sync failed: \(reason)") }
-    func identityChanged(userId: String) { log("identity changed: \(userId)") }
+    func identityChanged(userId: String) { log("a peer identity changed") }
     func sessionEstablishFailed(userId: String, reason: String) { log("session establish failed \(userId): \(reason)") }
     func databaseError(store: String, operation: String, reason: String) { log("db error \(store).\(operation): \(reason)") }
 }
@@ -38,6 +38,7 @@ final class ObscuraSession: ClientEventListener {
     var onConnectionChanged: ((ConnectionState) -> Void)?
     var onAuthChanged: ((AuthState) -> Void)?
     var onFriendsListChanged: (() -> Void)?
+    var onIdentityChangedCallback: (() -> Void)?
     var onMessageReceivedCallback: ((EntryModel) -> Void)?
     var onPeerTypingChangedCallback: ((String, Bool) -> Void)?
     var onAppStateChanged: ((Bool) -> Void)?
@@ -193,6 +194,10 @@ final class ObscuraSession: ClientEventListener {
 
     nonisolated func onFriendsChanged() {
         Task { @MainActor in self.onFriendsListChanged?() }
+    }
+
+    nonisolated func onIdentityChanged() {
+        Task { @MainActor in self.onIdentityChangedCallback?() }
     }
 
     nonisolated func onFriendRequestReceived() {}

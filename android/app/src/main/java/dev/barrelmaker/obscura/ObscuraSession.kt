@@ -38,6 +38,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         fun onConnectionChanged(state: ConnectionState)
         fun onAuthStateChanged(state: AuthState)
         fun onFriendsChanged()
+        fun onIdentityChanged()
         fun onMessageReceived(model: EntryModel)
         fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean)
         fun onPushToken(token: String)
@@ -70,7 +71,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
     override fun ackFailed(envelopeId: String, reason: String) { Log.w(TAG, "ack failed $envelopeId: $reason") }
     override fun tokenRefreshFailed(attempt: Int, reason: String) { Log.e(TAG, "token refresh failed ($attempt): $reason") }
     override fun preKeySyncFailed(reason: String) { Log.w(TAG, "prekey sync failed: $reason") }
-    override fun identityChanged(userId: String) { Log.w(TAG, "identity changed: $userId") }
+    override fun identityChanged(userId: String) { Log.w(TAG, "a peer identity changed") }
     override fun sessionEstablishFailed(userId: String, reason: String) { Log.w(TAG, "session establish failed $userId: $reason") }
     override fun databaseError(store: String, operation: String, reason: String) { Log.e(TAG, "db error $store.$operation: $reason") }
 
@@ -84,6 +85,10 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
 
     override fun onFriendsChanged() {
         sink?.onFriendsChanged()
+    }
+
+    override fun onIdentityChanged() {
+        sink?.onIdentityChanged()
     }
 
     override fun onFriendRequestReceived() {

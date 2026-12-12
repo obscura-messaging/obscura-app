@@ -10,6 +10,7 @@ import { toPath } from '../../utils/files';
 import { resetSession, useStore } from '../store';
 import { signInAs } from './support';
 import { Obscura, type Friend } from '../../native/ObscuraModule';
+import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
 
 const bridge = getFakeBridge();
@@ -19,11 +20,13 @@ const BOB: Friend = {
   userId: '22222222-2222-4222-8222-222222222222',
   username: 'bob',
   status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
 };
 const CAROL: Friend = {
   userId: '33333333-3333-4333-8333-333333333333',
   username: 'carol',
   status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
 };
 const CAPTURE: Capture = {
   path: '/fake/capture.jpg',

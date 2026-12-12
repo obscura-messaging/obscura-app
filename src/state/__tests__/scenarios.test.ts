@@ -15,6 +15,7 @@ import { logIn, linkThisDevice } from '../login';
 import { sendCapture, type Capture } from '../sendMedia';
 import { activityPreview, chatTimeline, friendActivities } from '../../domain/chats';
 import type { Friend } from '../../native/ObscuraModule';
+import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
 import { role } from './support';
 
@@ -26,6 +27,7 @@ const BOB: Friend = {
   userId: '22222222-2222-4222-8222-222222222222',
   username: 'bob',
   status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
 };
 
 beforeEach(() => {
@@ -60,11 +62,18 @@ describe('Scenario 1: device relink + friend handshake', () => {
 
     await addFriend('obscura:friend:bob-code');
     expect(useStore.getState().friends).toEqual([
-      expect.objectContaining({ status: 'pending_sent' }),
+      expect.objectContaining({ status: 'pending_sent', identity: UNVERIFIED_IDENTITY }),
     ]);
 
     const pendingId = useStore.getState().friends[0].userId;
-    bridge.__setFriends([{ userId: pendingId, username: 'bob', status: 'pending_received' }]);
+    bridge.__setFriends([
+      {
+        userId: pendingId,
+        username: 'bob',
+        status: 'pending_received',
+        identity: UNVERIFIED_IDENTITY,
+      },
+    ]);
     await acceptFriend(pendingId);
     expect(useStore.getState().friends[0].status).toBe('accepted');
 

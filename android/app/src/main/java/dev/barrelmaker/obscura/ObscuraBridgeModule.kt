@@ -15,6 +15,7 @@ import uniffi.obscura_core.DeviceInfo
 import uniffi.obscura_core.EntryModel
 import uniffi.obscura_core.Friend
 import uniffi.obscura_core.FriendStatus
+import uniffi.obscura_core.IdentityVerification
 import uniffi.obscura_core.LinkRequest
 import uniffi.obscura_core.LoginScenario
 import uniffi.obscura_core.MediaType
@@ -35,6 +36,7 @@ private enum class BridgeEvent(val type: String) {
     APP_STATE_CHANGED("appStateChanged"),
     LAUNCHED_FROM("launchedFrom"),
     FRIENDS_CHANGED("friendsChanged"),
+    IDENTITY_CHANGED("identityChanged"),
     MESSAGE_RECEIVED("messageReceived"),
     TYPING_CHANGED("typingChanged"),
     PUSH_TOKEN_RECEIVED("pushTokenReceived"),
@@ -64,6 +66,12 @@ private fun FriendStatus.toJsString(): String = when (this) {
     FriendStatus.PENDING_SENT -> "pending_sent"
     FriendStatus.PENDING_RECEIVED -> "pending_received"
     FriendStatus.ACCEPTED -> "accepted"
+}
+
+private fun IdentityVerification.toJsString(): String = when (this) {
+    IdentityVerification.UNVERIFIED -> "unverified"
+    IdentityVerification.VERIFIED -> "verified"
+    IdentityVerification.CHANGED_SINCE_VERIFIED -> "changedSinceVerified"
 }
 
 private fun MediaType.toJsString(): String = when (this) {
@@ -154,6 +162,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             }
         }
         override fun onFriendsChanged() = emit(BridgeEvent.FRIENDS_CHANGED)
+        override fun onIdentityChanged() = emit(BridgeEvent.IDENTITY_CHANGED)
         override fun onMessageReceived(model: EntryModel) =
             emit(BridgeEvent.MESSAGE_RECEIVED) { putString("model", model.toJsString()) }
         override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) =
@@ -480,6 +489,37 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    // ─── Safety numbers ─────────────────────────────────────────────────────
+
+    @ReactMethod
+    fun getSafetyNumber(userId: String, promise: Promise) {
+        promise.settle("SAFETY_NUMBER_ERROR") { requireClient().safetyNumber(userId) }
+    }
+
+    @ReactMethod
+    fun markVerified(userId: String, promise: Promise) {
+        promise.settle("VERIFY_ERROR") {
+            requireClient().markVerified(userId)
+            null
+        }
+    }
+
+    @ReactMethod
+    fun clearVerified(userId: String, promise: Promise) {
+        promise.settle("VERIFY_ERROR") {
+            requireClient().clearVerified(userId)
+            null
+        }
+    }
+
+    @ReactMethod
+    fun acknowledgeIdentityChange(userId: String, promise: Promise) {
+        promise.settle("ACKNOWLEDGE_ERROR") {
+            requireClient().acknowledgeIdentityChange(userId)
+            null
+        }
+    }
+
     // ─── Signals ────────────────────────────────────────────────────────────
 
     @ReactMethod
@@ -752,6 +792,10 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             putString("userId", f.userId)
             putString("username", f.username)
             putString("status", status)
+            putMap("identity", Arguments.createMap().apply {
+                putString("verification", f.identity.verification.toJsString())
+                putBoolean("unacknowledgedChange", f.identity.unacknowledgedChange)
+            })
         }
 
     // ─────────────────────────────────────────────────────────────────────────────────────────

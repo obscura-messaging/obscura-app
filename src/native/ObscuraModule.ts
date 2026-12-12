@@ -2,7 +2,7 @@ import { NativeEventEmitter, TurboModuleRegistry, type TurboModule } from 'react
 import { parseCaptionMeta, type CaptionMeta } from '../domain/caption';
 import type { ConversationItem, DirectMessageItem, PixItem } from '../domain/chats';
 import type { DeviceInfo } from '../domain/devices';
-import type { Friend, ProfileItem } from '../domain/friends';
+import type { Friend, FriendIdentity, IdentityVerification, ProfileItem } from '../domain/friends';
 import type { MediaAttachment, MediaType, StoryItem } from '../domain/viewer';
 
 export type {
@@ -11,6 +11,8 @@ export type {
   DeviceInfo,
   DirectMessageItem,
   Friend,
+  FriendIdentity,
+  IdentityVerification,
   MediaAttachment,
   MediaType,
   PixItem,
@@ -145,6 +147,12 @@ export interface ObscuraBridge extends TurboModule, EventModule {
   getFriendCode(): Promise<string>;
   addFriendByCode(code: string): Promise<void>;
   getFriends(): Promise<Friend[]>;
+  /** The 60-digit safety number with a friend; rejects `INVALID_ARGUMENT` before any session with them. */
+  getSafetyNumber(userId: string): Promise<string>;
+  /** Binds verification to the friend's current identity key, and acknowledges any change to it. */
+  markVerified(userId: string): Promise<void>;
+  clearVerified(userId: string): Promise<void>;
+  acknowledgeIdentityChange(userId: string): Promise<void>;
 
   getMessages(): Promise<RawConversationItem[]>;
   sendMessage(peerUserId: string, content: string): Promise<string>;
@@ -256,6 +264,8 @@ export type ObscuraEvent =
   | { type: 'appStateChanged'; state: AppLifecycleState }
   | { type: 'launchedFrom'; screen: string }
   | { type: 'friendsChanged' }
+  /** A user's identity key changed; content-free, so re-read friends. */
+  | { type: 'identityChanged' }
   | { type: 'messageReceived'; model: EntryModel }
   | { type: 'typingChanged'; peerUserId: string; typing: boolean }
   | { type: 'pushTokenReceived'; token: string };

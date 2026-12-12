@@ -4,6 +4,7 @@
  */
 
 import { serializeCaptionMeta, type CaptionMeta } from '../../domain/caption';
+import { UNVERIFIED_IDENTITY, type FriendIdentity } from '../../domain/friends';
 import type {
   AuthState,
   CaptureRequest,
@@ -66,6 +67,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
   private linkCode: string | null = null;
   private linkWait: { resolve: () => void; reject: (e: Error) => void } | null = null;
   private seq = 1_700_000_000_000;
+  private safetyNumbers = new Map<string, string>();
 
   constructor(opts: FakeBridgeOptions = {}) {
     if (opts.userId) this.userId = opts.userId;
@@ -284,6 +286,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
     this.stories = [];
     this.profiles = [];
     this.friends = [];
+    this.safetyNumbers.clear();
     this.__setConnectionState('disconnected');
     this.__setAuthState('loggedOut');
   }
@@ -371,13 +374,59 @@ export class FakeObscuraBridge implements ObscuraBridge {
       const [userId, username] = code.split(':');
       this.__setFriends([
         ...this.friends,
-        { userId, username: username ?? userId, status: 'pending_sent' },
+        {
+          userId,
+          username: username ?? userId,
+          status: 'pending_sent',
+          identity: UNVERIFIED_IDENTITY,
+        },
       ]);
     });
   }
 
   getFriends(): Promise<Friend[]> {
     return this.step('getFriends', () => [...this.friends]);
+  }
+
+  /** Like the kit: a number only for a friend whose identity key is known (see `__setIdentityKnown`). */
+  getSafetyNumber(userId: string): Promise<string> {
+    return this.step('getSafetyNumber', () => {
+      const number = this.safetyNumbers.get(userId);
+      if (!this.friends.some(f => f.userId === userId) || number === undefined) {
+        throw rejection('INVALID_ARGUMENT', 'No identity key is known for this user yet');
+      }
+      return number;
+    });
+  }
+  markVerified(userId: string): Promise<void> {
+    return this.step('markVerified', () => {
+      if (!this.safetyNumbers.has(userId)) {
+        throw rejection('INVALID_ARGUMENT', 'No identity key is known for this user yet');
+      }
+      this.updateIdentity(userId, () => ({
+        verification: 'verified',
+        unacknowledgedChange: false,
+      }));
+    });
+  }
+  clearVerified(userId: string): Promise<void> {
+    return this.step('clearVerified', () =>
+      this.updateIdentity(userId, identity => ({ ...identity, verification: 'unverified' })),
+    );
+  }
+  acknowledgeIdentityChange(userId: string): Promise<void> {
+    return this.step('acknowledgeIdentityChange', () =>
+      this.updateIdentity(userId, identity => ({ ...identity, unacknowledgedChange: false })),
+    );
+  }
+
+  private updateIdentity(userId: string, update: (identity: FriendIdentity) => FriendIdentity) {
+    if (!this.friends.some(f => f.userId === userId)) {
+      throw rejection('INVALID_ARGUMENT', 'Not a friend');
+    }
+    this.__setFriends(
+      this.friends.map(f => (f.userId === userId ? { ...f, identity: update(f.identity) } : f)),
+    );
   }
   sendTyping(_peerUserId: string): Promise<void> {
     return this.step('sendTyping', () => {});
@@ -587,6 +636,27 @@ export class FakeObscuraBridge implements ObscuraBridge {
     this.friends = friends;
     this.__emit({ type: 'friendsChanged' });
   }
+  /** A session with `userId` was set up, so their identity key and safety number are known. */
+  __setIdentityKnown(userId: string, safetyNumber: string): void {
+    this.safetyNumbers.set(userId, safetyNumber);
+  }
+  /** Like the kit when a peer resets their account: a new number, a notice, and `identityChanged`. */
+  __changeIdentity(userId: string, safetyNumber: string): void {
+    this.safetyNumbers.set(userId, safetyNumber);
+    this.friends = this.friends.map(f =>
+      f.userId === userId
+        ? {
+            ...f,
+            identity: {
+              verification:
+                f.identity.verification === 'unverified' ? 'unverified' : 'changedSinceVerified',
+              unacknowledgedChange: true,
+            },
+          }
+        : f,
+    );
+    this.__emit({ type: 'identityChanged' });
+  }
   __setAuthState(state: AuthState): void {
     this.authState = state;
     this.__emit({ type: 'authStateChanged', state });
@@ -617,6 +687,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
     this.stories = [];
     this.profiles = [];
     this.friends = [];
+    this.safetyNumbers.clear();
     this.devices = [];
     this.__calls.length = 0;
     this.__approved.length = 0;
