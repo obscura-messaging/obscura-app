@@ -158,6 +158,7 @@ private class LiveListener : ClientEventListener {
     override fun onConnectionStateChanged(state: ConnectionState) {}
     override fun onAuthStateChanged(state: AuthState) {}
     override fun onFriendsChanged() {}
+    override fun onIdentityChanged() {}
     override fun onFriendRequestReceived() { friendRequests.incrementAndGet() }
     override fun onMessageReceived(model: EntryModel) { models += model }
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}

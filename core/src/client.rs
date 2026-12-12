@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::{AuthManager, Credentials, TokenStatus};
-use crate::crypto::{attachment, link, prekeys};
+use crate::crypto::{attachment, link, prekeys, safety_number};
 use crate::error::ObscuraError;
 use crate::lifecycle::{AppLifecycle, GenericNotice, Lifecycle, Link, PushDrainOutcome};
 use crate::media;
@@ -32,7 +32,9 @@ use crate::store::content_store::{self, FriendReplyAction, PendingFriendReply};
 use crate::store::device_store::{self, LocalDevice};
 use crate::store::friend_store::{self, FriendList};
 use crate::store::signal_store::SignalStore;
-use crate::store::{DbContext, DbHandle, EffectDispatcher, PostCommitEffect, history_sync};
+use crate::store::{
+    DbContext, DbHandle, EffectDispatcher, PostCommitEffect, history_sync, identity_store,
+};
 use crate::types::{
     AuthState, CaptureResult, ConnectionState, ConversationItem, DeviceInfo, EntryModel, Friend,
     FriendStatus, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
@@ -627,6 +629,51 @@ impl ObscuraClient {
         Ok(())
     }
 
+    /// The 60-digit safety number with friend `user_id`; both sides compute the same one.
+    /// Fails with `InvalidArgument` until a session with any of their devices has been set up.
+    pub async fn safety_number(&self, user_id: String) -> Result<String, ObscuraError> {
+        let self_creds = self.auth.require_credentials()?;
+        let uid = user_id.clone();
+        let (local_key, remote_key) = self
+            .db
+            .read(move |conn| {
+                require_friend(conn, &uid)?;
+                let (local, _) = SignalStore::get_local_identity(conn)?
+                    .ok_or_else(|| ObscuraError::storage("Identity not initialized"))?;
+                let remote = identity_store::identity_key(conn, &uid)?.ok_or_else(|| {
+                    ObscuraError::invalid_arg("No identity key is known for this user yet")
+                })?;
+                Ok((*local.identity_key(), remote))
+            })
+            .await?;
+        crate::runtime::spawn_blocking(move || {
+            safety_number::safety_number(&self_creds.user_id, &local_key, &user_id, &remote_key)
+        })
+        .await
+        .map_err(|e| ObscuraError::storage(e.to_string()))?
+    }
+
+    /// Records that the user compared safety numbers with `user_id` and they matched. Verification
+    /// is bound to the current identity key, so a later change makes it `ChangedSinceVerified`.
+    pub async fn mark_verified(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::mark_verified)
+            .await
+    }
+
+    pub async fn clear_verified(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::clear_verified)
+            .await
+    }
+
+    /// Dismisses the notice that `user_id`'s identity key changed.
+    pub async fn acknowledge_identity_change(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::acknowledge_change)
+            .await
+    }
+
     pub async fn get_messages(&self) -> Result<Vec<ConversationItem>, ObscuraError> {
         self.db.read(content_store::get_messages).await
     }
@@ -1119,6 +1166,7 @@ impl ObscuraClient {
                     "IDENTITY changed for a peer; sessions with its devices dropped",
                 );
                 logger_for_eff.identity_changed();
+                listener_for_eff.on_identity_changed();
             }
             PostCommitEffect::FriendsChanged => {
                 listener_for_eff.on_friends_changed();
@@ -2138,6 +2186,24 @@ impl ObscuraClient {
         self.auth.require_credentials()
     }
 
+    /// Applies a local trust change to friend `user_id`. Trust lives only on this device, so
+    /// nothing is synced; `on_friends_changed` fires when the friend's `identity` changed.
+    async fn update_identity(
+        &self,
+        user_id: String,
+        update: fn(&rusqlite::Connection, &str) -> Result<bool, ObscuraError>,
+    ) -> Result<(), ObscuraError> {
+        self.db
+            .write_tx(move |ctx| {
+                require_friend(ctx.conn, &user_id)?;
+                if update(ctx.conn, &user_id)? {
+                    ctx.push_effect(PostCommitEffect::FriendsChanged);
+                }
+                Ok(())
+            })
+            .await
+    }
+
     async fn require_primary(&self) -> Result<Credentials, ObscuraError> {
         let creds = self.require_fresh_token().await?;
         if !self.is_primary().await? {
@@ -2489,6 +2555,13 @@ fn apply_friend_list_sync_in_tx(
             friends: decoded_friends.unwrap_or_default(),
         },
     )
+}
+
+fn require_friend(conn: &rusqlite::Connection, user_id: &str) -> Result<(), ObscuraError> {
+    match friend_store::get(conn, user_id)? {
+        Some(_) => Ok(()),
+        None => Err(ObscuraError::invalid_arg("Not a friend")),
+    }
 }
 
 fn dedup_peers(peers: &[String], self_user_id: &str) -> Vec<String> {

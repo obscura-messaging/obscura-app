@@ -7,15 +7,36 @@ import {
   removeFriendPrompt,
   sendButtonLabel,
   sendOutcomeToast,
+  UNVERIFIED_IDENTITY,
   type Friend,
   type ProfileItem,
 } from '../friends';
 
 const ME = 'uMe';
-const BOB: Friend = { userId: 'uBob', username: 'bob', status: 'accepted' };
-const CAROL: Friend = { userId: 'uCarol', username: 'carol', status: 'accepted' };
-const DAVE: Friend = { userId: 'uDave', username: 'dave', status: 'pending_received' };
-const SENT: Friend = { userId: 'uEve', username: 'eve', status: 'pending_sent' };
+const BOB: Friend = {
+  userId: 'uBob',
+  username: 'bob',
+  status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
+};
+const CAROL: Friend = {
+  userId: 'uCarol',
+  username: 'carol',
+  status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
+};
+const DAVE: Friend = {
+  userId: 'uDave',
+  username: 'dave',
+  status: 'pending_received',
+  identity: UNVERIFIED_IDENTITY,
+};
+const SENT: Friend = {
+  userId: 'uEve',
+  username: 'eve',
+  status: 'pending_sent',
+  identity: UNVERIFIED_IDENTITY,
+};
 
 const identity = { myUserId: ME, myUsername: 'me', friends: [BOB, CAROL, DAVE] };
 

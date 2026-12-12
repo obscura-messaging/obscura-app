@@ -40,6 +40,7 @@ private final class NoopListener: ClientEventListener, @unchecked Sendable {
     func onConnectionStateChanged(state: ConnectionState) {}
     func onAuthStateChanged(state: AuthState) {}
     func onFriendsChanged() {}
+    func onIdentityChanged() {}
     func onFriendRequestReceived() {}
     func onMessageReceived(model: EntryModel) {}
     func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {}

@@ -42,6 +42,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         fun onConnectionChanged(state: ConnectionState)
         fun onAuthStateChanged(state: AuthState)
         fun onFriendsChanged()
+        fun onIdentityChanged()
         fun onMessageReceived(model: EntryModel)
         fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean)
         fun onPushToken(token: String)
@@ -89,6 +90,10 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
 
     override fun onFriendsChanged() {
         sink?.onFriendsChanged()
+    }
+
+    override fun onIdentityChanged() {
+        sink?.onIdentityChanged()
     }
 
     /** Notices come from [onPushWake]'s drain outcome, not per event. */

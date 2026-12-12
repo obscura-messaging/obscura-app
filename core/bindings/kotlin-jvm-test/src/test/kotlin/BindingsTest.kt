@@ -62,6 +62,7 @@ private class RecordingListener : ClientEventListener {
     override fun onConnectionStateChanged(state: ConnectionState) { connStates += state }
     override fun onAuthStateChanged(state: AuthState) { authStates += state }
     override fun onFriendsChanged() {}
+    override fun onIdentityChanged() {}
     override fun onFriendRequestReceived() {}
     override fun onMessageReceived(model: EntryModel) { models += model }
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}

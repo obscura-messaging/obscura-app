@@ -14,11 +14,11 @@ use obscura_core::store::signal_store::{
 use obscura_core::store::{
     DbHandle, PostCommitEffect, content_store, device_store,
     friend_store::{self, FriendList},
-    history_sync,
+    history_sync, identity_store,
 };
 use obscura_core::types::{
-    ConversationItem, EntryModel, Friend, FriendStatus, MediaType, ProfileItem, StoredAttachment,
-    StoryItem,
+    ConversationItem, EntryModel, Friend, FriendIdentity, FriendStatus, IdentityVerification,
+    MediaType, ProfileItem, StoredAttachment, StoryItem,
 };
 
 #[tokio::test]
@@ -238,6 +238,29 @@ async fn pqxdh_session_kyber_one_time_vs_last_resort_replay_and_identity_cascade
         "reused base key with last-resort Kyber prekey must fail"
     );
 
+    // Alice verifies Bob's first identity key.
+    alice_db
+        .write_tx(move |ctx| {
+            assert_eq!(
+                identity_store::friend_identity(ctx.conn, bob_uid)?,
+                FriendIdentity::default()
+            );
+            assert!(identity_store::mark_verified(ctx.conn, bob_uid)?);
+            assert!(!identity_store::mark_verified(ctx.conn, bob_uid)?);
+            assert_eq!(
+                identity_store::friend_identity(ctx.conn, bob_uid)?.verification,
+                IdentityVerification::Verified
+            );
+            // No identity key is known for a user Alice never had a session with.
+            assert!(matches!(
+                identity_store::mark_verified(ctx.conn, "33333333-3333-4333-8333-333333333333"),
+                Err(ObscuraError::InvalidArgument { .. })
+            ));
+            Ok(())
+        })
+        .await
+        .unwrap();
+
     // Test 2: Account-level identity change cascade on Alice when Bob resets his account
     let bob_new_identity = IdentityKeyPair::generate(&mut rand::rng());
     let bob_new_keys = prekeys::generate_provisioning_keys(bob_new_identity, 2_000)
@@ -287,6 +310,42 @@ async fn pqxdh_session_kyber_one_time_vs_last_resort_replay_and_identity_cascade
         *effects.lock().unwrap(),
         vec![PostCommitEffect::IdentityChanged(bob_uid.to_owned())]
     );
+
+    // The replacement recorded a notice in the same transaction, and the verification no longer
+    // matches the current key.
+    alice_db
+        .write_tx(move |ctx| {
+            assert_eq!(
+                identity_store::friend_identity(ctx.conn, bob_uid)?,
+                FriendIdentity {
+                    verification: IdentityVerification::ChangedSinceVerified,
+                    unacknowledged_change: true,
+                }
+            );
+            assert!(identity_store::acknowledge_change(ctx.conn, bob_uid)?);
+            assert!(!identity_store::acknowledge_change(ctx.conn, bob_uid)?);
+            assert_eq!(
+                identity_store::friend_identity(ctx.conn, bob_uid)?,
+                FriendIdentity {
+                    verification: IdentityVerification::ChangedSinceVerified,
+                    unacknowledged_change: false,
+                }
+            );
+            assert!(identity_store::mark_verified(ctx.conn, bob_uid)?);
+            assert_eq!(
+                identity_store::friend_identity(ctx.conn, bob_uid)?.verification,
+                IdentityVerification::Verified
+            );
+            assert!(identity_store::clear_verified(ctx.conn, bob_uid)?);
+            assert!(!identity_store::clear_verified(ctx.conn, bob_uid)?);
+            assert_eq!(
+                identity_store::friend_identity(ctx.conn, bob_uid)?,
+                FriendIdentity::default()
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
 
     alice_db.shutdown().await;
     bob_db.shutdown().await;
@@ -545,6 +604,7 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
                     user_id: peer.to_owned(),
                     username: "bob".to_owned(),
                     status: FriendStatus::Accepted,
+                    identity: FriendIdentity::default(),
                 }],
             },
         )?;

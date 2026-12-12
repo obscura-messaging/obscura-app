@@ -10,7 +10,8 @@ use obscura_core::proto::client::{
     LinkCode, LinkEnvelope, PixMessage, client_message::Payload,
 };
 use obscura_core::types::{
-    ConversationKind, Friend, FriendStatus, MediaType, ObscuraClientConfig, TypingState,
+    ConversationKind, Friend, FriendIdentity, FriendStatus, MediaType, ObscuraClientConfig,
+    TypingState,
 };
 use obscura_core::wire::{codec, friend_code, typing::TypingTracker, uuid_codec};
 use prost::Message as _;
@@ -250,6 +251,7 @@ fn link_conformance_vectors() {
                     "FRIEND_STATUS_ACCEPTED" => FriendStatus::Accepted,
                     other => panic!("unexpected friend status: {other}"),
                 },
+                identity: FriendIdentity::default(),
             })
             .collect();
         let decoded_friends: Vec<Friend> = bundle

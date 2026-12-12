@@ -38,6 +38,7 @@ final class ObscuraSession: ClientEventListener {
     var onConnectionChanged: ((ConnectionState) -> Void)?
     var onAuthChanged: ((AuthState) -> Void)?
     var onFriendsListChanged: (() -> Void)?
+    var onIdentityChangedCallback: (() -> Void)?
     var onMessageReceivedCallback: ((EntryModel) -> Void)?
     var onPeerTypingChangedCallback: ((String, Bool) -> Void)?
     var onAppStateChanged: ((Bool) -> Void)?
@@ -192,6 +193,10 @@ final class ObscuraSession: ClientEventListener {
 
     nonisolated func onFriendsChanged() {
         Task { @MainActor in self.onFriendsListChanged?() }
+    }
+
+    nonisolated func onIdentityChanged() {
+        Task { @MainActor in self.onIdentityChangedCallback?() }
     }
 
     nonisolated func onFriendRequestReceived() {}

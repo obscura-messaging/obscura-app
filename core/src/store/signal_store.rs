@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use subtle::ConstantTimeEq;
 
 use crate::error::ObscuraError;
-use crate::store::PostCommitEffect;
+use crate::store::{PostCommitEffect, identity_store};
 
 pub const ARCHIVE_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const STALE_ONE_TIME_AGE_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -431,6 +431,7 @@ impl IdentityKeyStore for SignalStore<'_> {
                     params![user_id, address.name()],
                 )
                 .map_err(cb_err("save_identity"))?;
+            identity_store::record_change(self.conn, &user_id).map_err(cb_err("save_identity"))?;
             self.effects
                 .borrow_mut()
                 .push(PostCommitEffect::IdentityChanged(user_id));
@@ -440,6 +441,12 @@ impl IdentityKeyStore for SignalStore<'_> {
         }
     }
 
+    /// Trust on first use, never blocking: a changed key is accepted (and `save_identity` records
+    /// a notice and drops the old sessions) rather than refused. An account reset is the only way
+    /// to lose the primary, and it legitimately changes the key; refusing it would stop delivery
+    /// both ways until the user acted, and a user shown a blocking prompt learns to tap through
+    /// it. As in Signal, the change is surfaced instead, and a verified friend becomes
+    /// `ChangedSinceVerified`, so users who verify still see exactly what changed.
     async fn is_trusted_identity(
         &self,
         _address: &ProtocolAddress,

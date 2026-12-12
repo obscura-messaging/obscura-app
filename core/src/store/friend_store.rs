@@ -1,7 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::ObscuraError;
-use crate::store::{DbContext, PostCommitEffect};
+use crate::store::{DbContext, PostCommitEffect, identity_store};
 use crate::types::{Friend, FriendStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,9 +10,17 @@ pub struct FriendList {
     pub friends: Vec<Friend>,
 }
 
+/// Selects the columns `row_to_friend` reads, from `friends f`.
+const SELECT_FRIEND: &str =
+    "SELECT f.user_id, f.username, f.status, si.identity_key, vi.identity_key,
+        EXISTS(SELECT 1 FROM identity_change_notices n WHERE n.user_id = f.user_id)
+     FROM friends f
+     LEFT JOIN signal_identities si ON si.user_id = f.user_id
+     LEFT JOIN verified_identities vi ON vi.user_id = f.user_id";
+
 pub fn get(conn: &Connection, user_id: &str) -> Result<Option<Friend>, ObscuraError> {
     conn.query_row(
-        "SELECT user_id, username, status FROM friends WHERE user_id = ?1",
+        &format!("{SELECT_FRIEND} WHERE f.user_id = ?1"),
         params![user_id],
         row_to_friend,
     )
@@ -21,8 +29,7 @@ pub fn get(conn: &Connection, user_id: &str) -> Result<Option<Friend>, ObscuraEr
 }
 
 pub fn get_all(conn: &Connection) -> Result<Vec<Friend>, ObscuraError> {
-    let mut stmt =
-        conn.prepare("SELECT user_id, username, status FROM friends ORDER BY username, user_id")?;
+    let mut stmt = conn.prepare(&format!("{SELECT_FRIEND} ORDER BY f.username, f.user_id"))?;
     let rows = stmt.query_map([], row_to_friend)?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(ObscuraError::from)
@@ -160,9 +167,13 @@ fn row_to_friend(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
             )),
         )
     })?;
+    let current: Option<Vec<u8>> = r.get(3)?;
+    let verified: Option<Vec<u8>> = r.get(4)?;
+    let notice: bool = r.get(5)?;
     Ok(Friend {
         user_id,
         username,
         status,
+        identity: identity_store::derive(current.as_deref(), verified.as_deref(), notice),
     })
 }

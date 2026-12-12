@@ -46,6 +46,9 @@ pub trait ClientEventListener: Send + Sync {
     fn on_connection_state_changed(&self, state: ConnectionState);
     fn on_auth_state_changed(&self, state: AuthState);
     fn on_friends_changed(&self);
+    /// A user's identity key changed; re-read friends for their `identity`. Content-free, like
+    /// `on_friends_changed`, so the event carries nothing a host could log.
+    fn on_identity_changed(&self);
     fn on_friend_request_received(&self);
     fn on_message_received(&self, model: EntryModel);
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool);

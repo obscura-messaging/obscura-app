@@ -23,6 +23,7 @@ import {
   shouldRequestStartupPermissions,
 } from '../store';
 import { myUserId, sessionStatus, signInAs } from './support';
+import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { canPromptFor, requestStartupPermissions } from '../permissions';
 import { Obscura } from '../../native/ObscuraModule';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
@@ -46,7 +47,7 @@ const BOB = '22222222-2222-4222-8222-222222222222';
 
 function session() {
   signInAs({ userId: SELF, username: 'me', deviceId: DEVICE }, 'primary', [
-    { userId: BOB, username: 'bob', status: 'accepted' },
+    { userId: BOB, username: 'bob', status: 'accepted', identity: UNVERIFIED_IDENTITY },
   ]);
 }
 
@@ -58,8 +59,13 @@ beforeEach(() => {
 describe('refreshFriends', () => {
   it('pulls every relationship, whatever its status', async () => {
     bridge.__setFriends([
-      { userId: BOB, username: 'bob', status: 'accepted' },
-      { userId: 'carol', username: 'carol', status: 'pending_received' },
+      { userId: BOB, username: 'bob', status: 'accepted', identity: UNVERIFIED_IDENTITY },
+      {
+        userId: 'carol',
+        username: 'carol',
+        status: 'pending_received',
+        identity: UNVERIFIED_IDENTITY,
+      },
     ]);
 
     await refreshFriends();
@@ -139,7 +145,9 @@ describe('logout & sessionEpoch race protection', () => {
 
   it('discards a stale in-flight getFriends response across resetSession', async () => {
     session();
-    bridge.__setFriends([{ userId: BOB, username: 'bob', status: 'accepted' }]);
+    bridge.__setFriends([
+      { userId: BOB, username: 'bob', status: 'accepted', identity: UNVERIFIED_IDENTITY },
+    ]);
     const release = bridge.__deferNext('getFriends');
 
     const inflight = refreshFriends();
@@ -190,7 +198,9 @@ describe('seen receipts & profile writes', () => {
 
   it('saveOwnProfile updates the profile through the bridge and refreshes profiles', async () => {
     session();
-    bridge.__setFriends([{ userId: BOB, username: 'bob', status: 'accepted' }]);
+    bridge.__setFriends([
+      { userId: BOB, username: 'bob', status: 'accepted', identity: UNVERIFIED_IDENTITY },
+    ]);
 
     await saveOwnProfile('Alice', 'In Wonderland');
 
@@ -332,7 +342,9 @@ describe('event and lifecycle sync triggers', () => {
   });
 
   it('loads identity, friends, and all slices on cold start, falling back on individual pull failures', async () => {
-    bridge.__setFriends([{ userId: BOB, username: 'bob', status: 'accepted' }]);
+    bridge.__setFriends([
+      { userId: BOB, username: 'bob', status: 'accepted', identity: UNVERIFIED_IDENTITY },
+    ]);
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
     bridge.__failNext('getFriends', 'STORAGE_ERROR');
 
@@ -364,7 +376,9 @@ describe('event and lifecycle sync triggers', () => {
   });
 
   it('refreshes the friend graph after friendsChanged', async () => {
-    bridge.__setFriends([{ userId: BOB, username: 'bob', status: 'accepted' }]);
+    bridge.__setFriends([
+      { userId: BOB, username: 'bob', status: 'accepted', identity: UNVERIFIED_IDENTITY },
+    ]);
     useStore.setState({ friends: [] });
 
     await applyObscuraEvent({ type: 'friendsChanged' });

@@ -49,6 +49,16 @@ private extension FriendStatus {
     }
 }
 
+private extension IdentityVerification {
+    var jsValue: String {
+        switch self {
+        case .unverified: return "unverified"
+        case .verified: return "verified"
+        case .changedSinceVerified: return "changedSinceVerified"
+        }
+    }
+}
+
 private extension MediaType {
     init(wire: String?) {
         self = wire == "video" ? .video : .photo
@@ -98,6 +108,9 @@ final class ObscuraBridge: RCTEventEmitter {
         ObscuraSession.shared.onFriendsListChanged = { [weak self] in
             self?.emit(.friendsChanged)
         }
+        ObscuraSession.shared.onIdentityChangedCallback = { [weak self] in
+            self?.emit(.identityChanged)
+        }
         ObscuraSession.shared.onMessageReceivedCallback = { [weak self] model in
             self?.emit(.messageReceived, ["model": model.jsValue])
         }
@@ -125,7 +138,7 @@ final class ObscuraBridge: RCTEventEmitter {
     /// Matches the event union in `src/native/ObscuraModule.ts`.
     private enum BridgeEvent: String {
         case connectionChanged, authStateChanged, appStateChanged
-        case launchedFrom, friendsChanged, messageReceived
+        case launchedFrom, friendsChanged, identityChanged, messageReceived
         case typingChanged, pushTokenReceived
     }
 
@@ -162,9 +175,17 @@ final class ObscuraBridge: RCTEventEmitter {
         emit(.friendsChanged)
     }
 
-    /// `Friend` -> the `{ userId, username, status }` shape JS expects.
+    /// `Friend` -> the `{ userId, username, status, identity }` shape JS expects.
     static func friendDict(_ f: Friend) -> [String: Any] {
-        ["userId": f.userId, "username": f.username, "status": f.status.jsValue]
+        [
+            "userId": f.userId,
+            "username": f.username,
+            "status": f.status.jsValue,
+            "identity": [
+                "verification": f.identity.verification.jsValue,
+                "unacknowledgedChange": f.identity.unacknowledgedChange,
+            ] as [String: Any],
+        ]
     }
 
     var client: ObscuraClient {
@@ -470,6 +491,51 @@ extension ObscuraBridge {
             } catch {
                 rejectKit(reject, "GET_FRIENDS_ERROR", error)
             }
+        }
+    }
+}
+
+// MARK: - Safety numbers
+
+extension ObscuraBridge {
+
+    @objc(getSafetyNumber:resolver:rejecter:)
+    func getSafetyNumber(_ userId: String,
+                         resolver resolve: @escaping RCTPromiseResolveBlock,
+                         rejecter reject: @escaping RCTPromiseRejectBlock) {
+        Task {
+            do { resolve(try await client.safetyNumber(userId: userId)) }
+            catch { rejectKit(reject, "SAFETY_NUMBER_ERROR", error) }
+        }
+    }
+
+    @objc(markVerified:resolver:rejecter:)
+    func markVerified(_ userId: String,
+                      resolver resolve: @escaping RCTPromiseResolveBlock,
+                      rejecter reject: @escaping RCTPromiseRejectBlock) {
+        Task {
+            do { try await client.markVerified(userId: userId); resolve(nil) }
+            catch { rejectKit(reject, "VERIFY_ERROR", error) }
+        }
+    }
+
+    @objc(clearVerified:resolver:rejecter:)
+    func clearVerified(_ userId: String,
+                       resolver resolve: @escaping RCTPromiseResolveBlock,
+                       rejecter reject: @escaping RCTPromiseRejectBlock) {
+        Task {
+            do { try await client.clearVerified(userId: userId); resolve(nil) }
+            catch { rejectKit(reject, "VERIFY_ERROR", error) }
+        }
+    }
+
+    @objc(acknowledgeIdentityChange:resolver:rejecter:)
+    func acknowledgeIdentityChange(_ userId: String,
+                                   resolver resolve: @escaping RCTPromiseResolveBlock,
+                                   rejecter reject: @escaping RCTPromiseRejectBlock) {
+        Task {
+            do { try await client.acknowledgeIdentityChange(userId: userId); resolve(nil) }
+            catch { rejectKit(reject, "ACKNOWLEDGE_ERROR", error) }
         }
     }
 }

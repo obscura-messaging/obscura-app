@@ -46,6 +46,16 @@ RCT_EXTERN_METHOD(addFriendByCode:(NSString *)code
                   resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(getFriends:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 
+// ── Safety numbers ────────────────────────────────────────────────────────
+RCT_EXTERN_METHOD(getSafetyNumber:(NSString *)userId
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(markVerified:(NSString *)userId
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(clearVerified:(NSString *)userId
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(acknowledgeIdentityChange:(NSString *)userId
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+
 // ── Typing signals ────────────────────────────────────────────────────────
 RCT_EXTERN_METHOD(sendTyping:(NSString *)peerUserId
                   resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
