@@ -220,8 +220,13 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
   }, [group, slide, navigation]);
 
   const viewedIds = useRef(new Set<string>());
+  // Slides whose media (if any) has loaded and been put on screen. A view-once
+  // pix is only marked seen once it is in here, so a download that fails or
+  // is still loading never spends it.
+  const displayedIds = useRef(new Set<string>());
   const markCurrentViewed = useCallback(() => {
     if (!slide || !markViewed || viewedIds.current.has(slide.id)) return;
+    if (!displayedIds.current.has(slide.id)) return;
     viewedIds.current.add(slide.id);
     markSeen(slide.id).catch(e => logError('seen.pix:' + slide.id, e));
   }, [markViewed, slide]);
@@ -325,6 +330,11 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
   const isVideo = attachment?.mediaType === 'video';
   const durationMs = displayMs(slide?.displayDuration);
   const readyToPlay = (!hasMedia || (!!mediaUri && !mediaLoading)) && !transition;
+
+  const slideId = slide?.id;
+  useEffect(() => {
+    if (readyToPlay && slideId !== undefined) displayedIds.current.add(slideId);
+  }, [readyToPlay, slideId]);
 
   useEffect(() => {
     progress.setValue(0);

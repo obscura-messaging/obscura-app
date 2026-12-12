@@ -9,7 +9,7 @@ import { displayNameFor, type Friend, type Identity } from './friends';
 
 export type MediaType = 'photo' | 'video';
 
-/** The decryption keys stay in the native kit; the app downloads an attachment by its entry id. */
+/** The decryption keys stay in the native core; the app downloads an attachment by its entry id. */
 export interface MediaAttachment {
   id: string;
   mediaType: MediaType;
@@ -36,8 +36,17 @@ export interface ViewerSlide {
 /** Seconds a photo shows when the sender chose no limit (0) or nothing. */
 export const DEFAULT_DISPLAY_SECONDS = 5;
 
+/**
+ * Display time in ms. A value that is not a positive finite number falls back
+ * to the default, so a peer cannot make a pix skip itself (and count as seen)
+ * with a zero, negative or nonsense duration.
+ */
 export function displayMs(displayDuration: number | undefined): number {
-  return (displayDuration || DEFAULT_DISPLAY_SECONDS) * 1000;
+  const secs =
+    displayDuration !== undefined && Number.isFinite(displayDuration) && displayDuration > 0
+      ? displayDuration
+      : DEFAULT_DISPLAY_SECONDS;
+  return secs * 1000;
 }
 
 export function storyToSlide(story: StoryItem): ViewerSlide {

@@ -3,7 +3,10 @@ use rusqlite::Connection;
 use crate::error::ObscuraError;
 use crate::proto::client::EntrySnapshot;
 use crate::store::content_store;
-use crate::types::{ConversationItem, ConversationKind, ProfileItem, StoredAttachment, StoryItem};
+use crate::types::{
+    ConversationItem, ConversationKind, ProfileItem, StoredAttachment, StoryItem,
+    display_duration_from_wire,
+};
 
 pub fn export_snapshot(conn: &Connection) -> Result<Option<EntrySnapshot>, ObscuraError> {
     let messages = content_store::get_messages_with_attachments(conn)?;
@@ -55,7 +58,7 @@ pub fn import_snapshot(conn: &Connection, snapshot: &EntrySnapshot) -> Result<()
                     att.as_ref(),
                     (!m.caption.is_empty()).then(|| m.caption.clone()),
                     (!m.caption_meta.is_empty()).then(|| m.caption_meta.clone()),
-                    m.display_duration_secs as i32,
+                    display_duration_from_wire(m.display_duration_secs),
                     viewed_at,
                 );
                 Some((item, Some(att)))
