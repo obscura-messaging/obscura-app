@@ -21,6 +21,7 @@ pub mod crypto;
 pub mod error;
 pub mod messaging;
 pub mod network;
+pub mod redact;
 pub mod runtime;
 pub mod store;
 pub mod types;

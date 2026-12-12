@@ -143,12 +143,12 @@ private class LiveMemoryStorage : SessionStorage {
 
 private class LiveLogger : ObscuraLogger {
     override fun log(message: String) {}
-    override fun decryptFailed(sourceUserId: String, reason: String) {}
-    override fun ackFailed(envelopeId: String, reason: String) {}
+    override fun decryptFailed(reason: String) {}
+    override fun ackFailed(reason: String) {}
     override fun tokenRefreshFailed(attempt: Int, reason: String) {}
     override fun preKeySyncFailed(reason: String) {}
-    override fun identityChanged(userId: String) {}
-    override fun sessionEstablishFailed(userId: String, reason: String) {}
+    override fun identityChanged() {}
+    override fun sessionEstablishFailed(reason: String) {}
     override fun databaseError(store: String, operation: String, reason: String) {}
 }
 

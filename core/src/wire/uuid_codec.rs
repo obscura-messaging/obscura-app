@@ -8,10 +8,9 @@ fn is_canonical_lowercase(s: &str) -> bool {
 
 pub fn uuid_to_bytes(s: &str) -> Result<Vec<u8>, ObscuraError> {
     if !is_canonical_lowercase(s) {
-        return Err(ObscuraError::invalid_arg(format!("Invalid UUID: {s}")));
+        return Err(ObscuraError::invalid_arg("Invalid UUID"));
     }
-    let parsed =
-        Uuid::try_parse(s).map_err(|_| ObscuraError::invalid_arg(format!("Invalid UUID: {s}")))?;
+    let parsed = Uuid::try_parse(s).map_err(|_| ObscuraError::invalid_arg("Invalid UUID"))?;
     Ok(parsed.as_bytes().to_vec())
 }
 

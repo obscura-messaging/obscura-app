@@ -25,6 +25,7 @@ use crate::proto::client::{
     client_message::Payload, encrypted_message,
 };
 use crate::proto::server::Envelope;
+use crate::redact::{RedactingLogger, redact_ids};
 use crate::store::content_store::{self, FriendReplyAction, PendingFriendReply};
 use crate::store::device_store::{self, LocalDevice};
 use crate::store::friend_store::{self, FriendList};
@@ -528,9 +529,9 @@ impl ObscuraClient {
             .read(move |conn| friend_store::get(conn, &uid))
             .await?;
         if exists.is_none() {
-            return Err(ObscuraError::invalid_arg(format!(
-                "No friend request from {user_id}"
-            )));
+            return Err(ObscuraError::invalid_arg(
+                "No friend request from this user",
+            ));
         }
         self.send_friend_accept(&user_id).await?;
         let uid = user_id.clone();
@@ -683,9 +684,7 @@ impl ObscuraClient {
             .db
             .read(move |conn| content_store::get_attachment(conn, &eid, now))
             .await?
-            .ok_or_else(|| {
-                ObscuraError::invalid_arg(format!("No attachment for entry {entry_id}"))
-            })?;
+            .ok_or_else(|| ObscuraError::invalid_arg("No attachment for this entry"))?;
 
         if let Some(cached) = attachment::read_cached(&dir, &att.id) {
             return Ok(cached.to_string_lossy().into_owned());
@@ -953,6 +952,7 @@ impl ObscuraClient {
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Result<Arc<Self>, ObscuraError> {
         config.validate()?;
+        let logger = RedactingLogger::wrap(logger);
 
         let debug_log = Arc::new(Mutex::new(VecDeque::with_capacity(DEBUG_LOG_SIZE)));
         let entry_queue = Arc::new(Mutex::new(VecDeque::with_capacity(
@@ -967,14 +967,14 @@ impl ObscuraClient {
         let queue_for_eff = Arc::clone(&entry_queue);
         let notify_for_eff = Arc::clone(&entry_notify);
         let dispatcher: EffectDispatcher = Arc::new(move |effect| match effect {
-            PostCommitEffect::IdentityChanged(uid) => {
+            PostCommitEffect::IdentityChanged(_) => {
                 append_log(
                     &debug_for_eff,
                     &logger_for_eff,
                     (clock_for_eff)(),
-                    &format!("IDENTITY changed for {uid}; sessions with its devices dropped"),
+                    "IDENTITY changed for a peer; sessions with its devices dropped",
                 );
-                logger_for_eff.identity_changed(uid);
+                logger_for_eff.identity_changed();
             }
             PostCommitEffect::FriendsChanged => {
                 listener_for_eff.on_friends_changed();
@@ -1257,14 +1257,12 @@ impl ObscuraClient {
 
         let pending_reply = match pre_check {
             Ok((true, _)) => {
-                self.acknowledge(envelope.id, &envelope_id, ack);
+                self.acknowledge(envelope.id, ack);
                 return;
             }
             Ok((false, pending)) => pending,
             Err(e) => {
-                self.log(format!(
-                    "RECV duplicate lookup failed for {envelope_id}: {e}"
-                ));
+                self.log(format!("RECV duplicate lookup failed: {e}"));
                 self.logger.database_error(
                     "content".to_owned(),
                     "containsEnvelope".to_owned(),
@@ -1284,15 +1282,15 @@ impl ObscuraClient {
                 );
                 return;
             }
-            self.acknowledge(envelope.id, &envelope_id, ack);
+            self.acknowledge(envelope.id, ack);
             return;
         }
 
         let encrypted = match EncryptedMessage::decode(&envelope.message[..]) {
             Ok(enc) => enc,
             Err(e) => {
-                self.log(format!("RECV decrypt failed from {sender_user_id}: {e}"));
-                self.logger.decrypt_failed(sender_user_id, e.to_string());
+                self.log(format!("RECV decrypt failed: {e}"));
+                self.logger.decrypt_failed(e.to_string());
                 return;
             }
         };
@@ -1340,26 +1338,17 @@ impl ObscuraClient {
                 Some(follow_up)
             }
             Ok(None) => {
-                self.log(format!(
-                    "RECV invalid client message from {sender_user_id}: failed to decode protobuf; dropped"
-                ));
-                self.logger.log(format!(
-                    "dropped an unparseable client message from {sender_user_id}"
-                ));
+                self.log("RECV invalid client message: failed to decode protobuf; dropped");
                 None
             }
             Err(DecryptCommitError::DuplicatedMessage) => {
-                self.log(format!(
-                    "RECV redelivered envelope {envelope_id} was already processed; acked"
-                ));
-                self.acknowledge(envelope.id, &envelope_id, ack);
+                self.log("RECV redelivered envelope was already processed; acked");
+                self.acknowledge(envelope.id, ack);
                 return;
             }
             Err(DecryptCommitError::DecryptFailed(reason)) => {
-                self.log(format!(
-                    "RECV decrypt failed from {sender_user_id}: {reason}"
-                ));
-                self.logger.decrypt_failed(sender_user_id, reason);
+                self.log(format!("RECV decrypt failed: {reason}"));
+                self.logger.decrypt_failed(reason);
                 return;
             }
             Err(DecryptCommitError::DatabaseError(stage, reason)) => {
@@ -1395,7 +1384,7 @@ impl ObscuraClient {
         if is_prekey_msg {
             self.request_prekey_sync();
         }
-        self.acknowledge(envelope.id, &envelope_id, ack);
+        self.acknowledge(envelope.id, ack);
     }
 
     pub async fn route_message(
@@ -1449,9 +1438,7 @@ impl ObscuraClient {
                         self.typing.stopped(&context_id, sender_device_id);
                     }
                     None => {
-                        self.log(format!(
-                            "TYPING with unspecified state from {sender_user_id}; ignored"
-                        ));
+                        self.log("TYPING with unspecified state; ignored");
                     }
                 }
                 Ok(())
@@ -1475,10 +1462,9 @@ impl ObscuraClient {
             FriendReplyAction::ReplyAccept => {
                 self.require_fresh_token().await?;
                 self.send_friend_accept(&reply.peer_user_id).await?;
-                self.log(format!(
-                    "FRIEND_REQUEST from known peer {} (accepted); unchanged, acceptance replied",
-                    reply.peer_user_id
-                ));
+                self.log(
+                    "FRIEND_REQUEST from a known peer (accepted); unchanged, acceptance replied",
+                );
             }
         }
         let env_id = reply.envelope_id.clone();
@@ -1487,14 +1473,13 @@ impl ObscuraClient {
             .await
     }
 
-    fn acknowledge<F>(&self, id_bytes: Vec<u8>, envelope_id: &str, ack: F)
+    fn acknowledge<F>(&self, id_bytes: Vec<u8>, ack: F)
     where
         F: FnOnce(Vec<u8>) -> Result<(), ObscuraError>,
     {
         if let Err(e) = ack(id_bytes) {
-            self.log(format!("RECV ack failed for {envelope_id}: {e}"));
-            self.logger
-                .ack_failed(envelope_id.to_owned(), e.to_string());
+            self.log(format!("RECV ack failed: {e}"));
+            self.logger.ack_failed(e.to_string());
         }
         self.last_processed_at_ms
             .store((self.clock)(), Ordering::SeqCst);
@@ -1642,9 +1627,8 @@ impl ObscuraClient {
         &self,
         file_path: &str,
     ) -> Result<AttachmentUpload, ObscuraError> {
-        let plaintext = std::fs::read(file_path).map_err(|e| {
-            ObscuraError::storage(format!("Failed to read capture file {file_path}: {e}"))
-        })?;
+        let plaintext = std::fs::read(file_path)
+            .map_err(|e| ObscuraError::storage(format!("Failed to read capture file: {e}")))?;
         self.upload_attachment_bytes(&plaintext).await
     }
 
@@ -1803,7 +1787,7 @@ impl ObscuraClient {
                     .map(|r| r.failure_reason())
                     .collect::<Vec<_>>()
                     .join(", ");
-                self.log(format!("TYPING not delivered to {recipient}: {reasons}"));
+                self.log(format!("TYPING not delivered to a recipient: {reasons}"));
             }
         }
         Ok(())
@@ -1878,8 +1862,9 @@ impl ObscuraClient {
             for r in results {
                 if r.status != SubmissionStatus::Accepted {
                     self.log(format!(
-                        "FRIEND_LIST_SYNC v{} not accepted by {:?}: {:?}",
-                        list.version, r.device_id, r.error
+                        "FRIEND_LIST_SYNC v{} not accepted by an own device: {}",
+                        list.version,
+                        r.failure_reason()
                     ));
                 }
             }
@@ -2056,7 +2041,7 @@ fn store_decrypted_in_tx(
     match payload_disposition(message.payload.as_ref()) {
         PayloadDisposition::Content => {
             if !content_store::record_envelope(ctx.conn, envelope_id)? {
-                logs.push(format!("RECV duplicate envelope {envelope_id}"));
+                logs.push("RECV duplicate envelope".to_owned());
                 return Ok((ReceiveFollowUp::None, logs));
             }
             let sent_at = clamp_future_timestamp(message.timestamp, now_ms);
@@ -2065,15 +2050,15 @@ fn store_decrypted_in_tx(
                     let Some(peer) =
                         resolve_peer_user_id(sender_user_id, &dm.peer_user_id, self_user_id)
                     else {
-                        logs.push(format!(
-                            "RECV DIRECT_MESSAGE with blank id or invalid peer from {sender_user_id}; ignored"
-                        ));
+                        logs.push(
+                            "RECV DIRECT_MESSAGE with blank id or invalid peer; ignored".to_owned(),
+                        );
                         return Ok((ReceiveFollowUp::None, logs));
                     };
                     if dm.id.trim().is_empty() {
-                        logs.push(format!(
-                            "RECV DIRECT_MESSAGE with blank id or invalid peer from {sender_user_id}; ignored"
-                        ));
+                        logs.push(
+                            "RECV DIRECT_MESSAGE with blank id or invalid peer; ignored".to_owned(),
+                        );
                     } else if content_store::can_insert_conversation(ctx.conn, &dm.id)? {
                         let item = ConversationItem::message(
                             dm.id,
@@ -2095,15 +2080,11 @@ fn store_decrypted_in_tx(
                         .as_ref()
                         .and_then(StoredAttachment::from_proto);
                     let (Some(peer), Some(att)) = (peer, att) else {
-                        logs.push(format!(
-                            "RECV PIX with invalid fields from {sender_user_id}; ignored"
-                        ));
+                        logs.push("RECV PIX with invalid fields; ignored".to_owned());
                         return Ok((ReceiveFollowUp::None, logs));
                     };
                     if pix.id.trim().is_empty() {
-                        logs.push(format!(
-                            "RECV PIX with invalid fields from {sender_user_id}; ignored"
-                        ));
+                        logs.push("RECV PIX with invalid fields; ignored".to_owned());
                     } else if content_store::can_insert_conversation(ctx.conn, &pix.id)? {
                         let item = ConversationItem::pix(
                             pix.id,
@@ -2123,9 +2104,10 @@ fn store_decrypted_in_tx(
                 Some(Payload::SeenReceipt(sr)) => {
                     let peer = resolve_peer_user_id(sender_user_id, &sr.peer_user_id, self_user_id);
                     if sr.entry_id.trim().is_empty() || peer.is_none() {
-                        logs.push(format!(
-                            "RECV SEEN_RECEIPT with blank entryId or invalid peer from {sender_user_id}; ignored"
-                        ));
+                        logs.push(
+                            "RECV SEEN_RECEIPT with blank entryId or invalid peer; ignored"
+                                .to_owned(),
+                        );
                     } else if let Some(row) =
                         content_store::get_conversation(ctx.conn, &sr.entry_id)?
                         && Some(row.peer_user_id.as_str()) == peer.as_deref()
@@ -2140,9 +2122,7 @@ fn store_decrypted_in_tx(
                 }
                 Some(Payload::Story(st)) => {
                     if st.id.trim().is_empty() {
-                        logs.push(format!(
-                            "RECV STORY with blank id from {sender_user_id}; ignored"
-                        ));
+                        logs.push("RECV STORY with blank id; ignored".to_owned());
                     } else if content_store::can_insert_story(ctx.conn, &st.id)? {
                         let att = st
                             .attachment
@@ -2208,9 +2188,7 @@ fn store_decrypted_in_tx(
                     }
                 }
                 _ => {
-                    logs.push(format!(
-                        "RECV unknown client message arm from {sender_user_id}; ignored"
-                    ));
+                    logs.push("RECV unknown client message arm; ignored".to_owned());
                     Ok((ReceiveFollowUp::None, logs))
                 }
             }
@@ -2244,9 +2222,7 @@ fn apply_friend_message_in_tx(
 
     if !local.as_ref().is_some_and(LocalDevice::is_primary) {
         let arm = codec::kind(message.payload.as_ref());
-        logs.push(format!(
-            "{arm} from {sender_user_id} on a linked device; unchanged"
-        ));
+        logs.push(format!("{arm} on a linked device; unchanged"));
         let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
         return Ok(ReceiveFollowUp::None);
     }
@@ -2294,9 +2270,9 @@ fn apply_friend_message_in_tx(
                 Ok(ReceiveFollowUp::FriendReply(reply))
             }
             Some(FriendStatus::PendingReceived) => {
-                logs.push(format!(
-                    "FRIEND_REQUEST from known peer {sender_user_id} (pending_received); unchanged"
-                ));
+                logs.push(
+                    "FRIEND_REQUEST from a known peer (pending_received); unchanged".to_owned(),
+                );
                 let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
                 Ok(ReceiveFollowUp::None)
             }
@@ -2307,9 +2283,7 @@ fn apply_friend_message_in_tx(
                 let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
                 Ok(ReceiveFollowUp::SyncFriendList)
             } else {
-                logs.push(format!(
-                    "FRIEND_ACCEPT from {sender_user_id} without a pending request; ignored"
-                ));
+                logs.push("FRIEND_ACCEPT without a pending request; ignored".to_owned());
                 let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
                 Ok(ReceiveFollowUp::None)
             }
@@ -2348,9 +2322,7 @@ fn apply_friend_list_sync_in_tx(
     };
 
     if let Some(reason) = reason {
-        logs.push(format!(
-            "FRIEND_LIST_SYNC from {sender_user_id} ignored: {reason}"
-        ));
+        logs.push(format!("FRIEND_LIST_SYNC ignored: {reason}"));
         return Ok(());
     }
 
@@ -2431,6 +2403,7 @@ fn append_log(
     now_ms: i64,
     message: &str,
 ) {
+    let message = redact_ids(message);
     let total_millis = now_ms.rem_euclid(86_400_000);
     let hours = total_millis / 3_600_000;
     let minutes = (total_millis % 3_600_000) / 60_000;
@@ -2444,5 +2417,5 @@ fn append_log(
         }
         log.push_front(line);
     }
-    logger.log(message.to_owned());
+    logger.log(message);
 }
