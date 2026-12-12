@@ -1309,7 +1309,12 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
 
     // 1. Capture upload & download_attachment_to_cache
     let capture_src = temp.path().join("photo.jpg");
-    std::fs::write(&capture_src, b"\xff\xd8\xff\xe0test_jpeg_payload").unwrap();
+    // SOI, an EXIF APP1 naming a place, one scan, EOI: the EXIF never leaves the device.
+    std::fs::write(
+        &capture_src,
+        b"\xff\xd8\xff\xe1\x00\x0bExif\0\0GPS\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
     let cap_res = alice
         .client
         .send_capture(
@@ -1363,8 +1368,27 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
     assert!(cached_path.ends_with(".jpg"));
     assert_eq!(
         std::fs::read(&cached_path).unwrap(),
-        b"\xff\xd8\xff\xe0test_jpeg_payload"
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9"
     );
+
+    // A photo that does not parse as JPEG is refused before anything is uploaded.
+    let not_jpeg = temp.path().join("not_jpeg.jpg");
+    std::fs::write(&not_jpeg, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+    let refused = alice
+        .client
+        .send_capture(
+            not_jpeg.to_string_lossy().into_owned(),
+            MediaType::Photo,
+            String::new(),
+            None,
+            5,
+            vec![bob_uid.clone()],
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "INVALID_ARGUMENT");
+    assert_eq!(server.state.lock().unwrap().attachments.len(), 1);
 
     // 2. mark_seen sends SEEN_RECEIPT back to Alice
     bob.client.mark_seen(bob_msgs[0].id.clone()).await.unwrap();

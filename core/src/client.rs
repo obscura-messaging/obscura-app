@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::auth::{AuthManager, Credentials, TokenStatus};
 use crate::crypto::{attachment, link, prekeys};
 use crate::error::ObscuraError;
+use crate::media;
 use crate::messaging::messenger::{DecryptCommitError, Messenger};
 use crate::messaging::sender::{MessageSender, SendReport};
 use crate::network::api::APIClient;
@@ -635,7 +636,7 @@ impl ObscuraClient {
             }
         }
         let attachment = self
-            .upload_attachment_path(&file_path)
+            .upload_attachment_path(&file_path, media_type)
             .await?
             .into_stored(media_type);
         let mut undelivered_peers = Vec::new();
@@ -1626,9 +1627,15 @@ impl ObscuraClient {
     pub async fn upload_attachment_path(
         &self,
         file_path: &str,
+        media_type: MediaType,
     ) -> Result<AttachmentUpload, ObscuraError> {
-        let plaintext = std::fs::read(file_path)
+        let file = std::fs::read(file_path)
             .map_err(|e| ObscuraError::storage(format!("Failed to read capture file: {e}")))?;
+        let plaintext = match media_type {
+            MediaType::Photo => media::strip_jpeg_metadata(&file)?,
+            // mp4/mov metadata atoms (creation time, location) are not stripped yet.
+            MediaType::Video => file,
+        };
         self.upload_attachment_bytes(&plaintext).await
     }
 

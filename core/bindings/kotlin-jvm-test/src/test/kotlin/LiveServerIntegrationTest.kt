@@ -250,7 +250,9 @@ class LiveServerIntegrationTest {
 
             // Capture (Pix + Story) upload and download
             val sampleImg = dir.resolve("sample.jpg")
-            Files.write(sampleImg, ByteArray(128) { (it % 251).toByte() })
+            // The core only uploads photos that parse as JPEG: SOI, one scan, EOI.
+            val jpeg = intArrayOf(0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, 0x34, 0xFF, 0xD9)
+            Files.write(sampleImg, ByteArray(jpeg.size) { jpeg[it].toByte() })
             val captureRes = alice.sendCapture(
                 filePath = sampleImg.toString(),
                 mediaType = MediaType.PHOTO,

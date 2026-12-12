@@ -19,6 +19,7 @@ pub mod auth;
 pub mod client;
 pub mod crypto;
 pub mod error;
+pub mod media;
 pub mod messaging;
 pub mod network;
 pub mod redact;
