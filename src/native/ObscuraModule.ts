@@ -24,7 +24,7 @@ export interface ResizedImage {
   height: number;
 }
 
-/** An attachment as the kit describes it. Its key material stays native; download it by entry id. */
+/** An attachment as the core describes it. Its key material stays native; download it by entry id. */
 export interface RawAttachment {
   id: string;
   mediaType: string;
@@ -35,20 +35,20 @@ export interface CaptureRequest {
   path: string;
   mediaType: MediaType;
   caption: string;
-  /** Serialized `CaptionMeta`; the kit stores it opaquely. */
+  /** Serialized `CaptionMeta`; the core stores it opaquely. */
   captionMeta: string | null;
   displayDuration: number;
   recipientUserIds: string[];
   toStory: boolean;
 }
 
-/** What could not be delivered; the kit stored those entries and retries them from the outbox. */
+/** What could not be delivered; the core stored those entries and retries them from the outbox. */
 export interface CaptureResult {
   undeliveredUserIds: string[];
   storyUndelivered: boolean;
 }
 
-/** The content models the kit reports as changed, by `messageReceived` and `sweepExpired`. */
+/** The content models the core reports as changed, by `messageReceived` and `sweepExpired`. */
 export type EntryModel = 'directMessage' | 'pix' | 'seen' | 'story' | 'profile';
 
 export interface RawDirectMessageItem {
@@ -96,7 +96,7 @@ export interface LaunchIntent {
 export type LoginScenario =
   'existingDevice' | 'linkRequired' | 'deviceMismatch' | 'invalidCredentials';
 
-/** The `code` of a kit rejection, mirroring `ObscuraError.kt`. Other failures use a per-method code. */
+/** The `code` of a core rejection, mirroring `error_code` in `core/src/error.rs`. Other failures use a per-method code. */
 export type ObscuraErrorCode =
   | 'NOT_AUTHENTICATED'
   | 'INVALID_ARGUMENT'

@@ -23,13 +23,13 @@ Any authenticated account can deliver an envelope to any device.
 - **Why receive authorization does not check friendship:** The friend graph can
   lag behind message delivery (for example, when a friend acceptance and the
   first message race on the wire). Gating permanent drops on current
-  friend-graph state would silently lose real mail. Instead, the kit persists
+  friend-graph state would silently lose real mail. Instead, the core persists
   authenticated domain records and friend-graph filtering happens at
   projection/render time in `src/domain/`.
 
 ## Why profile merge and local writes are monotonic
 
-Peer clocks can skew up to the kit's 60 s clamp:
+Peer clocks can skew up to the core's 60 s clamp:
 
 - **Idempotent merge:** Immutable records (`directMessage`, `pix`, `seen`,
   `story`) keep the first write; mutable `profile` records merge with `REPLACE`

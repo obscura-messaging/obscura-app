@@ -69,7 +69,7 @@ describe('refreshFriends', () => {
 });
 
 describe('logout & sessionEpoch race protection', () => {
-  it('clears the session and tells the kit', async () => {
+  it('clears the session and tells the core', async () => {
     session();
     useStore.setState({
       messages: [
@@ -98,7 +98,7 @@ describe('logout & sessionEpoch race protection', () => {
   });
 
   /** A user who taps logout must not stay signed in because the network was down. */
-  it('clears the session even when the kit call fails', async () => {
+  it('clears the session even when the core call fails', async () => {
     session();
     bridge.__failNext('logout', 'SEND_FAILED', 'network down');
 
@@ -439,7 +439,7 @@ describe('launch intent, debug log, clipboard & friend code helpers', () => {
     expect(sessionStatus()).toBe('signedOut');
     expect(bridge.__calls).not.toContain('getUserId');
 
-    // The kit authenticated but reports no identity: there is no session to enter.
+    // The core authenticated but reports no identity: there is no session to enter.
     await expect(startSession()).rejects.toThrow('could not be loaded');
     expect(sessionStatus()).toBe('signedOut');
 

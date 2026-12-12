@@ -4,6 +4,14 @@ use crate::proto::client;
 pub const EXPIRE_AFTER_VIEW_MS: i64 = 15 * 60 * 1000;
 pub const MAX_EPHEMERAL_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const STORY_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+/// Longest display time a received pix may ask for. Senders offer at most 10 s;
+/// a peer cannot make a pix show for longer or, by overflow, for no time.
+pub const MAX_DISPLAY_DURATION_SECS: u32 = 60;
+
+/// Bounds a peer-supplied `display_duration_secs` before it is stored as `i32`.
+pub fn display_duration_from_wire(secs: u32) -> i32 {
+    secs.min(MAX_DISPLAY_DURATION_SECS) as i32
+}
 
 pub fn expires_at(sent_at: i64, viewed_at: Option<i64>) -> i64 {
     let max_expiry = sent_at.saturating_add(MAX_EPHEMERAL_AGE_MS);

@@ -1,7 +1,7 @@
 import type { DeviceRole, Me } from '../../domain/session';
 import { useStore, type Friend } from '../store';
 
-/** Put the store in a signed-in session without going through the kit. */
+/** Put the store in a signed-in session without going through the core. */
 export function signInAs(
   me: Partial<Me> = {},
   as: DeviceRole = 'primary',
