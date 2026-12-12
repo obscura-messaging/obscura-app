@@ -179,11 +179,24 @@ impl Gateway {
     }
 
     pub async fn connect(&self) -> Result<(), ObscuraError> {
-        self.inner.connect().await
+        self.begin_connect().run().await
     }
 
     pub fn disconnect(&self) {
-        self.inner.disconnect();
+        self.detach().finish();
+    }
+
+    /// Moves to `Connecting` synchronously, so a `detach` taken after this
+    /// call returns is ordered after the attempt and cancels it. Listener and
+    /// socket side effects wait for [`PendingConnect::run`].
+    pub(crate) fn begin_connect(&self) -> PendingConnect {
+        self.inner.begin_connect()
+    }
+
+    /// Moves to `Disconnected` synchronously; foreign callbacks wait for
+    /// [`Detached::finish`], so callers can detach while holding a lock.
+    pub(crate) fn detach(&self) -> Detached {
+        self.inner.detach()
     }
 
     pub fn ack(&self, envelope_id: Vec<u8>) -> Result<(), ObscuraError> {
@@ -203,35 +216,36 @@ impl Gateway {
 }
 
 impl GatewayInner {
-    async fn connect(self: &Arc<Self>) -> Result<(), ObscuraError> {
-        let (attempt, owner, state_change) = {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if matches!(st.phase, GatewayPhase::Connected { .. }) {
-                return Ok(());
+    fn begin_connect(self: &Arc<Self>) -> PendingConnect {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let (step, state_change) = if matches!(st.phase, GatewayPhase::Connected { .. }) {
+            (ConnectStep::AlreadyConnected, None)
+        } else if let Some(existing) = st.phase.pending_attempt() {
+            (ConnectStep::Join(Arc::clone(existing)), None)
+        } else {
+            st.next_attempt_id += 1;
+            let attempt = Arc::new(PendingAttempt::new(st.next_attempt_id));
+            if let GatewayPhase::Reconnecting(ReconnectStep::Backoff(ref job)) = st.phase {
+                job.abort();
             }
-            if let Some(existing) = st.phase.pending_attempt() {
-                (Arc::clone(existing), false, None)
-            } else {
-                st.next_attempt_id += 1;
-                let attempt = Arc::new(PendingAttempt::new(st.next_attempt_id));
-                if let GatewayPhase::Reconnecting(ReconnectStep::Backoff(ref job)) = st.phase {
-                    job.abort();
-                }
-                let change = transition(
-                    &mut st,
-                    GatewayPhase::Connecting {
-                        attempt: Arc::clone(&attempt),
-                        socket: None,
-                    },
-                );
-                (attempt, true, change)
-            }
+            let change = transition(
+                &mut st,
+                GatewayPhase::Connecting {
+                    attempt: Arc::clone(&attempt),
+                    socket: None,
+                },
+            );
+            (ConnectStep::Own(attempt), change)
         };
-        if let Some(new_state) = state_change {
-            (self.on_state_changed)(new_state);
+        PendingConnect {
+            inner: Arc::clone(self),
+            step,
+            state_change,
         }
+    }
 
-        if owner && let Err(e) = self.open_attempt(&attempt).await {
+    async fn drive(self: &Arc<Self>, attempt: Arc<PendingAttempt>) -> Result<(), ObscuraError> {
+        if let Err(e) = self.open_attempt(&attempt).await {
             let (closing, state_change) = {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 if st.phase.pending_attempt().map(|p| p.id) == Some(attempt.id) {
@@ -251,44 +265,35 @@ impl GatewayInner {
             }
             return Err(e);
         }
-
         await_attempt(&attempt).await
     }
 
-    fn disconnect(self: &Arc<Self>) {
-        let (closing, attempt, state_change) = {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.generation += 1;
-            st.reconnect_attempts = 0;
-            st.envelopes.clear();
-            let prev_state = st.phase.connection_state();
-            let (socket, pending, job) =
-                match std::mem::replace(&mut st.phase, GatewayPhase::Disconnected) {
-                    GatewayPhase::Disconnected => (None, None, None),
-                    GatewayPhase::Connecting { attempt, socket }
-                    | GatewayPhase::Reconnecting(ReconnectStep::Opening { attempt, socket }) => {
-                        (socket, Some(attempt), None)
-                    }
-                    GatewayPhase::Connected { socket } => (Some(socket), None, None),
-                    GatewayPhase::Reconnecting(ReconnectStep::Backoff(job)) => {
-                        (None, None, Some(job))
-                    }
-                };
-            if let Some(j) = job {
-                j.abort();
-            }
-            let change = (prev_state != ConnectionState::Disconnected)
-                .then_some(ConnectionState::Disconnected);
-            (socket, pending, change)
-        };
-        if let Some(att) = attempt {
-            att.complete(Err(ObscuraError::connection("Disconnected")));
+    fn detach(self: &Arc<Self>) -> Detached {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.generation += 1;
+        st.reconnect_attempts = 0;
+        st.envelopes.clear();
+        let prev_state = st.phase.connection_state();
+        let (socket, attempt, job) =
+            match std::mem::replace(&mut st.phase, GatewayPhase::Disconnected) {
+                GatewayPhase::Disconnected => (None, None, None),
+                GatewayPhase::Connecting { attempt, socket }
+                | GatewayPhase::Reconnecting(ReconnectStep::Opening { attempt, socket }) => {
+                    (socket, Some(attempt), None)
+                }
+                GatewayPhase::Connected { socket } => (Some(socket), None, None),
+                GatewayPhase::Reconnecting(ReconnectStep::Backoff(job)) => (None, None, Some(job)),
+            };
+        if let Some(j) = job {
+            j.abort();
         }
-        if let Some(sock) = closing {
-            sock.close_socket();
-        }
-        if let Some(new_state) = state_change {
-            (self.on_state_changed)(new_state);
+        let state_change =
+            (prev_state != ConnectionState::Disconnected).then_some(ConnectionState::Disconnected);
+        Detached {
+            inner: Arc::clone(self),
+            socket,
+            attempt,
+            state_change,
         }
     }
 
@@ -537,6 +542,65 @@ impl GatewayInner {
             .unwrap_or_else(|p| p.into_inner())
             .generation
             == generation
+    }
+}
+
+enum ConnectStep {
+    AlreadyConnected,
+    Join(Arc<PendingAttempt>),
+    Own(Arc<PendingAttempt>),
+}
+
+/// A connection attempt already visible as `Connecting`. Dropping it without
+/// [`run`](Self::run) would strand that phase, so callers that may be
+/// cancelled hand it to a spawned task.
+#[must_use = "an owned attempt stays Connecting until it is run"]
+pub(crate) struct PendingConnect {
+    inner: Arc<GatewayInner>,
+    step: ConnectStep,
+    state_change: Option<ConnectionState>,
+}
+
+impl PendingConnect {
+    /// Tells the listener about the move to `Connecting` now, rather than
+    /// when [`run`](Self::run) is first polled on another task.
+    pub(crate) fn announce(&mut self) {
+        if let Some(new_state) = self.state_change.take() {
+            (self.inner.on_state_changed)(new_state);
+        }
+    }
+
+    pub(crate) async fn run(mut self) -> Result<(), ObscuraError> {
+        self.announce();
+        match self.step {
+            ConnectStep::AlreadyConnected => Ok(()),
+            ConnectStep::Join(attempt) => await_attempt(&attempt).await,
+            ConnectStep::Own(attempt) => self.inner.drive(attempt).await,
+        }
+    }
+}
+
+/// A disconnect already applied to gateway state, with its foreign side
+/// effects (attempt waiters, socket close, listener) still to run.
+#[must_use = "the socket stays open and listeners unaware until finished"]
+pub(crate) struct Detached {
+    inner: Arc<GatewayInner>,
+    socket: Option<Arc<dyn WebSocketHandle>>,
+    attempt: Option<Arc<PendingAttempt>>,
+    state_change: Option<ConnectionState>,
+}
+
+impl Detached {
+    pub(crate) fn finish(self) {
+        if let Some(att) = self.attempt {
+            att.complete(Err(ObscuraError::connection("Disconnected")));
+        }
+        if let Some(sock) = self.socket {
+            sock.close_socket();
+        }
+        if let Some(new_state) = self.state_change {
+            (self.inner.on_state_changed)(new_state);
+        }
     }
 }
 

@@ -14,10 +14,11 @@ use tokio_util::sync::CancellationToken;
 use crate::auth::{AuthManager, Credentials, TokenStatus};
 use crate::crypto::{attachment, link, prekeys};
 use crate::error::ObscuraError;
+use crate::lifecycle::{AppLifecycle, GenericNotice, Lifecycle, Link, PushDrainOutcome};
 use crate::messaging::messenger::{DecryptCommitError, Messenger};
 use crate::messaging::sender::{MessageSender, SendReport};
 use crate::network::api::APIClient;
-use crate::network::gateway::Gateway;
+use crate::network::gateway::{Detached, Gateway, PendingConnect};
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
 use crate::proto::client::{
     self, ClientMessage, EncryptedMessage, EntrySnapshot, FriendAccept, FriendListSync,
@@ -164,6 +165,50 @@ impl LinkCoordinator {
     }
 }
 
+/// The gateway consequence of a lifecycle transition, taken under the
+/// lifecycle lock and applied after it is released.
+enum LinkEffect {
+    None,
+    Connect(PendingConnect),
+    Disconnect(Detached),
+}
+
+/// Keeps the socket for one push drain; ending it, even by cancellation,
+/// releases the socket if nothing else needs it.
+struct DrainHold<'a> {
+    client: &'a ObscuraClient,
+    released: bool,
+}
+
+impl<'a> DrainHold<'a> {
+    fn start(client: &'a ObscuraClient) -> Self {
+        client.lifecycle.update(Lifecycle::drain_started);
+        Self {
+            client,
+            released: false,
+        }
+    }
+
+    fn finish(mut self) -> Option<GenericNotice> {
+        self.release()
+    }
+
+    fn release(&mut self) -> Option<GenericNotice> {
+        self.released = true;
+        let (effect, notice) = self.client.transition_link(Lifecycle::drain_finished);
+        drop(self.client.apply_link(effect));
+        notice
+    }
+}
+
+impl Drop for DrainHold<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.release();
+        }
+    }
+}
+
 enum ReceiveFollowUp {
     None,
     Typing {
@@ -196,6 +241,8 @@ pub struct ObscuraClient {
     processed_envelopes_tx: watch::Sender<u64>,
     last_processed_at_ms: AtomicI64,
     drain_mutex: AsyncMutex<()>,
+    restore_mutex: AsyncMutex<()>,
+    lifecycle: Arc<AppLifecycle>,
     session_task_mutex: AsyncMutex<()>,
     link_coordinator: LinkCoordinator,
     shutdown_token: CancellationToken,
@@ -258,7 +305,10 @@ impl ObscuraClient {
         ))
     }
 
+    /// Restores the stored session, then connects only if the app is
+    /// foregrounded; a push drain in flight keeps the socket itself.
     pub async fn restore_persisted_session(&self) -> bool {
+        let _restoring = self.restore_mutex.lock().await;
         match self.auth.restore().await {
             Ok(true) => {}
             Ok(false) => return false,
@@ -267,10 +317,48 @@ impl ObscuraClient {
                 return false;
             }
         }
-        if let Err(e) = self.connect().await {
-            self.log(format!("SESSION restored offline: {e}"));
+        let (effect, ()) = self.transition_link(|lc| (lc.link(), ()));
+        if let Some(connecting) = self.apply_link(effect) {
+            let _ = connecting.await;
         }
         self.auth_state() == AuthState::Authenticated
+    }
+
+    /// The app became visible: connect if signed in.
+    pub fn app_foregrounded(&self) {
+        let (effect, ()) = self.transition_link(|lc| (lc.foregrounded(), ()));
+        drop(self.apply_link(effect));
+    }
+
+    /// The app left the screen: disconnect unless a push drain holds the socket.
+    pub fn app_backgrounded(&self) {
+        let (effect, ()) = self.transition_link(|lc| (lc.backgrounded(), ()));
+        drop(self.apply_link(effect));
+    }
+
+    /// Handles a push wake: waits for an in-flight restore, drains queued
+    /// envelopes within `budget_ms` holding the socket open even if the app is
+    /// backgrounded, then releases it if nothing else needs it. The outcome
+    /// names the one generic notice, if any, the host should post.
+    pub async fn drain_for_push(&self, budget_ms: i64) -> PushDrainOutcome {
+        let hold = DrainHold::start(self);
+        drop(self.restore_mutex.lock().await);
+        let processed = if self.auth_state() != AuthState::Authenticated {
+            self.log("PUSH drain skipped: not signed in");
+            0
+        } else {
+            match self.process_pending_messages(budget_ms).await {
+                Ok(n) => n,
+                Err(e) => {
+                    self.log(format!("PUSH drain failed: {e}"));
+                    0
+                }
+            }
+        };
+        PushDrainOutcome {
+            processed,
+            notice: hold.finish(),
+        }
     }
 
     pub async fn register(&self, username: String, password: String) -> Result<(), ObscuraError> {
@@ -479,30 +567,6 @@ impl ObscuraClient {
     pub fn disconnect(&self) {
         self.gateway.disconnect();
         self.log("DISCONNECTED");
-    }
-
-    pub async fn process_pending_messages(&self, timeout_ms: i64) -> Result<i32, ObscuraError> {
-        let _guard = self.drain_mutex.lock().await;
-        let start = *self.processed_envelopes_tx.borrow();
-        let deadline = (self.clock)().saturating_add(timeout_ms);
-        let started_connected = self.connection_state() == ConnectionState::Connected;
-        if !started_connected && !self.try_connect().await {
-            return Ok(0);
-        }
-        self.await_idle(deadline).await;
-        if started_connected
-            && *self.processed_envelopes_tx.borrow() == start
-            && (self.clock)() - self.last_processed_at_ms.load(Ordering::SeqCst)
-                > PUSH_RECENT_ACTIVITY_MS
-        {
-            self.log("PUSH nothing drained on a connected socket; reconnecting");
-            self.gateway.disconnect();
-            if self.try_connect().await {
-                self.await_idle(deadline).await;
-            }
-        }
-        let end = *self.processed_envelopes_tx.borrow();
-        Ok(end.saturating_sub(start) as i32)
     }
 
     pub async fn register_push_token(&self, token: String) -> Result<(), ObscuraError> {
@@ -944,6 +1008,83 @@ impl Drop for ObscuraClient {
 }
 
 impl ObscuraClient {
+    pub async fn process_pending_messages(&self, timeout_ms: i64) -> Result<i32, ObscuraError> {
+        let _guard = self.drain_mutex.lock().await;
+        let start = *self.processed_envelopes_tx.borrow();
+        let deadline = (self.clock)().saturating_add(timeout_ms);
+        let started_connected = self.connection_state() == ConnectionState::Connected;
+        if !started_connected && !self.try_connect().await {
+            return Ok(0);
+        }
+        self.await_idle(deadline).await;
+        if started_connected
+            && *self.processed_envelopes_tx.borrow() == start
+            && (self.clock)() - self.last_processed_at_ms.load(Ordering::SeqCst)
+                > PUSH_RECENT_ACTIVITY_MS
+        {
+            self.log("PUSH nothing drained on a connected socket; reconnecting");
+            self.gateway.disconnect();
+            if self.try_connect().await {
+                self.await_idle(deadline).await;
+            }
+        }
+        let end = *self.processed_envelopes_tx.borrow();
+        Ok(end.saturating_sub(start) as i32)
+    }
+
+    /// Applies a lifecycle transition and decides its gateway consequence
+    /// under one lock, so an opposite transition racing on another thread
+    /// can never be overtaken by this one's connect or disconnect.
+    fn transition_link<R>(&self, f: impl FnOnce(&mut Lifecycle) -> (Link, R)) -> (LinkEffect, R) {
+        self.lifecycle.update(|lc| {
+            let (link, out) = f(lc);
+            let effect = match link {
+                Link::Connect if self.auth_state() == AuthState::Authenticated => {
+                    LinkEffect::Connect(self.gateway.begin_connect())
+                }
+                Link::Connect | Link::Hold => LinkEffect::None,
+                Link::Disconnect => LinkEffect::Disconnect(self.gateway.detach()),
+            };
+            (effect, out)
+        })
+    }
+
+    /// Runs a transition's foreign side effects outside the lifecycle lock. A
+    /// connect runs on its own task, so a cancelled caller cannot strand it.
+    fn apply_link(&self, effect: LinkEffect) -> Option<JoinHandle<()>> {
+        match effect {
+            LinkEffect::None => None,
+            LinkEffect::Disconnect(detached) => {
+                detached.finish();
+                self.log("DISCONNECTED");
+                None
+            }
+            LinkEffect::Connect(mut pending) => {
+                pending.announce();
+                let db = self.db.clone();
+                let auth = Arc::clone(&self.auth);
+                let prekey_sync_tx = self.prekey_sync_tx.clone();
+                let clock = Arc::clone(&self.clock);
+                let debug_log = Arc::clone(&self.debug_log);
+                let logger = Arc::clone(&self.logger);
+                Some(crate::runtime::spawn(async move {
+                    let log = |msg: &str| append_log(&debug_log, &logger, clock(), msg);
+                    match prekeys::is_sync_due(&db, clock()).await {
+                        Ok(true) if auth.credentials().is_some() => {
+                            let _ = prekey_sync_tx.send(());
+                        }
+                        Ok(_) => {}
+                        Err(e) => log(&format!("PREKEYS due check failed: {e}")),
+                    }
+                    match pending.run().await {
+                        Ok(()) => log("CONNECTED"),
+                        Err(e) => log(&format!("LIFECYCLE connect failed: {e}")),
+                    }
+                }))
+            }
+        }
+    }
+
     pub fn open_with_clock(
         config: ObscuraClientConfig,
         session_storage: Arc<dyn SessionStorage>,
@@ -966,6 +1107,8 @@ impl ObscuraClient {
         let clock_for_eff = Arc::clone(&clock);
         let queue_for_eff = Arc::clone(&entry_queue);
         let notify_for_eff = Arc::clone(&entry_notify);
+        let lifecycle = Arc::new(AppLifecycle::default());
+        let lifecycle_for_eff = Arc::clone(&lifecycle);
         let dispatcher: EffectDispatcher = Arc::new(move |effect| match effect {
             PostCommitEffect::IdentityChanged(uid) => {
                 append_log(
@@ -980,9 +1123,13 @@ impl ObscuraClient {
                 listener_for_eff.on_friends_changed();
             }
             PostCommitEffect::FriendRequestReceived => {
+                lifecycle_for_eff.update(|lc| lc.observe(GenericNotice::NewFriendRequest));
                 listener_for_eff.on_friend_request_received();
             }
             PostCommitEffect::EntryInboxed(model) => {
+                if let Some(notice) = GenericNotice::for_entry(model) {
+                    lifecycle_for_eff.update(|lc| lc.observe(notice));
+                }
                 let mut q = queue_for_eff.lock().unwrap_or_else(|p| p.into_inner());
                 if q.len() >= MESSAGE_RECEIVED_CAPACITY {
                     q.pop_front();
@@ -1115,6 +1262,8 @@ impl ObscuraClient {
             processed_envelopes_tx,
             last_processed_at_ms: AtomicI64::new(0),
             drain_mutex: AsyncMutex::new(()),
+            restore_mutex: AsyncMutex::new(()),
+            lifecycle,
             session_task_mutex: AsyncMutex::new(()),
             link_coordinator: LinkCoordinator::default(),
             shutdown_token: CancellationToken::new(),
