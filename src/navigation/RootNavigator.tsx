@@ -22,6 +22,7 @@ import { CameraScreen } from '../screens/CameraScreen';
 import { ChatListScreen } from '../screens/ChatListScreen';
 import { ChatScreen } from '../screens/ChatScreen';
 import { PhotoPreviewScreen } from '../screens/PhotoPreviewScreen';
+import { SafetyNumberScreen } from '../screens/SafetyNumberScreen';
 import { RecipientPickerScreen } from '../screens/RecipientPickerScreen';
 import { StoryViewerScreen } from '../screens/StoryViewerScreen';
 import { ProfileScreen } from '../screens/ProfileScreen';
@@ -139,6 +140,11 @@ export function RootNavigator() {
             name="Chat"
             component={ChatScreen}
             options={({ route }) => headerOptions(route.params.username)}
+          />
+          <RootStack.Screen
+            name="SafetyNumber"
+            component={SafetyNumberScreen}
+            options={headerOptions('Safety number')}
           />
           <RootStack.Screen
             name="PhotoPreview"
