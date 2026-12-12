@@ -22,7 +22,9 @@ use obscura_core::types::{
     LoginScenario, MediaType, ObscuraClientConfig,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
-use obscura_core::{ObscuraClient, link_code_device_name, validate_username};
+use obscura_core::{
+    GenericNotice, ObscuraClient, PushDrainOutcome, link_code_device_name, validate_username,
+};
 use prost::Message as _;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -886,14 +888,34 @@ fn make_client(
     device_name: &str,
     cache_dir: Option<String>,
 ) -> ClientHarness {
-    let storage = Arc::new(MemorySessionStorage::default());
+    open_client(
+        server,
+        device_name,
+        cache_dir,
+        Arc::new(MemorySessionStorage::default()),
+        None,
+    )
+}
+
+fn open_client(
+    server: &FakeServerTransport,
+    device_name: &str,
+    cache_dir: Option<String>,
+    storage: Arc<MemorySessionStorage>,
+    database_path: Option<String>,
+) -> ClientHarness {
     let logger = Arc::new(TestLogger::default());
     let listener = Arc::new(TestListener::default());
+    let database_key = if database_path.is_some() {
+        vec![7; 32]
+    } else {
+        vec![]
+    };
     let client = ObscuraClient::open(
         ObscuraClientConfig {
             api_url: "https://obscura.test".to_owned(),
-            database_path: None,
-            database_key: vec![],
+            database_path,
+            database_key,
             device_name: device_name.to_owned(),
             attachment_cache_dir: cache_dir,
         },
@@ -1672,4 +1694,268 @@ async fn receive_failures_never_log_user_device_or_envelope_ids() {
 
     alice.client.shutdown().await;
     bob.client.shutdown().await;
+}
+
+async fn registered(server: &FakeServerTransport, name: &str) -> ClientHarness {
+    let harness = make_client(server, name, None);
+    harness
+        .client
+        .register(name.to_lowercase(), "pass1234".to_owned())
+        .await
+        .unwrap();
+    harness.client.connect().await.unwrap();
+    harness
+}
+
+async fn befriend(requester: &ClientHarness, accepter: &ClientHarness) {
+    requester
+        .client
+        .add_friend_by_code(accepter.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        !futures::executor::block_on(accepter.client.get_friends())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    accepter
+        .client
+        .accept_friend(requester.client.user_id().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        futures::executor::block_on(requester.client.get_friends())
+            .unwrap()
+            .iter()
+            .any(|f| f.status == FriendStatus::Accepted)
+    })
+    .await;
+}
+
+fn spawn_drain(client: &Arc<ObscuraClient>) -> tokio::task::JoinHandle<PushDrainOutcome> {
+    let client = Arc::clone(client);
+    tokio::spawn(async move { client.drain_for_push(1_500).await })
+}
+
+#[tokio::test]
+async fn background_disconnects_and_foreground_reconnects() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    assert_eq!(alice.client.connection_state(), ConnectionState::Connected);
+
+    alice.client.app_backgrounded();
+    assert_eq!(
+        alice.client.connection_state(),
+        ConnectionState::Disconnected
+    );
+
+    alice.client.app_foregrounded();
+    wait_until(|| alice.client.connection_state() == ConnectionState::Connected).await;
+
+    // Backgrounding while the foreground connect is still opening cancels it.
+    alice.client.app_backgrounded();
+    alice.client.app_foregrounded();
+    alice.client.app_backgrounded();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        alice.client.connection_state(),
+        ConnectionState::Disconnected
+    );
+
+    alice.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn restore_connects_only_when_foregrounded() {
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("alice.db").to_string_lossy().into_owned();
+    let storage = Arc::new(MemorySessionStorage::default());
+
+    let first = open_client(
+        &server,
+        "Alice",
+        None,
+        Arc::clone(&storage),
+        Some(db.clone()),
+    );
+    first
+        .client
+        .register("alice".to_owned(), "pass1234".to_owned())
+        .await
+        .unwrap();
+    first.client.shutdown().await;
+    drop(first);
+
+    let background = open_client(
+        &server,
+        "Alice",
+        None,
+        Arc::clone(&storage),
+        Some(db.clone()),
+    );
+    background.client.app_backgrounded();
+    assert!(background.client.restore_persisted_session().await);
+    assert_eq!(
+        background.client.connection_state(),
+        ConnectionState::Disconnected
+    );
+    assert!(
+        !background
+            .listener
+            .conn_states
+            .lock()
+            .unwrap()
+            .contains(&ConnectionState::Connecting),
+        "a backgrounded restore must never open the socket"
+    );
+    background.client.app_foregrounded();
+    wait_until(|| background.client.connection_state() == ConnectionState::Connected).await;
+    background.client.shutdown().await;
+    drop(background);
+
+    let foreground = open_client(&server, "Alice", None, storage, Some(db));
+    assert!(foreground.client.restore_persisted_session().await);
+    assert_eq!(
+        foreground.client.connection_state(),
+        ConnectionState::Connected
+    );
+    foreground.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_drain_holds_the_socket_and_releases_it_when_backgrounded() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    let bob = registered(&server, "Bob").await;
+    befriend(&alice, &bob).await;
+    let bob_uid = bob.client.user_id().unwrap();
+
+    // Backgrounded and idle: a drain connects, delivers, then lets go.
+    bob.client.app_backgrounded();
+    alice
+        .client
+        .send_message(bob_uid.clone(), "while away".to_owned())
+        .await
+        .unwrap();
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert!(outcome.processed >= 1);
+    assert_eq!(outcome.notice, Some(GenericNotice::NewMessage));
+    assert_eq!(bob.client.connection_state(), ConnectionState::Disconnected);
+
+    // Backgrounding mid-drain keeps the socket until the drain ends, and
+    // what arrives meanwhile is noticed.
+    bob.client.app_foregrounded();
+    wait_until(|| bob.client.connection_state() == ConnectionState::Connected).await;
+    let drain = spawn_drain(&bob.client);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    bob.client.app_backgrounded();
+    assert_eq!(bob.client.connection_state(), ConnectionState::Connected);
+    alice
+        .client
+        .send_message(bob_uid.clone(), "during drain".to_owned())
+        .await
+        .unwrap();
+    let outcome = drain.await.unwrap();
+    assert_eq!(outcome.notice, Some(GenericNotice::NewMessage));
+    assert_eq!(bob.client.connection_state(), ConnectionState::Disconnected);
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn foregrounding_during_a_drain_stays_connected_without_a_notice() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    let bob = registered(&server, "Bob").await;
+    befriend(&alice, &bob).await;
+    let bob_uid = bob.client.user_id().unwrap();
+
+    bob.client.app_backgrounded();
+    alice
+        .client
+        .send_message(bob_uid, "queued".to_owned())
+        .await
+        .unwrap();
+    let drain = spawn_drain(&bob.client);
+    wait_until(|| bob.client.connection_state() == ConnectionState::Connected).await;
+    bob.client.app_foregrounded();
+    let outcome = drain.await.unwrap();
+    assert!(outcome.processed >= 1);
+    assert_eq!(outcome.notice, None, "the user is already in the app");
+    assert_eq!(bob.client.connection_state(), ConnectionState::Connected);
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn drain_notice_ranks_pix_over_message_over_friend_request() {
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+    let alice = registered(&server, "Alice").await;
+    let bob = registered(&server, "Bob").await;
+    let carol = registered(&server, "Carol").await;
+    let dave = registered(&server, "Dave").await;
+    befriend(&alice, &bob).await;
+    let bob_uid = bob.client.user_id().unwrap();
+    let bob_code = bob.client.friend_code().unwrap();
+
+    bob.client.app_backgrounded();
+
+    carol
+        .client
+        .add_friend_by_code(bob_code.clone())
+        .await
+        .unwrap();
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert_eq!(outcome.notice, Some(GenericNotice::NewFriendRequest));
+
+    dave.client.add_friend_by_code(bob_code).await.unwrap();
+    alice
+        .client
+        .send_message(bob_uid.clone(), "hi".to_owned())
+        .await
+        .unwrap();
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert_eq!(outcome.notice, Some(GenericNotice::NewMessage));
+
+    let photo = temp.path().join("pix.jpg");
+    // SOI, one scan, EOI: the smallest JPEG the metadata stripper accepts.
+    std::fs::write(
+        &photo,
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
+    alice
+        .client
+        .send_capture(
+            photo.to_string_lossy().into_owned(),
+            MediaType::Photo,
+            String::new(),
+            None,
+            5,
+            vec![bob_uid.clone()],
+            false,
+        )
+        .await
+        .unwrap();
+    alice
+        .client
+        .send_message(bob_uid, "after the pix".to_owned())
+        .await
+        .unwrap();
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert_eq!(outcome.notice, Some(GenericNotice::NewPix));
+
+    // Nothing new: nothing to post.
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert_eq!(outcome.notice, None);
+    assert_eq!(bob.client.connection_state(), ConnectionState::Disconnected);
+
+    for c in [alice, bob, carol, dave] {
+        c.client.shutdown().await;
+    }
 }

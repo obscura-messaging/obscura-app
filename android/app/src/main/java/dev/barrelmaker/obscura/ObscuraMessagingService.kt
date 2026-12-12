@@ -8,7 +8,7 @@ import kotlinx.coroutines.runBlocking
 /**
  * Silent FCM push receiver. Server pushes `{ "action": "check" }` with no
  * content. This service just nudges [ObscuraSession] to drain queued
- * envelopes; the session's single message collector posts any notifications.
+ * envelopes; the core decides which generic notice, if any, to post.
  *
  * The session is owned by the process (initialized in [MainApplication]),
  * which makes both warm and cold-start wakeups identical from our POV.
@@ -24,7 +24,6 @@ class ObscuraMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         Log.d(TAG, "Silent push received")
-        // OS gives us ~10 minutes; processPendingMessages internally caps at 25s.
         runBlocking { ObscuraSession.onPushWake() }
     }
 }

@@ -19,9 +19,12 @@ every push payload in transit.
   the lock screen.
 - **Process-scoped background drain:** On Android, an FCM data message wakes the
   process without mounting React Native. `ObscuraSession` restores the core
-  session and drains envelopes ([`CORE.md`](CORE.md))
-  within the service execution budget, posting generic copy only while the app
-  is backgrounded.
+  session and asks the core to drain envelopes ([`CORE.md`](CORE.md)) within
+  the service execution budget.
+- **The core picks the notice:** The drain reports at most one generic notice,
+  and none if the app came to the foreground meanwhile. Deciding this once in
+  the core keeps the privacy rule from depending on each host re-implementing
+  it; hosts can only map a fixed enum to fixed copy, so iOS push inherits it.
 
 ## Server contract
 

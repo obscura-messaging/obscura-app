@@ -19,6 +19,7 @@ pub mod auth;
 pub mod client;
 pub mod crypto;
 pub mod error;
+pub mod lifecycle;
 pub mod media;
 pub mod messaging;
 pub mod network;
@@ -32,6 +33,7 @@ pub use auth::validate_username;
 pub use client::ObscuraClient;
 pub use crypto::link::link_code_device_name;
 pub use error::{ObscuraError, error_code, error_message};
+pub use lifecycle::{GenericNotice, PushDrainOutcome};
 pub use network::transport::{
     ClientEventListener, HttpRequest, HttpResponse, ObscuraLogger, PersistedSession,
     SessionStorage, Transport, WebSocketHandle, WebSocketSink,
