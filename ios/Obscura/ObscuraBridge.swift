@@ -865,9 +865,9 @@ extension ObscuraBridge {
     }
 }
 
-// MARK: - Push permission + kit token registration
+// MARK: - Push permission + core token registration
 //
-// Permission requests and kit token registration are implemented. APNs/FCM
+// Permission requests and core token registration are implemented. APNs/FCM
 // token delivery is not wired to `pushTokenReceived`, so iOS push is not active.
 
 extension ObscuraBridge {

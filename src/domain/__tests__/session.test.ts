@@ -1,7 +1,7 @@
 import { deviceRole, toMe } from '../session';
 
 describe('deviceRole', () => {
-  it('maps the kit answer to a role, and no answer to unknown', () => {
+  it('maps the core answer to a role, and no answer to unknown', () => {
     expect(deviceRole(true)).toBe('primary');
     expect(deviceRole(false)).toBe('linked');
     expect(deviceRole(null)).toBe('unknown');

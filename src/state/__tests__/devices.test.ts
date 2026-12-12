@@ -43,7 +43,7 @@ describe('loadDevices', () => {
 });
 
 describe('linkCodeDeviceName', () => {
-  it('reads the name of a trimmed or QR-prefixed link code through the kit', async () => {
+  it('reads the name of a trimmed or QR-prefixed link code through the core', async () => {
     const code = await Obscura.beginLink('alice', 'password-1234');
 
     expect(await linkCodeDeviceName(` ${code}\n`)).toBe(FAKE_LINK_DEVICE_NAME);
@@ -68,7 +68,7 @@ describe('approveLink', () => {
     expect(bridge.__approved).toEqual(['code_1']);
   });
 
-  it('marks the session not primary when the kit refuses', async () => {
+  it('marks the session not primary when the core refuses', async () => {
     bridge.__setPrimary(false);
 
     await expect(approveLink('code_1')).rejects.toMatchObject({ code: 'NOT_PRIMARY' });

@@ -57,7 +57,7 @@ export function resetSession(): void {
   useStore.setState(SIGNED_OUT);
 }
 
-/** Signs out locally even when the kit call fails. */
+/** Signs out locally even when the core call fails. */
 export async function logout(): Promise<void> {
   try {
     await Obscura.logout();
@@ -245,7 +245,7 @@ export async function saveOwnProfile(displayName: string, bio: string): Promise<
 
 // ─── Session & Friends ───────────────────────────────────
 
-/** Correct the role of the signed-in session, e.g. when the kit rejects a primary-only action. */
+/** Correct the role of the signed-in session, e.g. when the core rejects a primary-only action. */
 export function setDeviceRole(role: DeviceRole): void {
   const { session } = useStore.getState();
   if (session.status === 'signedIn') useStore.setState({ session: { ...session, role } });
@@ -337,7 +337,7 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
 /**
  * Read the session identity, role and friends, enter `signedIn`, then sync all domain slices.
  * Resolves false, entering `signedOut` (or writing nothing, if the session was reset while the reads
- * were in flight), when the kit reports no complete identity.
+ * were in flight), when the core reports no complete identity.
  */
 export async function loadSession(): Promise<boolean> {
   const epoch = sessionEpoch;
@@ -370,7 +370,7 @@ export async function loadSession(): Promise<boolean> {
   return true;
 }
 
-/** Enter the session the kit just authenticated; rejects if it reports none. */
+/** Enter the session the core just authenticated; rejects if it reports none. */
 export async function startSession(): Promise<void> {
   if (!(await loadSession())) throw new Error('Signed in, but the session could not be loaded');
 }

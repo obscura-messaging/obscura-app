@@ -1,4 +1,4 @@
-/** The signed-in account and this device, as the kit reports them. */
+/** The signed-in account and this device, as the core reports them. */
 export interface Me {
   userId: string;
   username: string;
@@ -7,7 +7,7 @@ export interface Me {
 
 /**
  * Whether this device is the account's primary, which alone may approve links and change the
- * friend graph. `unknown` when the kit could not say; the UI offers neither primary nor
+ * friend graph. `unknown` when the core could not say; the UI offers neither primary nor
  * linked-device actions until it can.
  */
 export type DeviceRole = 'primary' | 'linked' | 'unknown';
@@ -30,7 +30,7 @@ export function deviceRole(isPrimary: boolean | null): DeviceRole {
   return isPrimary ? 'primary' : 'linked';
 }
 
-/** The identity the kit reported, or null when any part of it is missing. */
+/** The identity the core reported, or null when any part of it is missing. */
 export function toMe(
   userId: string | null,
   username: string | null,

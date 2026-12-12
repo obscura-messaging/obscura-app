@@ -142,7 +142,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
     return id;
   }
 
-  /** Mirrors the kit: one upload, then every pix and the story are stored whether or not they reach anyone. */
+  /** Mirrors the core: one upload, then every pix and the story are stored whether or not they reach anyone. */
   async sendCapture(capture: CaptureRequest): Promise<CaptureResult> {
     this.__calls.push('sendCapture');
     this.checkFailure('sendCapture');
@@ -175,7 +175,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
         attachment,
         captionMeta: capture.captionMeta,
       });
-      // Like the kit: undelivered only when there is an audience and none of it was reached.
+      // Like the core: undelivered only when there is an audience and none of it was reached.
       storyUndelivered =
         this.friends.length > 0 && this.friends.every(f => this.unreachable.has(f.userId));
     }

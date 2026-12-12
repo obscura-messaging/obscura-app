@@ -53,7 +53,7 @@ let linkAttempt = 0;
 
 /**
  * Link this phone to an account: `onCode` receives the code for the primary to scan, then this waits
- * for its approval. The kit provisions and connects; rejects `CANCELLED` after `cancelLink`.
+ * for its approval. The core provisions and connects; rejects `CANCELLED` after `cancelLink`.
  */
 export async function linkThisDevice(
   username: string,
