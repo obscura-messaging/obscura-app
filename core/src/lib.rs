@@ -19,8 +19,11 @@ pub mod auth;
 pub mod client;
 pub mod crypto;
 pub mod error;
+pub mod lifecycle;
+pub mod media;
 pub mod messaging;
 pub mod network;
+pub mod redact;
 pub mod runtime;
 pub mod store;
 pub mod types;
@@ -30,15 +33,16 @@ pub use auth::validate_username;
 pub use client::ObscuraClient;
 pub use crypto::link::link_code_device_name;
 pub use error::{ObscuraError, error_code, error_message};
+pub use lifecycle::{GenericNotice, PushDrainOutcome};
 pub use network::transport::{
     ClientEventListener, HttpRequest, HttpResponse, ObscuraLogger, PersistedSession,
     SessionStorage, Transport, WebSocketHandle, WebSocketSink,
 };
 pub use types::{
     AttachmentRef, AuthState, CaptureResult, ConnectionState, ConversationContent,
-    ConversationItem, DeviceInfo, EntryModel, Friend, FriendStatus, LinkRequest, LoginScenario,
-    MediaType, ObscuraClientConfig, ProfileItem, StoryItem, SubmissionResult, SubmissionStatus,
-    TypingState,
+    ConversationItem, DeviceInfo, EntryModel, Friend, FriendIdentity, FriendStatus,
+    IdentityVerification, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
+    StoryItem, SubmissionResult, SubmissionStatus, TypingState,
 };
 
 uniffi::setup_scaffolding!("obscura_core");

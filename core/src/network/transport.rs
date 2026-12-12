@@ -25,15 +25,19 @@ pub trait SessionStorage: Send + Sync {
     fn clear(&self) -> Result<(), ObscuraError>;
 }
 
+/// Diagnostics for the host's system log. Nothing here names a user, device,
+/// envelope or attachment: hosts only log these, and an id in logcat or the
+/// iOS system log links accounts to each other. Every string passes through
+/// [`crate::redact::RedactingLogger`] first.
 #[uniffi::export(with_foreign)]
 pub trait ObscuraLogger: Send + Sync {
     fn log(&self, message: String);
-    fn decrypt_failed(&self, source_user_id: String, reason: String);
-    fn ack_failed(&self, envelope_id: String, reason: String);
+    fn decrypt_failed(&self, reason: String);
+    fn ack_failed(&self, reason: String);
     fn token_refresh_failed(&self, attempt: i32, reason: String);
     fn pre_key_sync_failed(&self, reason: String);
-    fn identity_changed(&self, user_id: String);
-    fn session_establish_failed(&self, user_id: String, reason: String);
+    fn identity_changed(&self);
+    fn session_establish_failed(&self, reason: String);
     fn database_error(&self, store: String, operation: String, reason: String);
 }
 
@@ -42,6 +46,9 @@ pub trait ClientEventListener: Send + Sync {
     fn on_connection_state_changed(&self, state: ConnectionState);
     fn on_auth_state_changed(&self, state: AuthState);
     fn on_friends_changed(&self);
+    /// A user's identity key changed; re-read friends for their `identity`. Content-free, like
+    /// `on_friends_changed`, so the event carries nothing a host could log.
+    fn on_identity_changed(&self);
     fn on_friend_request_received(&self);
     fn on_message_received(&self, model: EntryModel);
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool);

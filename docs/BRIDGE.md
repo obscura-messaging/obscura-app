@@ -33,6 +33,11 @@ boundary is constrained as it is.
   can run before JS mounts. `ObscuraSession` owns the core client and its
   single-consumer `messageReceived` stream at the process level so bridge
   recreation never drops the stream or races cold-start session restoration.
+- **Lifecycle policy in the core, not the hosts:** When to hold the socket
+  across foreground, background and push drains, and which generic notice a
+  drain warrants, was once written separately in Kotlin and Swift, and the
+  copies drifted. Hosts now only forward OS events and map the core's notice
+  to copy, so iOS push gets the same policy Android has by calling it.
 - **Wake-ups vs. delivery:** Bridge events (`messageReceived`, `friendsChanged`)
   are lossy wake-ups—for example, events emitted on iOS before JS attaches a
   listener are dropped, and background push drains run without JS. That is why

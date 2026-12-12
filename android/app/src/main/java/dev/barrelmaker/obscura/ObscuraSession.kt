@@ -9,7 +9,6 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import java.io.File
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,10 +26,15 @@ import uniffi.obscura_core.ObscuraException
 import uniffi.obscura_core.ObscuraLogger
 import uniffi.obscura_core.validateUsername
 
-/** Owns the live client, OS lifecycle and notifications. The core owns session persistence. */
+/**
+ * Owns the live client and forwards OS lifecycle and push wakes to it. The core
+ * owns session persistence and decides when to connect and what to notify.
+ */
 object ObscuraSession : ObscuraLogger, ClientEventListener {
     private const val TAG = "ObscuraSession"
     private const val API_URL = BuildConfig.OBSCURA_API_URL
+    /** FCM expects onMessageReceived to finish promptly; the drain ends sooner once idle. */
+    private const val PUSH_DRAIN_BUDGET_MS = 25_000L
     /** This device's name on the account, shown in device lists and on the primary when linking. */
     val deviceName: String = android.os.Build.MODEL
 
@@ -38,6 +42,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         fun onConnectionChanged(state: ConnectionState)
         fun onAuthStateChanged(state: AuthState)
         fun onFriendsChanged()
+        fun onIdentityChanged()
         fun onMessageReceived(model: EntryModel)
         fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean)
         fun onPushToken(token: String)
@@ -61,17 +66,18 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         private set
     @Volatile private var sink: EventSink? = null
-    private val pushWakeCount = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Orders presence changes with client replacement so a new client never misses one. */
+    private val presenceLock = Any()
 
     val logger: ObscuraLogger = this
 
     override fun log(message: String) { Log.d(TAG, message) }
-    override fun decryptFailed(sourceUserId: String, reason: String) { Log.w(TAG, "decrypt failed from $sourceUserId: $reason") }
-    override fun ackFailed(envelopeId: String, reason: String) { Log.w(TAG, "ack failed $envelopeId: $reason") }
+    override fun decryptFailed(reason: String) { Log.w(TAG, "decrypt failed: $reason") }
+    override fun ackFailed(reason: String) { Log.w(TAG, "ack failed: $reason") }
     override fun tokenRefreshFailed(attempt: Int, reason: String) { Log.e(TAG, "token refresh failed ($attempt): $reason") }
     override fun preKeySyncFailed(reason: String) { Log.w(TAG, "prekey sync failed: $reason") }
-    override fun identityChanged(userId: String) { Log.w(TAG, "identity changed: $userId") }
-    override fun sessionEstablishFailed(userId: String, reason: String) { Log.w(TAG, "session establish failed $userId: $reason") }
+    override fun identityChanged() { Log.w(TAG, "identity changed for a peer") }
+    override fun sessionEstablishFailed(reason: String) { Log.w(TAG, "session establish failed: $reason") }
     override fun databaseError(store: String, operation: String, reason: String) { Log.e(TAG, "db error $store.$operation: $reason") }
 
     override fun onConnectionStateChanged(state: ConnectionState) {
@@ -86,17 +92,15 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         sink?.onFriendsChanged()
     }
 
-    override fun onFriendRequestReceived() {
-        if (!appInForeground) {
-            NotificationHelper.postGeneric(appContext, "New friend request")
-        }
+    override fun onIdentityChanged() {
+        sink?.onIdentityChanged()
     }
+
+    /** Notices come from [onPushWake]'s drain outcome, not per event. */
+    override fun onFriendRequestReceived() {}
 
     override fun onMessageReceived(model: EntryModel) {
         sink?.onMessageReceived(model)
-        if (!appInForeground) {
-            notificationText(model)?.let { NotificationHelper.postGeneric(appContext, it) }
-        }
     }
 
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {
@@ -107,38 +111,24 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         appContext = app.applicationContext
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-                override fun onStart(owner: LifecycleOwner) {
-                    appInForeground = true
-                    sink?.onAppStateChanged(AppState.ACTIVE)
-                    val c = client ?: return
-                    scope.launch {
-                        restoreJob?.join()
-                        if (!appInForeground || client !== c || c.authState() != AuthState.AUTHENTICATED) return@launch
-                        try { c.connect() }
-                        catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { Log.e(TAG, "Foreground reconnect failed", e) }
-                    }
-                }
-
-                override fun onStop(owner: LifecycleOwner) {
-                    appInForeground = false
-                    sink?.onAppStateChanged(AppState.BACKGROUND)
-                    val c = client ?: return
-                    c.disconnect()
-                    val pendingRestore = restoreJob
-                    if (pendingRestore?.isActive == true) {
-                        scope.launch {
-                            pendingRestore.join()
-                            if (!appInForeground && client === c && pushWakeCount.get() == 0) {
-                                c.disconnect()
-                            }
-                        }
-                    }
-                }
+                override fun onStart(owner: LifecycleOwner) = setForeground(true)
+                override fun onStop(owner: LifecycleOwner) = setForeground(false)
             })
         }
         try { tryRestore() }
         catch (e: Exception) { Log.e(TAG, "Session restore failed", e) }
+    }
+
+    private fun setForeground(foreground: Boolean) {
+        synchronized(presenceLock) {
+            appInForeground = foreground
+            client?.let { forwardPresence(it, foreground) }
+        }
+        sink?.onAppStateChanged(if (foreground) AppState.ACTIVE else AppState.BACKGROUND)
+    }
+
+    private fun forwardPresence(c: ObscuraClient, foreground: Boolean) {
+        if (foreground) c.appForegrounded() else c.appBackgrounded()
     }
 
     fun bindEventSink(s: EventSink) {
@@ -189,8 +179,11 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
             sessionStorage.clear()
             openClient(storageName, dbName)
         }
-        client = c
-        clientUsername = storageName
+        synchronized(presenceLock) {
+            client = c
+            clientUsername = storageName
+            forwardPresence(c, appInForeground)
+        }
         return c
     }
 
@@ -237,36 +230,24 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         restoreJob = scope.launch {
             if (!c.restorePersistedSession()) {
                 Log.w(TAG, "No usable stored session")
-            } else if (!appInForeground && pushWakeCount.get() == 0) {
-                c.disconnect()
             }
         }
         return c
     }
 
-    private fun notificationText(model: EntryModel): String? = when (model) {
-        EntryModel.PIX -> "New pix"
-        EntryModel.DIRECT_MESSAGE -> "New message"
-        EntryModel.STORY, EntryModel.PROFILE, EntryModel.SEEN -> null
-    }
-
-    suspend fun onPushWake(timeoutMs: Long = 25_000L) {
-        pushWakeCount.incrementAndGet()
-        try {
-            val c = tryRestore() ?: return
-            restoreJob?.join()
-            if (c.authState() == AuthState.AUTHENTICATED) {
-                c.processPendingMessages(timeoutMs)
-            }
-        } catch (e: CancellationException) {
-            throw e
+    /** Drains on an FCM wake and posts the generic notice the core chose, if any. */
+    suspend fun onPushWake() {
+        val c = try {
+            tryRestore()
         } catch (e: Exception) {
-            Log.e(TAG, "Push drain failed", e)
-        } finally {
-            if (pushWakeCount.decrementAndGet() == 0 && !appInForeground) {
-                client?.disconnect()
-            }
-        }
+            Log.e(TAG, "Session restore failed", e)
+            null
+        } ?: return
+        // The core waits for a restore it is running, not one still being launched.
+        restoreJob?.join()
+        val outcome = c.drainForPush(PUSH_DRAIN_BUDGET_MS)
+        Log.d(TAG, "Push drain processed ${outcome.processed}")
+        outcome.notice?.let { NotificationHelper.postGeneric(appContext, it) }
     }
 
     fun deliverPushToken(token: String) { sink?.onPushToken(token) }

@@ -5,16 +5,16 @@ import ObscuraCore
 final class BridgeLogger: ObscuraLogger, @unchecked Sendable {
     func log(_ message: String) { NSLog("[ObscuraCore] %@", message) }
     func log(message: String) { log(message) }
-    func decryptFailed(sourceUserId: String, reason: String) { log("decrypt failed from \(sourceUserId): \(reason)") }
-    func ackFailed(envelopeId: String, reason: String) { log("ack failed \(envelopeId): \(reason)") }
+    func decryptFailed(reason: String) { log("decrypt failed: \(reason)") }
+    func ackFailed(reason: String) { log("ack failed: \(reason)") }
     func tokenRefreshFailed(attempt: Int32, reason: String) { log("token refresh failed (\(attempt)): \(reason)") }
     func preKeySyncFailed(reason: String) { log("prekey sync failed: \(reason)") }
-    func identityChanged(userId: String) { log("identity changed: \(userId)") }
-    func sessionEstablishFailed(userId: String, reason: String) { log("session establish failed \(userId): \(reason)") }
+    func identityChanged() { log("identity changed for a peer") }
+    func sessionEstablishFailed(reason: String) { log("session establish failed: \(reason)") }
     func databaseError(store: String, operation: String, reason: String) { log("db error \(store).\(operation): \(reason)") }
 }
 
-/** Owns the live client and OS lifecycle. The core is the only session writer. */
+/** Owns the live client and forwards OS lifecycle to it. The core is the only session writer. */
 @MainActor
 final class ObscuraSession: ClientEventListener {
     static let shared = ObscuraSession()
@@ -38,6 +38,7 @@ final class ObscuraSession: ClientEventListener {
     var onConnectionChanged: ((ConnectionState) -> Void)?
     var onAuthChanged: ((AuthState) -> Void)?
     var onFriendsListChanged: (() -> Void)?
+    var onIdentityChangedCallback: (() -> Void)?
     var onMessageReceivedCallback: ((EntryModel) -> Void)?
     var onPeerTypingChangedCallback: ((String, Bool) -> Void)?
     var onAppStateChanged: ((Bool) -> Void)?
@@ -53,8 +54,6 @@ final class ObscuraSession: ClientEventListener {
                     defer { self?.restoreTask = nil }
                     if !(await restored.restorePersistedSession()) {
                         self?.logger.log("No usable stored session")
-                    } else if self?.appInForeground == false {
-                        restored.disconnect()
                     }
                 }
             }
@@ -121,6 +120,7 @@ final class ObscuraSession: ClientEventListener {
             listener: self
         )
         try FileManager.default.setAttributes(protection, ofItemAtPath: dbPath)
+        forwardPresence(to: opened)
         return opened
     }
 
@@ -195,6 +195,10 @@ final class ObscuraSession: ClientEventListener {
         Task { @MainActor in self.onFriendsListChanged?() }
     }
 
+    nonisolated func onIdentityChanged() {
+        Task { @MainActor in self.onIdentityChangedCallback?() }
+    }
+
     nonisolated func onFriendRequestReceived() {}
 
     nonisolated func onMessageReceived(model: EntryModel) {
@@ -205,32 +209,30 @@ final class ObscuraSession: ClientEventListener {
         Task { @MainActor in self.onPeerTypingChangedCallback?(peerUserId, isTyping) }
     }
 
+    // MARK: - App lifecycle
+    //
+    // The core decides when to connect, disconnect and notify; this only
+    // forwards OS presence. When APNs token delivery lands (docs/IOS_PARITY.md),
+    // the silent-push handler awaits `readyClient().drainForPush(budgetMs:)` and
+    // posts the returned `notice`, mapped to generic copy, in one notification slot.
+
     private func observeAppLifecycle() {
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.appInForeground = true
-                self.onAppStateChanged?(true)
-                await self.restoreTask?.value
-                guard self.appInForeground, let client = self.client, client.authState() == .authenticated else { return }
-                do { try await client.connect() }
-                catch { self.logger.log("Foreground reconnect failed: \(error)") }
-            }
+            Task { @MainActor in self?.setForeground(true) }
         }
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.appInForeground = false
-                self.onAppStateChanged?(false)
-                self.client?.disconnect()
-                if let pendingRestore = self.restoreTask {
-                    await pendingRestore.value
-                    if !self.appInForeground {
-                        self.client?.disconnect()
-                    }
-                }
-            }
+            Task { @MainActor in self?.setForeground(false) }
         }
+    }
+
+    private func setForeground(_ foreground: Bool) {
+        appInForeground = foreground
+        onAppStateChanged?(foreground)
+        if let client { forwardPresence(to: client) }
+    }
+
+    private func forwardPresence(to client: ObscuraClient) {
+        if appInForeground { client.appForegrounded() } else { client.appBackgrounded() }
     }
 }

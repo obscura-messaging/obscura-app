@@ -149,20 +149,18 @@ pub fn require_consistent(bundles: &[PeerBundle]) -> Result<(), ObscuraError> {
             &peer.signed_pre_key_signature,
         );
         if !spk_ok {
-            return Err(ObscuraError::protocol(format!(
-                "Signed prekey of device {} does not verify",
-                peer.device_id
-            )));
+            return Err(ObscuraError::protocol(
+                "A device's signed prekey does not verify",
+            ));
         }
         let kyber_ok = identity.public_key().verify_signature(
             &peer.kyber_pre_key.serialize(),
             &peer.kyber_pre_key_signature,
         );
         if !kyber_ok {
-            return Err(ObscuraError::protocol(format!(
-                "Kyber prekey of device {} does not verify",
-                peer.device_id
-            )));
+            return Err(ObscuraError::protocol(
+                "A device's Kyber prekey does not verify",
+            ));
         }
     }
     Ok(())
@@ -265,7 +263,7 @@ pub fn decode_submission_results(
             let status = if invalid_devices.contains(&sub.device_id) {
                 DeviceSubmissionStatus::InvalidDevice
             } else if let Some(missing) = mismatches.get(&sub.user_id) {
-                DeviceSubmissionStatus::Rejected(format!("Devices not covered: {missing:?}"))
+                DeviceSubmissionStatus::Rejected(format!("{} devices not covered", missing.len()))
             } else {
                 DeviceSubmissionStatus::Accepted
             };
@@ -360,9 +358,7 @@ impl Messenger {
         self.db
             .write_tx(move |ctx| {
                 if !SignalStore::contains_session(ctx.conn, &dev)? {
-                    return Err(ObscuraError::invalid_arg(format!(
-                        "No session with device {dev}"
-                    )));
+                    return Err(ObscuraError::invalid_arg("No session with this device"));
                 }
                 let remote_addr = address_for(&dev);
                 let local_addr = address_for(&local_dev);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect } from 'react';
 import {
   View,
   Text,
@@ -25,12 +25,14 @@ import {
 } from '../domain/chats';
 import { useSignedIn, useMessages, useAcceptedFriends, markSeen } from '../state/store';
 import { usePeerTyping, notifyTyping, sendChatMessage } from '../state/chat';
+import { acknowledgeIdentityChange } from '../state/verification';
+import { identityChangeNotice } from '../domain/verification';
 import { useAppActive } from '../hooks/useAppActive';
 import { isBackSwipeGesture, shouldCompleteBackSwipe } from '../utils/gesture';
 import { errorMessage } from '../domain/errors';
 import { logError } from '../utils/log';
 import { toast } from '../components/Toast';
-import { SendIcon } from '../components/icons';
+import { SendIcon, ShieldIcon } from '../components/icons';
 import type { RootStackScreenProps, RootStackParamList } from '../navigation/types';
 import { openPixViewer } from '../navigation/openPixViewer';
 import { s, colors } from '../styles';
@@ -63,6 +65,19 @@ function TypingBubble() {
   );
 }
 
+function SafetyNumberButton({ onPress }: { onPress: () => void }) {
+  return (
+    <TouchableOpacity style={cs.headerBtn} onPress={onPress} accessibilityLabel="Safety number">
+      <ShieldIcon color={colors.accent} />
+    </TouchableOpacity>
+  );
+}
+
+/** Built at module level so the header renders one stable component type. */
+function safetyNumberButton(onPress: () => void) {
+  return () => <SafetyNumberButton onPress={onPress} />;
+}
+
 type TimelineItem = ChatTimelineItem;
 
 const VIEWABILITY = { itemVisiblePercentThreshold: 50 };
@@ -73,11 +88,22 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
     me: { userId: myUserId },
   } = useSignedIn();
   const friends = useAcceptedFriends();
-  const friend = friends.find(f => f.userId === route.params.userId) ?? {
-    userId: route.params.userId,
-    username: route.params.username,
-    status: 'accepted' as const,
-  };
+  const listed = friends.find(f => f.userId === route.params.userId);
+  const friend = listed ?? { userId: route.params.userId, username: route.params.username };
+  const identityNotice = listed ? identityChangeNotice(listed) : null;
+
+  const openSafetyNumber = useCallback(
+    () => nav.navigate('SafetyNumber', { userId: friend.userId, username: friend.username }),
+    [nav, friend.userId, friend.username],
+  );
+  useLayoutEffect(() => {
+    nav.setOptions({
+      headerRight: safetyNumberButton(openSafetyNumber),
+    });
+  }, [nav, openSafetyNumber]);
+
+  const acknowledge = () =>
+    acknowledgeIdentityChange(friend.userId).catch(e => toast.error(errorMessage(e)));
   const headerHeight = useHeaderHeight();
   const allItems = useMessages();
   const [text, setText] = useState('');
@@ -204,6 +230,17 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={headerHeight}
       >
+        {identityNotice !== null && (
+          <View style={cs.notice}>
+            <Text style={cs.noticeText}>{identityNotice}</Text>
+            <TouchableOpacity onPress={openSafetyNumber}>
+              <Text style={cs.noticeAction}>View</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={acknowledge}>
+              <Text style={cs.noticeAction}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        )}
         {invertedTimeline.length === 0 ? (
           <View style={cs.emptyContainer}>
             <View style={cs.emptyWrap}>
@@ -339,6 +376,19 @@ const cs = StyleSheet.create({
     borderColor: colors.border,
   },
   pixSentText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: colors.surface,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  noticeText: { flex: 1, color: colors.text, fontSize: 14 },
+  noticeAction: { color: colors.accent, fontSize: 14, fontWeight: '700' },
+  headerBtn: { paddingHorizontal: 4 },
   emptyWrap: { paddingHorizontal: 32, paddingTop: 48, alignItems: 'center' },
   emptyText: { color: colors.textDim, fontSize: 13, textAlign: 'center', lineHeight: 19 },
 });

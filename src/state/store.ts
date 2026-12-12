@@ -114,6 +114,12 @@ export function usePendingFriends(): Friend[] {
   return useMemo(() => pendingFriends(friends), [friends]);
 }
 
+/** A relationship by user id, any status, or null when there is none. */
+/* istanbul ignore next */
+export function useFriend(userId: string): Friend | null {
+  return useStore(s => s.friends.find(f => f.userId === userId) ?? null);
+}
+
 /* istanbul ignore next */
 export function useMessages(): ConversationItem[] {
   return useStore(s => s.messages);
@@ -300,6 +306,7 @@ export function subscribeToLaunchScreen(onScreen: (screen: string) => void): () 
 export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
   switch (event.type) {
     case 'friendsChanged':
+    case 'identityChanged':
       await refreshFriends().catch(e => logError('friends.refresh', e));
       return;
     case 'connectionChanged':

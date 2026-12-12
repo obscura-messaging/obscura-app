@@ -16,12 +16,15 @@ use obscura_core::proto::server::{
     Envelope, EnvelopeBatch, SendMessageRequest, SendMessageResponse, WebSocketFrame,
     send_message_response, web_socket_frame,
 };
+use obscura_core::redact::redact_ids;
 use obscura_core::types::{
-    AttachmentRef, AuthState, ConnectionState, ConversationContent, EntryModel, FriendStatus,
-    LoginScenario, MediaType, ObscuraClientConfig,
+    AttachmentRef, AuthState, ConnectionState, ConversationContent, EntryModel, FriendIdentity,
+    FriendStatus, IdentityVerification, LoginScenario, MediaType, ObscuraClientConfig,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
-use obscura_core::{ObscuraClient, link_code_device_name, validate_username};
+use obscura_core::{
+    GenericNotice, ObscuraClient, PushDrainOutcome, link_code_device_name, validate_username,
+};
 use prost::Message as _;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -47,34 +50,53 @@ impl SessionStorage for MemorySessionStorage {
     }
 }
 
+/// Records every string the core hands the host, whichever method carries it.
 #[derive(Default)]
 struct TestLogger {
-    pub identity_changes: Mutex<Vec<String>>,
-    pub decrypt_failures: Mutex<Vec<(String, String)>>,
+    pub lines: Mutex<Vec<String>>,
+    pub identity_changes: Mutex<u32>,
+    pub decrypt_failures: Mutex<Vec<String>>,
+    pub ack_failures: Mutex<Vec<String>>,
     pub token_refresh_failures: Mutex<Vec<(i32, String)>>,
 }
 
-impl ObscuraLogger for TestLogger {
-    fn log(&self, _message: String) {}
-    fn decrypt_failed(&self, source_user_id: String, reason: String) {
-        self.decrypt_failures
-            .lock()
-            .unwrap()
-            .push((source_user_id, reason));
+impl TestLogger {
+    fn line(&self, line: String) {
+        self.lines.lock().unwrap().push(line);
     }
-    fn ack_failed(&self, _envelope_id: String, _reason: String) {}
+}
+
+impl ObscuraLogger for TestLogger {
+    fn log(&self, message: String) {
+        self.line(message);
+    }
+    fn decrypt_failed(&self, reason: String) {
+        self.line(format!("decrypt failed: {reason}"));
+        self.decrypt_failures.lock().unwrap().push(reason);
+    }
+    fn ack_failed(&self, reason: String) {
+        self.line(format!("ack failed: {reason}"));
+        self.ack_failures.lock().unwrap().push(reason);
+    }
     fn token_refresh_failed(&self, attempt: i32, reason: String) {
+        self.line(format!("token refresh failed ({attempt}): {reason}"));
         self.token_refresh_failures
             .lock()
             .unwrap()
             .push((attempt, reason));
     }
-    fn pre_key_sync_failed(&self, _reason: String) {}
-    fn identity_changed(&self, user_id: String) {
-        self.identity_changes.lock().unwrap().push(user_id);
+    fn pre_key_sync_failed(&self, reason: String) {
+        self.line(format!("prekey sync failed: {reason}"));
     }
-    fn session_establish_failed(&self, _user_id: String, _reason: String) {}
-    fn database_error(&self, _store: String, _operation: String, _reason: String) {}
+    fn identity_changed(&self) {
+        *self.identity_changes.lock().unwrap() += 1;
+    }
+    fn session_establish_failed(&self, reason: String) {
+        self.line(format!("session establish failed: {reason}"));
+    }
+    fn database_error(&self, store: String, operation: String, reason: String) {
+        self.line(format!("db error {store}.{operation}: {reason}"));
+    }
 }
 
 #[derive(Default)]
@@ -82,6 +104,7 @@ struct TestListener {
     pub auth_states: Mutex<Vec<AuthState>>,
     pub conn_states: Mutex<Vec<ConnectionState>>,
     pub friends_changes: Mutex<u32>,
+    pub identity_changes: Mutex<u32>,
     pub friend_requests_received: Mutex<u32>,
     pub models_received: Mutex<Vec<EntryModel>>,
     pub typing_events: Mutex<Vec<(String, bool)>>,
@@ -96,6 +119,9 @@ impl ClientEventListener for TestListener {
     }
     fn on_friends_changed(&self) {
         *self.friends_changes.lock().unwrap() += 1;
+    }
+    fn on_identity_changed(&self) {
+        *self.identity_changes.lock().unwrap() += 1;
     }
     fn on_friend_request_received(&self) {
         *self.friend_requests_received.lock().unwrap() += 1;
@@ -887,14 +913,36 @@ fn make_client_with_clock(
     cache_dir: Option<String>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> ClientHarness {
-    let storage = Arc::new(MemorySessionStorage::default());
+    open_client(
+        server,
+        device_name,
+        cache_dir,
+        Arc::new(MemorySessionStorage::default()),
+        None,
+        clock,
+    )
+}
+
+fn open_client(
+    server: &FakeServerTransport,
+    device_name: &str,
+    cache_dir: Option<String>,
+    storage: Arc<MemorySessionStorage>,
+    database_path: Option<String>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+) -> ClientHarness {
     let logger = Arc::new(TestLogger::default());
     let listener = Arc::new(TestListener::default());
+    let database_key = if database_path.is_some() {
+        vec![7; 32]
+    } else {
+        vec![]
+    };
     let client = ObscuraClient::open_with_clock(
         ObscuraClientConfig {
             api_url: "https://obscura.test".to_owned(),
-            database_path: None,
-            database_key: vec![],
+            database_path,
+            database_key,
             device_name: device_name.to_owned(),
             attachment_cache_dir: cache_dir,
         },
@@ -1176,7 +1224,6 @@ async fn crossed_friend_requests_and_pending_friend_replies_crash_recovery() {
     bob.client.connect().await.unwrap();
 
     let _alice_uid = alice.client.user_id().unwrap();
-    let bob_uid = bob.client.user_id().unwrap();
     let alice_dev = alice.client.device_id().unwrap();
 
     // Put Alice in PENDING_SENT toward Bob locally
@@ -1255,14 +1302,148 @@ async fn crossed_friend_requests_and_pending_friend_replies_crash_recovery() {
     })
     .await;
 
-    assert!(
-        alice
-            .logger
-            .identity_changes
-            .lock()
+    assert!(*alice.logger.identity_changes.lock().unwrap() >= 1);
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+fn friend_identity(harness: &ClientHarness, user_id: &str) -> FriendIdentity {
+    futures::executor::block_on(harness.client.get_friends())
+        .unwrap()
+        .into_iter()
+        .find(|f| f.user_id == user_id)
+        .expect("friend is listed")
+        .identity
+}
+
+#[tokio::test]
+async fn safety_numbers_verification_and_identity_change_after_peer_reset() {
+    let server = FakeServerTransport::default();
+    let alice = make_client(&server, "Alice", None);
+    let bob = make_client(&server, "Bob", None);
+    alice
+        .client
+        .register("alice".to_owned(), "pass123".to_owned())
+        .await
+        .unwrap();
+    bob.client
+        .register("bob".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    alice.client.connect().await.unwrap();
+    bob.client.connect().await.unwrap();
+    let alice_uid = alice.client.user_id().unwrap();
+    let bob_uid = bob.client.user_id().unwrap();
+
+    // Not a friend yet: no safety number, nothing to verify.
+    assert!(matches!(
+        alice.client.safety_number(bob_uid.clone()).await,
+        Err(ObscuraError::InvalidArgument { .. })
+    ));
+    assert!(matches!(
+        alice.client.mark_verified(bob_uid.clone()).await,
+        Err(ObscuraError::InvalidArgument { .. })
+    ));
+
+    alice
+        .client
+        .add_friend_by_code(bob.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        futures::executor::block_on(bob.client.get_friends())
             .unwrap()
-            .contains(&bob_uid)
+            .iter()
+            .any(|f| f.user_id == alice_uid && f.status == FriendStatus::PendingReceived)
+    })
+    .await;
+    bob.client.accept_friend(alice_uid.clone()).await.unwrap();
+    wait_until(|| {
+        futures::executor::block_on(alice.client.get_friends())
+            .unwrap()
+            .iter()
+            .any(|f| f.user_id == bob_uid && f.status == FriendStatus::Accepted)
+    })
+    .await;
+
+    // Symmetric: Alice's view of Bob is Bob's view of Alice.
+    let alice_view = alice.client.safety_number(bob_uid.clone()).await.unwrap();
+    let bob_view = bob.client.safety_number(alice_uid.clone()).await.unwrap();
+    assert_eq!(alice_view.len(), 60);
+    assert!(alice_view.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(alice_view, bob_view);
+
+    // Trust on first use: a new friend is unverified and has no change to acknowledge.
+    assert_eq!(friend_identity(&alice, &bob_uid), FriendIdentity::default());
+    let friends_changes = *alice.listener.friends_changes.lock().unwrap();
+    alice.client.mark_verified(bob_uid.clone()).await.unwrap();
+    assert_eq!(
+        friend_identity(&alice, &bob_uid).verification,
+        IdentityVerification::Verified
     );
+    assert_eq!(
+        *alice.listener.friends_changes.lock().unwrap(),
+        friends_changes + 1
+    );
+    // Verifying again changes nothing, so no event.
+    alice.client.mark_verified(bob_uid.clone()).await.unwrap();
+    assert_eq!(
+        *alice.listener.friends_changes.lock().unwrap(),
+        friends_changes + 1
+    );
+    assert_eq!(*alice.listener.identity_changes.lock().unwrap(), 0);
+
+    // Bob resets his account: same user id, new identity key.
+    bob.client.wipe_device().await.unwrap();
+    bob.client
+        .reset_account("bob".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    bob.client.connect().await.unwrap();
+    assert_eq!(bob.client.user_id().unwrap(), bob_uid);
+    bob.client
+        .add_friend_by_code(alice.client.friend_code().unwrap())
+        .await
+        .unwrap();
+
+    wait_until(|| *alice.listener.identity_changes.lock().unwrap() == 1).await;
+    assert_eq!(
+        friend_identity(&alice, &bob_uid),
+        FriendIdentity {
+            verification: IdentityVerification::ChangedSinceVerified,
+            unacknowledged_change: true,
+        }
+    );
+    let alice_new_view = alice.client.safety_number(bob_uid.clone()).await.unwrap();
+    assert_ne!(alice_new_view, alice_view);
+    assert_eq!(
+        alice_new_view,
+        bob.client.safety_number(alice_uid.clone()).await.unwrap()
+    );
+
+    // Acknowledging clears the notice but not the broken verification.
+    alice
+        .client
+        .acknowledge_identity_change(bob_uid.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        friend_identity(&alice, &bob_uid),
+        FriendIdentity {
+            verification: IdentityVerification::ChangedSinceVerified,
+            unacknowledged_change: false,
+        }
+    );
+
+    // Re-verifying binds to the new key; clearing returns to unverified.
+    alice.client.mark_verified(bob_uid.clone()).await.unwrap();
+    assert_eq!(
+        friend_identity(&alice, &bob_uid).verification,
+        IdentityVerification::Verified
+    );
+    alice.client.clear_verified(bob_uid.clone()).await.unwrap();
+    assert_eq!(friend_identity(&alice, &bob_uid), FriendIdentity::default());
 
     alice.client.shutdown().await;
     bob.client.shutdown().await;
@@ -1319,7 +1500,12 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
 
     // 1. Capture upload & download_attachment_to_cache
     let capture_src = temp.path().join("photo.jpg");
-    std::fs::write(&capture_src, b"\xff\xd8\xff\xe0test_jpeg_payload").unwrap();
+    // SOI, an EXIF APP1 naming a place, one scan, EOI: the EXIF never leaves the device.
+    std::fs::write(
+        &capture_src,
+        b"\xff\xd8\xff\xe1\x00\x0bExif\0\0GPS\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
     let cap_res = alice
         .client
         .send_capture(
@@ -1373,8 +1559,27 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
     assert!(cached_path.ends_with(".jpg"));
     assert_eq!(
         std::fs::read(&cached_path).unwrap(),
-        b"\xff\xd8\xff\xe0test_jpeg_payload"
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9"
     );
+
+    // A photo that does not parse as JPEG is refused before anything is uploaded.
+    let not_jpeg = temp.path().join("not_jpeg.jpg");
+    std::fs::write(&not_jpeg, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+    let refused = alice
+        .client
+        .send_capture(
+            not_jpeg.to_string_lossy().into_owned(),
+            MediaType::Photo,
+            String::new(),
+            None,
+            5,
+            vec![bob_uid.clone()],
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "INVALID_ARGUMENT");
+    assert_eq!(server.state.lock().unwrap().attachments.len(), 1);
 
     // 2. mark_seen sends SEEN_RECEIPT back to Alice
     bob.client.mark_seen(bob_msgs[0].id.clone()).await.unwrap();
@@ -1512,6 +1717,427 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
     bob.client.shutdown().await;
 }
 
+#[test]
+fn redact_ids_replaces_every_uuid_and_nothing_else() {
+    let user = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let device = "7C9E6679-7425-40DE-944B-E07FC1F90AE7";
+    assert_eq!(
+        redact_ids(&format!(
+            "session with {device}.1 not found; from {user}: ok"
+        )),
+        "session with <id>.1 not found; from <id>: ok"
+    );
+    assert_eq!(redact_ids(&format!("{user}{user}")), "<id><id>");
+    let near_misses =
+        "0f8fad5b-d9cb-469f-a165-70867728950 / 0f8fad5bd9cb469fa16570867728950e / ünï";
+    assert_eq!(redact_ids(near_misses), near_misses);
+}
+
+/// The debug log is user-visible and shareable, and logger lines reach the
+/// system log: neither may name a user, device or envelope, even when the
+/// failure text comes from libsignal or the host's transport.
+#[tokio::test]
+async fn receive_failures_never_log_user_device_or_envelope_ids() {
+    let server = FakeServerTransport::default();
+    let alice = make_client(&server, "Alice", None);
+    let bob = make_client(&server, "Bob", None);
+    alice
+        .client
+        .register("wren_quill".to_owned(), "pass123".to_owned())
+        .await
+        .unwrap();
+    bob.client
+        .register("osric_vale".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    alice.client.connect().await.unwrap();
+    bob.client.connect().await.unwrap();
+    let alice_uid = alice.client.user_id().unwrap();
+    let alice_dev = alice.client.device_id().unwrap();
+    let bob_uid = bob.client.user_id().unwrap();
+    let bob_dev = bob.client.device_id().unwrap();
+
+    alice
+        .client
+        .add_friend_by_code(bob.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_friends())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    bob.client.accept_friend(alice_uid.clone()).await.unwrap();
+    wait_until(|| {
+        futures::executor::block_on(alice.client.get_friends())
+            .unwrap()
+            .first()
+            .is_some_and(|f| f.status == FriendStatus::Accepted)
+    })
+    .await;
+
+    // Leave Bob's next message unacked in Alice's mailbox and replay it by hand.
+    alice.client.disconnect();
+    bob.client
+        .send_message(alice_uid.clone(), "held for replay".to_owned())
+        .await
+        .unwrap();
+    let envelope = server.state.lock().unwrap().devices[&alice_dev]
+        .mailbox
+        .last()
+        .cloned()
+        .expect("Bob's message waits in Alice's mailbox");
+    let envelope_id = uuid_string(&envelope.id).unwrap();
+    let stranger_uid = Uuid::new_v4().to_string();
+    let unknown_dev = Uuid::new_v4().to_string();
+
+    // Bob's device claimed by another user: the device directory rejects it.
+    let mut claimed = envelope.clone();
+    claimed.sender_user_id = uuid_to_bytes(&stranger_uid).unwrap();
+    alice
+        .client
+        .receive_envelope_with_ack(claimed, |_| Ok(()))
+        .await;
+
+    // A device Alice has no session with: libsignal's error names its address.
+    let mut sessionless = envelope.clone();
+    sessionless.sender_device_id = uuid_to_bytes(&unknown_dev).unwrap();
+    alice
+        .client
+        .receive_envelope_with_ack(sessionless, |_| Ok(()))
+        .await;
+    assert_eq!(alice.logger.decrypt_failures.lock().unwrap().len(), 2);
+
+    // The real envelope decrypts, but the host's ack fails with text naming it.
+    let ack_error = format!("socket closed before acking {envelope_id} for {alice_dev}");
+    alice
+        .client
+        .receive_envelope_with_ack(envelope, |_| Err(ObscuraError::connection(ack_error)))
+        .await;
+    // An envelope still in flight at disconnect may also fail its ack.
+    assert!(
+        alice
+            .logger
+            .ack_failures
+            .lock()
+            .unwrap()
+            .contains(&"socket closed before acking <id> for <id>".to_owned())
+    );
+    assert!(alice.client.get_messages().await.unwrap().iter().any(|m| {
+        m.content
+            == ConversationContent::Message {
+                text: "held for replay".to_owned(),
+            }
+    }));
+
+    let debug_log = alice.client.get_debug_log();
+    let logger_lines = alice.logger.lines.lock().unwrap().clone();
+    for needle in ["RECV decrypt failed", "RECV ack failed"] {
+        assert!(
+            debug_log.iter().any(|l| l.contains(needle)),
+            "{needle} missing from {debug_log:#?}"
+        );
+    }
+    assert!(
+        debug_log.iter().any(|l| l.contains("<id>")),
+        "the libsignal and transport errors carry ids to redact: {debug_log:#?}"
+    );
+    let identifiers = [
+        alice_uid.as_str(),
+        alice_dev.as_str(),
+        bob_uid.as_str(),
+        bob_dev.as_str(),
+        stranger_uid.as_str(),
+        unknown_dev.as_str(),
+        envelope_id.as_str(),
+        "wren_quill",
+        "osric_vale",
+    ];
+    for line in debug_log.iter().chain(&logger_lines) {
+        for id in identifiers {
+            assert!(!line.contains(id), "{line:?} names {id}");
+        }
+    }
+    assert!(!logger_lines.is_empty());
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+async fn registered(server: &FakeServerTransport, name: &str) -> ClientHarness {
+    let harness = make_client(server, name, None);
+    harness
+        .client
+        .register(name.to_lowercase(), "pass1234".to_owned())
+        .await
+        .unwrap();
+    harness.client.connect().await.unwrap();
+    harness
+}
+
+async fn befriend(requester: &ClientHarness, accepter: &ClientHarness) {
+    requester
+        .client
+        .add_friend_by_code(accepter.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        !futures::executor::block_on(accepter.client.get_friends())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    accepter
+        .client
+        .accept_friend(requester.client.user_id().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        futures::executor::block_on(requester.client.get_friends())
+            .unwrap()
+            .iter()
+            .any(|f| f.status == FriendStatus::Accepted)
+    })
+    .await;
+}
+
+fn spawn_drain(client: &Arc<ObscuraClient>) -> tokio::task::JoinHandle<PushDrainOutcome> {
+    let client = Arc::clone(client);
+    tokio::spawn(async move { client.drain_for_push(1_500).await })
+}
+
+#[tokio::test]
+async fn background_disconnects_and_foreground_reconnects() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    assert_eq!(alice.client.connection_state(), ConnectionState::Connected);
+
+    alice.client.app_backgrounded();
+    assert_eq!(
+        alice.client.connection_state(),
+        ConnectionState::Disconnected
+    );
+
+    alice.client.app_foregrounded();
+    wait_until(|| alice.client.connection_state() == ConnectionState::Connected).await;
+
+    // Backgrounding while the foreground connect is still opening cancels it.
+    alice.client.app_backgrounded();
+    alice.client.app_foregrounded();
+    alice.client.app_backgrounded();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        alice.client.connection_state(),
+        ConnectionState::Disconnected
+    );
+
+    alice.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn restore_connects_only_when_foregrounded() {
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("alice.db").to_string_lossy().into_owned();
+    let storage = Arc::new(MemorySessionStorage::default());
+
+    let first = open_client(
+        &server,
+        "Alice",
+        None,
+        Arc::clone(&storage),
+        Some(db.clone()),
+        Arc::new(wall_clock_ms),
+    );
+    first
+        .client
+        .register("alice".to_owned(), "pass1234".to_owned())
+        .await
+        .unwrap();
+    first.client.shutdown().await;
+    drop(first);
+
+    let background = open_client(
+        &server,
+        "Alice",
+        None,
+        Arc::clone(&storage),
+        Some(db.clone()),
+        Arc::new(wall_clock_ms),
+    );
+    background.client.app_backgrounded();
+    assert!(background.client.restore_persisted_session().await);
+    assert_eq!(
+        background.client.connection_state(),
+        ConnectionState::Disconnected
+    );
+    assert!(
+        !background
+            .listener
+            .conn_states
+            .lock()
+            .unwrap()
+            .contains(&ConnectionState::Connecting),
+        "a backgrounded restore must never open the socket"
+    );
+    background.client.app_foregrounded();
+    wait_until(|| background.client.connection_state() == ConnectionState::Connected).await;
+    background.client.shutdown().await;
+    drop(background);
+
+    let foreground = open_client(
+        &server,
+        "Alice",
+        None,
+        storage,
+        Some(db),
+        Arc::new(wall_clock_ms),
+    );
+    assert!(foreground.client.restore_persisted_session().await);
+    assert_eq!(
+        foreground.client.connection_state(),
+        ConnectionState::Connected
+    );
+    foreground.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_drain_holds_the_socket_and_releases_it_when_backgrounded() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    let bob = registered(&server, "Bob").await;
+    befriend(&alice, &bob).await;
+    let bob_uid = bob.client.user_id().unwrap();
+
+    // Backgrounded and idle: a drain connects, delivers, then lets go.
+    bob.client.app_backgrounded();
+    alice
+        .client
+        .send_message(bob_uid.clone(), "while away".to_owned())
+        .await
+        .unwrap();
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert!(outcome.processed >= 1);
+    assert_eq!(outcome.notice, Some(GenericNotice::NewMessage));
+    assert_eq!(bob.client.connection_state(), ConnectionState::Disconnected);
+
+    // Backgrounding mid-drain keeps the socket until the drain ends, and
+    // what arrives meanwhile is noticed.
+    bob.client.app_foregrounded();
+    wait_until(|| bob.client.connection_state() == ConnectionState::Connected).await;
+    let drain = spawn_drain(&bob.client);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    bob.client.app_backgrounded();
+    assert_eq!(bob.client.connection_state(), ConnectionState::Connected);
+    alice
+        .client
+        .send_message(bob_uid.clone(), "during drain".to_owned())
+        .await
+        .unwrap();
+    let outcome = drain.await.unwrap();
+    assert_eq!(outcome.notice, Some(GenericNotice::NewMessage));
+    assert_eq!(bob.client.connection_state(), ConnectionState::Disconnected);
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn foregrounding_during_a_drain_stays_connected_without_a_notice() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    let bob = registered(&server, "Bob").await;
+    befriend(&alice, &bob).await;
+    let bob_uid = bob.client.user_id().unwrap();
+
+    bob.client.app_backgrounded();
+    alice
+        .client
+        .send_message(bob_uid, "queued".to_owned())
+        .await
+        .unwrap();
+    let drain = spawn_drain(&bob.client);
+    wait_until(|| bob.client.connection_state() == ConnectionState::Connected).await;
+    bob.client.app_foregrounded();
+    let outcome = drain.await.unwrap();
+    assert!(outcome.processed >= 1);
+    assert_eq!(outcome.notice, None, "the user is already in the app");
+    assert_eq!(bob.client.connection_state(), ConnectionState::Connected);
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn drain_notice_ranks_pix_over_message_over_friend_request() {
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+    let alice = registered(&server, "Alice").await;
+    let bob = registered(&server, "Bob").await;
+    let carol = registered(&server, "Carol").await;
+    let dave = registered(&server, "Dave").await;
+    befriend(&alice, &bob).await;
+    let bob_uid = bob.client.user_id().unwrap();
+    let bob_code = bob.client.friend_code().unwrap();
+
+    bob.client.app_backgrounded();
+
+    carol
+        .client
+        .add_friend_by_code(bob_code.clone())
+        .await
+        .unwrap();
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert_eq!(outcome.notice, Some(GenericNotice::NewFriendRequest));
+
+    dave.client.add_friend_by_code(bob_code).await.unwrap();
+    alice
+        .client
+        .send_message(bob_uid.clone(), "hi".to_owned())
+        .await
+        .unwrap();
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert_eq!(outcome.notice, Some(GenericNotice::NewMessage));
+
+    let photo = temp.path().join("pix.jpg");
+    // SOI, one scan, EOI: the smallest JPEG the metadata stripper accepts.
+    std::fs::write(
+        &photo,
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
+    alice
+        .client
+        .send_capture(
+            photo.to_string_lossy().into_owned(),
+            MediaType::Photo,
+            String::new(),
+            None,
+            5,
+            vec![bob_uid.clone()],
+            false,
+        )
+        .await
+        .unwrap();
+    alice
+        .client
+        .send_message(bob_uid, "after the pix".to_owned())
+        .await
+        .unwrap();
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert_eq!(outcome.notice, Some(GenericNotice::NewPix));
+
+    // Nothing new: nothing to post.
+    let outcome = bob.client.drain_for_push(1_500).await;
+    assert_eq!(outcome.notice, None);
+    assert_eq!(bob.client.connection_state(), ConnectionState::Disconnected);
+
+    for c in [alice, bob, carol, dave] {
+        c.client.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn attachment_that_expires_during_download_leaves_no_cached_file() {
     use std::sync::atomic::{AtomicI64, Ordering};
@@ -1566,7 +2192,11 @@ async fn attachment_that_expires_during_download_leaves_no_cached_file() {
     .await;
 
     let src = temp.path().join("photo.jpg");
-    std::fs::write(&src, b"\xff\xd8\xff\xe0expiring_payload").unwrap();
+    std::fs::write(
+        &src,
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
     alice
         .client
         .send_capture(

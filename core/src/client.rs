@@ -12,12 +12,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::{AuthManager, Credentials, TokenStatus};
-use crate::crypto::{attachment, link, prekeys};
+use crate::crypto::{attachment, link, prekeys, safety_number};
 use crate::error::ObscuraError;
+use crate::lifecycle::{AppLifecycle, GenericNotice, Lifecycle, Link, PushDrainOutcome};
+use crate::media;
 use crate::messaging::messenger::{DecryptCommitError, Messenger};
 use crate::messaging::sender::{MessageSender, SendReport};
 use crate::network::api::APIClient;
-use crate::network::gateway::Gateway;
+use crate::network::gateway::{Detached, Gateway, PendingConnect};
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
 use crate::proto::client::{
     self, ClientMessage, EncryptedMessage, EntrySnapshot, FriendAccept, FriendListSync,
@@ -25,11 +27,14 @@ use crate::proto::client::{
     client_message::Payload, encrypted_message,
 };
 use crate::proto::server::Envelope;
+use crate::redact::{RedactingLogger, redact_ids};
 use crate::store::content_store::{self, FriendReplyAction, PendingFriendReply};
 use crate::store::device_store::{self, LocalDevice};
 use crate::store::friend_store::{self, FriendList};
 use crate::store::signal_store::SignalStore;
-use crate::store::{DbContext, DbHandle, EffectDispatcher, PostCommitEffect, history_sync};
+use crate::store::{
+    DbContext, DbHandle, EffectDispatcher, PostCommitEffect, history_sync, identity_store,
+};
 use crate::types::{
     AuthState, CaptureResult, ConnectionState, ConversationItem, DeviceInfo, EntryModel, Friend,
     FriendStatus, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
@@ -164,6 +169,50 @@ impl LinkCoordinator {
     }
 }
 
+/// The gateway consequence of a lifecycle transition, taken under the
+/// lifecycle lock and applied after it is released.
+enum LinkEffect {
+    None,
+    Connect(PendingConnect),
+    Disconnect(Detached),
+}
+
+/// Keeps the socket for one push drain; ending it, even by cancellation,
+/// releases the socket if nothing else needs it.
+struct DrainHold<'a> {
+    client: &'a ObscuraClient,
+    released: bool,
+}
+
+impl<'a> DrainHold<'a> {
+    fn start(client: &'a ObscuraClient) -> Self {
+        client.lifecycle.update(Lifecycle::drain_started);
+        Self {
+            client,
+            released: false,
+        }
+    }
+
+    fn finish(mut self) -> Option<GenericNotice> {
+        self.release()
+    }
+
+    fn release(&mut self) -> Option<GenericNotice> {
+        self.released = true;
+        let (effect, notice) = self.client.transition_link(Lifecycle::drain_finished);
+        drop(self.client.apply_link(effect));
+        notice
+    }
+}
+
+impl Drop for DrainHold<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.release();
+        }
+    }
+}
+
 enum ReceiveFollowUp {
     None,
     Typing {
@@ -196,6 +245,8 @@ pub struct ObscuraClient {
     processed_envelopes_tx: watch::Sender<u64>,
     last_processed_at_ms: AtomicI64,
     drain_mutex: AsyncMutex<()>,
+    restore_mutex: AsyncMutex<()>,
+    lifecycle: Arc<AppLifecycle>,
     session_task_mutex: AsyncMutex<()>,
     link_coordinator: LinkCoordinator,
     shutdown_token: CancellationToken,
@@ -258,7 +309,10 @@ impl ObscuraClient {
         ))
     }
 
+    /// Restores the stored session, then connects only if the app is
+    /// foregrounded; a push drain in flight keeps the socket itself.
     pub async fn restore_persisted_session(&self) -> bool {
+        let _restoring = self.restore_mutex.lock().await;
         match self.auth.restore().await {
             Ok(true) => {}
             Ok(false) => return false,
@@ -267,10 +321,48 @@ impl ObscuraClient {
                 return false;
             }
         }
-        if let Err(e) = self.connect().await {
-            self.log(format!("SESSION restored offline: {e}"));
+        let (effect, ()) = self.transition_link(|lc| (lc.link(), ()));
+        if let Some(connecting) = self.apply_link(effect) {
+            let _ = connecting.await;
         }
         self.auth_state() == AuthState::Authenticated
+    }
+
+    /// The app became visible: connect if signed in.
+    pub fn app_foregrounded(&self) {
+        let (effect, ()) = self.transition_link(|lc| (lc.foregrounded(), ()));
+        drop(self.apply_link(effect));
+    }
+
+    /// The app left the screen: disconnect unless a push drain holds the socket.
+    pub fn app_backgrounded(&self) {
+        let (effect, ()) = self.transition_link(|lc| (lc.backgrounded(), ()));
+        drop(self.apply_link(effect));
+    }
+
+    /// Handles a push wake: waits for an in-flight restore, drains queued
+    /// envelopes within `budget_ms` holding the socket open even if the app is
+    /// backgrounded, then releases it if nothing else needs it. The outcome
+    /// names the one generic notice, if any, the host should post.
+    pub async fn drain_for_push(&self, budget_ms: i64) -> PushDrainOutcome {
+        let hold = DrainHold::start(self);
+        drop(self.restore_mutex.lock().await);
+        let processed = if self.auth_state() != AuthState::Authenticated {
+            self.log("PUSH drain skipped: not signed in");
+            0
+        } else {
+            match self.process_pending_messages(budget_ms).await {
+                Ok(n) => n,
+                Err(e) => {
+                    self.log(format!("PUSH drain failed: {e}"));
+                    0
+                }
+            }
+        };
+        PushDrainOutcome {
+            processed,
+            notice: hold.finish(),
+        }
     }
 
     pub async fn register(&self, username: String, password: String) -> Result<(), ObscuraError> {
@@ -481,30 +573,6 @@ impl ObscuraClient {
         self.log("DISCONNECTED");
     }
 
-    pub async fn process_pending_messages(&self, timeout_ms: i64) -> Result<i32, ObscuraError> {
-        let _guard = self.drain_mutex.lock().await;
-        let start = *self.processed_envelopes_tx.borrow();
-        let deadline = (self.clock)().saturating_add(timeout_ms);
-        let started_connected = self.connection_state() == ConnectionState::Connected;
-        if !started_connected && !self.try_connect().await {
-            return Ok(0);
-        }
-        self.await_idle(deadline).await;
-        if started_connected
-            && *self.processed_envelopes_tx.borrow() == start
-            && (self.clock)() - self.last_processed_at_ms.load(Ordering::SeqCst)
-                > PUSH_RECENT_ACTIVITY_MS
-        {
-            self.log("PUSH nothing drained on a connected socket; reconnecting");
-            self.gateway.disconnect();
-            if self.try_connect().await {
-                self.await_idle(deadline).await;
-            }
-        }
-        let end = *self.processed_envelopes_tx.borrow();
-        Ok(end.saturating_sub(start) as i32)
-    }
-
     pub async fn register_push_token(&self, token: String) -> Result<(), ObscuraError> {
         self.require_fresh_token().await?;
         self.api.register_push_token(&token).await
@@ -528,9 +596,9 @@ impl ObscuraClient {
             .read(move |conn| friend_store::get(conn, &uid))
             .await?;
         if exists.is_none() {
-            return Err(ObscuraError::invalid_arg(format!(
-                "No friend request from {user_id}"
-            )));
+            return Err(ObscuraError::invalid_arg(
+                "No friend request from this user",
+            ));
         }
         self.send_friend_accept(&user_id).await?;
         let uid = user_id.clone();
@@ -559,6 +627,51 @@ impl ObscuraClient {
             self.sync_friend_list().await;
         }
         Ok(())
+    }
+
+    /// The 60-digit safety number with friend `user_id`; both sides compute the same one.
+    /// Fails with `InvalidArgument` until a session with any of their devices has been set up.
+    pub async fn safety_number(&self, user_id: String) -> Result<String, ObscuraError> {
+        let self_creds = self.auth.require_credentials()?;
+        let uid = user_id.clone();
+        let (local_key, remote_key) = self
+            .db
+            .read(move |conn| {
+                require_friend(conn, &uid)?;
+                let (local, _) = SignalStore::get_local_identity(conn)?
+                    .ok_or_else(|| ObscuraError::storage("Identity not initialized"))?;
+                let remote = identity_store::identity_key(conn, &uid)?.ok_or_else(|| {
+                    ObscuraError::invalid_arg("No identity key is known for this user yet")
+                })?;
+                Ok((*local.identity_key(), remote))
+            })
+            .await?;
+        crate::runtime::spawn_blocking(move || {
+            safety_number::safety_number(&self_creds.user_id, &local_key, &user_id, &remote_key)
+        })
+        .await
+        .map_err(|e| ObscuraError::storage(e.to_string()))?
+    }
+
+    /// Records that the user compared safety numbers with `user_id` and they matched. Verification
+    /// is bound to the current identity key, so a later change makes it `ChangedSinceVerified`.
+    pub async fn mark_verified(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::mark_verified)
+            .await
+    }
+
+    pub async fn clear_verified(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::clear_verified)
+            .await
+    }
+
+    /// Dismisses the notice that `user_id`'s identity key changed.
+    pub async fn acknowledge_identity_change(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::acknowledge_change)
+            .await
     }
 
     pub async fn get_messages(&self) -> Result<Vec<ConversationItem>, ObscuraError> {
@@ -634,7 +747,7 @@ impl ObscuraClient {
             }
         }
         let attachment = self
-            .upload_attachment_path(&file_path)
+            .upload_attachment_path(&file_path, media_type)
             .await?
             .into_stored(media_type);
         let mut undelivered_peers = Vec::new();
@@ -683,9 +796,7 @@ impl ObscuraClient {
             .db
             .read(move |conn| content_store::get_attachment(conn, &eid, now))
             .await?
-            .ok_or_else(|| {
-                ObscuraError::invalid_arg(format!("No attachment for entry {entry_id}"))
-            })?;
+            .ok_or_else(|| ObscuraError::invalid_arg("No attachment for this entry"))?;
 
         if let Some(cached) = attachment::read_cached(&dir, &att.id) {
             return Ok(cached.to_string_lossy().into_owned());
@@ -961,6 +1072,83 @@ impl Drop for ObscuraClient {
 }
 
 impl ObscuraClient {
+    pub async fn process_pending_messages(&self, timeout_ms: i64) -> Result<i32, ObscuraError> {
+        let _guard = self.drain_mutex.lock().await;
+        let start = *self.processed_envelopes_tx.borrow();
+        let deadline = (self.clock)().saturating_add(timeout_ms);
+        let started_connected = self.connection_state() == ConnectionState::Connected;
+        if !started_connected && !self.try_connect().await {
+            return Ok(0);
+        }
+        self.await_idle(deadline).await;
+        if started_connected
+            && *self.processed_envelopes_tx.borrow() == start
+            && (self.clock)() - self.last_processed_at_ms.load(Ordering::SeqCst)
+                > PUSH_RECENT_ACTIVITY_MS
+        {
+            self.log("PUSH nothing drained on a connected socket; reconnecting");
+            self.gateway.disconnect();
+            if self.try_connect().await {
+                self.await_idle(deadline).await;
+            }
+        }
+        let end = *self.processed_envelopes_tx.borrow();
+        Ok(end.saturating_sub(start) as i32)
+    }
+
+    /// Applies a lifecycle transition and decides its gateway consequence
+    /// under one lock, so an opposite transition racing on another thread
+    /// can never be overtaken by this one's connect or disconnect.
+    fn transition_link<R>(&self, f: impl FnOnce(&mut Lifecycle) -> (Link, R)) -> (LinkEffect, R) {
+        self.lifecycle.update(|lc| {
+            let (link, out) = f(lc);
+            let effect = match link {
+                Link::Connect if self.auth_state() == AuthState::Authenticated => {
+                    LinkEffect::Connect(self.gateway.begin_connect())
+                }
+                Link::Connect | Link::Hold => LinkEffect::None,
+                Link::Disconnect => LinkEffect::Disconnect(self.gateway.detach()),
+            };
+            (effect, out)
+        })
+    }
+
+    /// Runs a transition's foreign side effects outside the lifecycle lock. A
+    /// connect runs on its own task, so a cancelled caller cannot strand it.
+    fn apply_link(&self, effect: LinkEffect) -> Option<JoinHandle<()>> {
+        match effect {
+            LinkEffect::None => None,
+            LinkEffect::Disconnect(detached) => {
+                detached.finish();
+                self.log("DISCONNECTED");
+                None
+            }
+            LinkEffect::Connect(mut pending) => {
+                pending.announce();
+                let db = self.db.clone();
+                let auth = Arc::clone(&self.auth);
+                let prekey_sync_tx = self.prekey_sync_tx.clone();
+                let clock = Arc::clone(&self.clock);
+                let debug_log = Arc::clone(&self.debug_log);
+                let logger = Arc::clone(&self.logger);
+                Some(crate::runtime::spawn(async move {
+                    let log = |msg: &str| append_log(&debug_log, &logger, clock(), msg);
+                    match prekeys::is_sync_due(&db, clock()).await {
+                        Ok(true) if auth.credentials().is_some() => {
+                            let _ = prekey_sync_tx.send(());
+                        }
+                        Ok(_) => {}
+                        Err(e) => log(&format!("PREKEYS due check failed: {e}")),
+                    }
+                    match pending.run().await {
+                        Ok(()) => log("CONNECTED"),
+                        Err(e) => log(&format!("LIFECYCLE connect failed: {e}")),
+                    }
+                }))
+            }
+        }
+    }
+
     pub fn open_with_clock(
         config: ObscuraClientConfig,
         session_storage: Arc<dyn SessionStorage>,
@@ -970,6 +1158,7 @@ impl ObscuraClient {
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Result<Arc<Self>, ObscuraError> {
         config.validate()?;
+        let logger = RedactingLogger::wrap(logger);
 
         let debug_log = Arc::new(Mutex::new(VecDeque::with_capacity(DEBUG_LOG_SIZE)));
         let entry_queue = Arc::new(Mutex::new(VecDeque::with_capacity(
@@ -983,23 +1172,30 @@ impl ObscuraClient {
         let clock_for_eff = Arc::clone(&clock);
         let queue_for_eff = Arc::clone(&entry_queue);
         let notify_for_eff = Arc::clone(&entry_notify);
+        let lifecycle = Arc::new(AppLifecycle::default());
+        let lifecycle_for_eff = Arc::clone(&lifecycle);
         let dispatcher: EffectDispatcher = Arc::new(move |effect| match effect {
-            PostCommitEffect::IdentityChanged(uid) => {
+            PostCommitEffect::IdentityChanged(_) => {
                 append_log(
                     &debug_for_eff,
                     &logger_for_eff,
                     (clock_for_eff)(),
-                    &format!("IDENTITY changed for {uid}; sessions with its devices dropped"),
+                    "IDENTITY changed for a peer; sessions with its devices dropped",
                 );
-                logger_for_eff.identity_changed(uid);
+                logger_for_eff.identity_changed();
+                listener_for_eff.on_identity_changed();
             }
             PostCommitEffect::FriendsChanged => {
                 listener_for_eff.on_friends_changed();
             }
             PostCommitEffect::FriendRequestReceived => {
+                lifecycle_for_eff.update(|lc| lc.observe(GenericNotice::NewFriendRequest));
                 listener_for_eff.on_friend_request_received();
             }
             PostCommitEffect::EntryInboxed(model) => {
+                if let Some(notice) = GenericNotice::for_entry(model) {
+                    lifecycle_for_eff.update(|lc| lc.observe(notice));
+                }
                 let mut q = queue_for_eff.lock().unwrap_or_else(|p| p.into_inner());
                 if q.len() >= MESSAGE_RECEIVED_CAPACITY {
                     q.pop_front();
@@ -1132,6 +1328,8 @@ impl ObscuraClient {
             processed_envelopes_tx,
             last_processed_at_ms: AtomicI64::new(0),
             drain_mutex: AsyncMutex::new(()),
+            restore_mutex: AsyncMutex::new(()),
+            lifecycle,
             session_task_mutex: AsyncMutex::new(()),
             link_coordinator: LinkCoordinator::default(),
             shutdown_token: CancellationToken::new(),
@@ -1274,14 +1472,12 @@ impl ObscuraClient {
 
         let pending_reply = match pre_check {
             Ok((true, _)) => {
-                self.acknowledge(envelope.id, &envelope_id, ack);
+                self.acknowledge(envelope.id, ack);
                 return;
             }
             Ok((false, pending)) => pending,
             Err(e) => {
-                self.log(format!(
-                    "RECV duplicate lookup failed for {envelope_id}: {e}"
-                ));
+                self.log(format!("RECV duplicate lookup failed: {e}"));
                 self.logger.database_error(
                     "content".to_owned(),
                     "containsEnvelope".to_owned(),
@@ -1301,15 +1497,15 @@ impl ObscuraClient {
                 );
                 return;
             }
-            self.acknowledge(envelope.id, &envelope_id, ack);
+            self.acknowledge(envelope.id, ack);
             return;
         }
 
         let encrypted = match EncryptedMessage::decode(&envelope.message[..]) {
             Ok(enc) => enc,
             Err(e) => {
-                self.log(format!("RECV decrypt failed from {sender_user_id}: {e}"));
-                self.logger.decrypt_failed(sender_user_id, e.to_string());
+                self.log(format!("RECV decrypt failed: {e}"));
+                self.logger.decrypt_failed(e.to_string());
                 return;
             }
         };
@@ -1357,26 +1553,17 @@ impl ObscuraClient {
                 Some(follow_up)
             }
             Ok(None) => {
-                self.log(format!(
-                    "RECV invalid client message from {sender_user_id}: failed to decode protobuf; dropped"
-                ));
-                self.logger.log(format!(
-                    "dropped an unparseable client message from {sender_user_id}"
-                ));
+                self.log("RECV invalid client message: failed to decode protobuf; dropped");
                 None
             }
             Err(DecryptCommitError::DuplicatedMessage) => {
-                self.log(format!(
-                    "RECV redelivered envelope {envelope_id} was already processed; acked"
-                ));
-                self.acknowledge(envelope.id, &envelope_id, ack);
+                self.log("RECV redelivered envelope was already processed; acked");
+                self.acknowledge(envelope.id, ack);
                 return;
             }
             Err(DecryptCommitError::DecryptFailed(reason)) => {
-                self.log(format!(
-                    "RECV decrypt failed from {sender_user_id}: {reason}"
-                ));
-                self.logger.decrypt_failed(sender_user_id, reason);
+                self.log(format!("RECV decrypt failed: {reason}"));
+                self.logger.decrypt_failed(reason);
                 return;
             }
             Err(DecryptCommitError::DatabaseError(stage, reason)) => {
@@ -1412,7 +1599,7 @@ impl ObscuraClient {
         if is_prekey_msg {
             self.request_prekey_sync();
         }
-        self.acknowledge(envelope.id, &envelope_id, ack);
+        self.acknowledge(envelope.id, ack);
     }
 
     pub async fn route_message(
@@ -1466,9 +1653,7 @@ impl ObscuraClient {
                         self.typing.stopped(&context_id, sender_device_id);
                     }
                     None => {
-                        self.log(format!(
-                            "TYPING with unspecified state from {sender_user_id}; ignored"
-                        ));
+                        self.log("TYPING with unspecified state; ignored");
                     }
                 }
                 Ok(())
@@ -1492,10 +1677,9 @@ impl ObscuraClient {
             FriendReplyAction::ReplyAccept => {
                 self.require_fresh_token().await?;
                 self.send_friend_accept(&reply.peer_user_id).await?;
-                self.log(format!(
-                    "FRIEND_REQUEST from known peer {} (accepted); unchanged, acceptance replied",
-                    reply.peer_user_id
-                ));
+                self.log(
+                    "FRIEND_REQUEST from a known peer (accepted); unchanged, acceptance replied",
+                );
             }
         }
         let env_id = reply.envelope_id.clone();
@@ -1504,14 +1688,13 @@ impl ObscuraClient {
             .await
     }
 
-    fn acknowledge<F>(&self, id_bytes: Vec<u8>, envelope_id: &str, ack: F)
+    fn acknowledge<F>(&self, id_bytes: Vec<u8>, ack: F)
     where
         F: FnOnce(Vec<u8>) -> Result<(), ObscuraError>,
     {
         if let Err(e) = ack(id_bytes) {
-            self.log(format!("RECV ack failed for {envelope_id}: {e}"));
-            self.logger
-                .ack_failed(envelope_id.to_owned(), e.to_string());
+            self.log(format!("RECV ack failed: {e}"));
+            self.logger.ack_failed(e.to_string());
         }
         self.last_processed_at_ms
             .store((self.clock)(), Ordering::SeqCst);
@@ -1658,10 +1841,15 @@ impl ObscuraClient {
     pub async fn upload_attachment_path(
         &self,
         file_path: &str,
+        media_type: MediaType,
     ) -> Result<AttachmentUpload, ObscuraError> {
-        let plaintext = std::fs::read(file_path).map_err(|e| {
-            ObscuraError::storage(format!("Failed to read capture file {file_path}: {e}"))
-        })?;
+        let file = std::fs::read(file_path)
+            .map_err(|e| ObscuraError::storage(format!("Failed to read capture file: {e}")))?;
+        let plaintext = match media_type {
+            MediaType::Photo => media::strip_jpeg_metadata(&file)?,
+            // mp4/mov metadata atoms (creation time, location) are not stripped yet.
+            MediaType::Video => file,
+        };
         self.upload_attachment_bytes(&plaintext).await
     }
 
@@ -1820,7 +2008,7 @@ impl ObscuraClient {
                     .map(|r| r.failure_reason())
                     .collect::<Vec<_>>()
                     .join(", ");
-                self.log(format!("TYPING not delivered to {recipient}: {reasons}"));
+                self.log(format!("TYPING not delivered to a recipient: {reasons}"));
             }
         }
         Ok(())
@@ -1895,8 +2083,9 @@ impl ObscuraClient {
             for r in results {
                 if r.status != SubmissionStatus::Accepted {
                     self.log(format!(
-                        "FRIEND_LIST_SYNC v{} not accepted by {:?}: {:?}",
-                        list.version, r.device_id, r.error
+                        "FRIEND_LIST_SYNC v{} not accepted by an own device: {}",
+                        list.version,
+                        r.failure_reason()
                     ));
                 }
             }
@@ -2014,6 +2203,24 @@ impl ObscuraClient {
         self.auth.require_credentials()
     }
 
+    /// Applies a local trust change to friend `user_id`. Trust lives only on this device, so
+    /// nothing is synced; `on_friends_changed` fires when the friend's `identity` changed.
+    async fn update_identity(
+        &self,
+        user_id: String,
+        update: fn(&rusqlite::Connection, &str) -> Result<bool, ObscuraError>,
+    ) -> Result<(), ObscuraError> {
+        self.db
+            .write_tx(move |ctx| {
+                require_friend(ctx.conn, &user_id)?;
+                if update(ctx.conn, &user_id)? {
+                    ctx.push_effect(PostCommitEffect::FriendsChanged);
+                }
+                Ok(())
+            })
+            .await
+    }
+
     async fn require_primary(&self) -> Result<Credentials, ObscuraError> {
         let creds = self.require_fresh_token().await?;
         if !self.is_primary().await? {
@@ -2073,7 +2280,7 @@ fn store_decrypted_in_tx(
     match payload_disposition(message.payload.as_ref()) {
         PayloadDisposition::Content => {
             if !content_store::record_envelope(ctx.conn, envelope_id)? {
-                logs.push(format!("RECV duplicate envelope {envelope_id}"));
+                logs.push("RECV duplicate envelope".to_owned());
                 return Ok((ReceiveFollowUp::None, logs));
             }
             let sent_at = clamp_future_timestamp(message.timestamp, now_ms);
@@ -2082,15 +2289,15 @@ fn store_decrypted_in_tx(
                     let Some(peer) =
                         resolve_peer_user_id(sender_user_id, &dm.peer_user_id, self_user_id)
                     else {
-                        logs.push(format!(
-                            "RECV DIRECT_MESSAGE with blank id or invalid peer from {sender_user_id}; ignored"
-                        ));
+                        logs.push(
+                            "RECV DIRECT_MESSAGE with blank id or invalid peer; ignored".to_owned(),
+                        );
                         return Ok((ReceiveFollowUp::None, logs));
                     };
                     if dm.id.trim().is_empty() {
-                        logs.push(format!(
-                            "RECV DIRECT_MESSAGE with blank id or invalid peer from {sender_user_id}; ignored"
-                        ));
+                        logs.push(
+                            "RECV DIRECT_MESSAGE with blank id or invalid peer; ignored".to_owned(),
+                        );
                     } else if content_store::can_insert_conversation(ctx.conn, &dm.id)? {
                         let item = ConversationItem::message(
                             dm.id,
@@ -2112,15 +2319,11 @@ fn store_decrypted_in_tx(
                         .as_ref()
                         .and_then(StoredAttachment::from_proto);
                     let (Some(peer), Some(att)) = (peer, att) else {
-                        logs.push(format!(
-                            "RECV PIX with invalid fields from {sender_user_id}; ignored"
-                        ));
+                        logs.push("RECV PIX with invalid fields; ignored".to_owned());
                         return Ok((ReceiveFollowUp::None, logs));
                     };
                     if pix.id.trim().is_empty() {
-                        logs.push(format!(
-                            "RECV PIX with invalid fields from {sender_user_id}; ignored"
-                        ));
+                        logs.push("RECV PIX with invalid fields; ignored".to_owned());
                     } else if content_store::can_insert_conversation(ctx.conn, &pix.id)? {
                         let item = ConversationItem::pix(
                             pix.id,
@@ -2140,9 +2343,10 @@ fn store_decrypted_in_tx(
                 Some(Payload::SeenReceipt(sr)) => {
                     let peer = resolve_peer_user_id(sender_user_id, &sr.peer_user_id, self_user_id);
                     if sr.entry_id.trim().is_empty() || peer.is_none() {
-                        logs.push(format!(
-                            "RECV SEEN_RECEIPT with blank entryId or invalid peer from {sender_user_id}; ignored"
-                        ));
+                        logs.push(
+                            "RECV SEEN_RECEIPT with blank entryId or invalid peer; ignored"
+                                .to_owned(),
+                        );
                     } else if let Some(row) =
                         content_store::get_conversation(ctx.conn, &sr.entry_id)?
                         && Some(row.peer_user_id.as_str()) == peer.as_deref()
@@ -2157,9 +2361,7 @@ fn store_decrypted_in_tx(
                 }
                 Some(Payload::Story(st)) => {
                     if st.id.trim().is_empty() {
-                        logs.push(format!(
-                            "RECV STORY with blank id from {sender_user_id}; ignored"
-                        ));
+                        logs.push("RECV STORY with blank id; ignored".to_owned());
                     } else if content_store::can_insert_story(ctx.conn, &st.id)? {
                         let att = st
                             .attachment
@@ -2225,9 +2427,7 @@ fn store_decrypted_in_tx(
                     }
                 }
                 _ => {
-                    logs.push(format!(
-                        "RECV unknown client message arm from {sender_user_id}; ignored"
-                    ));
+                    logs.push("RECV unknown client message arm; ignored".to_owned());
                     Ok((ReceiveFollowUp::None, logs))
                 }
             }
@@ -2261,9 +2461,7 @@ fn apply_friend_message_in_tx(
 
     if !local.as_ref().is_some_and(LocalDevice::is_primary) {
         let arm = codec::kind(message.payload.as_ref());
-        logs.push(format!(
-            "{arm} from {sender_user_id} on a linked device; unchanged"
-        ));
+        logs.push(format!("{arm} on a linked device; unchanged"));
         let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
         return Ok(ReceiveFollowUp::None);
     }
@@ -2311,9 +2509,9 @@ fn apply_friend_message_in_tx(
                 Ok(ReceiveFollowUp::FriendReply(reply))
             }
             Some(FriendStatus::PendingReceived) => {
-                logs.push(format!(
-                    "FRIEND_REQUEST from known peer {sender_user_id} (pending_received); unchanged"
-                ));
+                logs.push(
+                    "FRIEND_REQUEST from a known peer (pending_received); unchanged".to_owned(),
+                );
                 let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
                 Ok(ReceiveFollowUp::None)
             }
@@ -2324,9 +2522,7 @@ fn apply_friend_message_in_tx(
                 let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
                 Ok(ReceiveFollowUp::SyncFriendList)
             } else {
-                logs.push(format!(
-                    "FRIEND_ACCEPT from {sender_user_id} without a pending request; ignored"
-                ));
+                logs.push("FRIEND_ACCEPT without a pending request; ignored".to_owned());
                 let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
                 Ok(ReceiveFollowUp::None)
             }
@@ -2365,9 +2561,7 @@ fn apply_friend_list_sync_in_tx(
     };
 
     if let Some(reason) = reason {
-        logs.push(format!(
-            "FRIEND_LIST_SYNC from {sender_user_id} ignored: {reason}"
-        ));
+        logs.push(format!("FRIEND_LIST_SYNC ignored: {reason}"));
         return Ok(());
     }
 
@@ -2378,6 +2572,13 @@ fn apply_friend_list_sync_in_tx(
             friends: decoded_friends.unwrap_or_default(),
         },
     )
+}
+
+fn require_friend(conn: &rusqlite::Connection, user_id: &str) -> Result<(), ObscuraError> {
+    match friend_store::get(conn, user_id)? {
+        Some(_) => Ok(()),
+        None => Err(ObscuraError::invalid_arg("Not a friend")),
+    }
 }
 
 fn dedup_peers(peers: &[String], self_user_id: &str) -> Vec<String> {
@@ -2448,6 +2649,7 @@ fn append_log(
     now_ms: i64,
     message: &str,
 ) {
+    let message = redact_ids(message);
     let total_millis = now_ms.rem_euclid(86_400_000);
     let hours = total_millis / 3_600_000;
     let minutes = (total_millis % 3_600_000) / 60_000;
@@ -2461,5 +2663,5 @@ fn append_log(
         }
         log.push_front(line);
     }
-    logger.log(message.to_owned());
+    logger.log(message);
 }

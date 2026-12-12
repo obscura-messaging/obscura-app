@@ -169,11 +169,36 @@ impl FriendStatus {
     }
 }
 
+/// Whether this device's user has compared safety numbers with a friend out of band.
+///
+/// Derived on read from the key recorded by `mark_verified` and the friend's current identity
+/// key, so it cannot disagree with the keys it describes.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IdentityVerification {
+    #[default]
+    Unverified,
+    /// Verified against the friend's current identity key.
+    Verified,
+    /// Verified once, but the friend's identity key has changed since.
+    ChangedSinceVerified,
+}
+
+/// A friend's identity trust as this device sees it. Local to the device: never synced to
+/// linked devices or sent on the wire.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FriendIdentity {
+    pub verification: IdentityVerification,
+    /// The friend's identity key changed and the user has not yet acknowledged it.
+    pub unacknowledged_change: bool,
+}
+
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct Friend {
     pub user_id: String,
     pub username: String,
     pub status: FriendStatus,
+    /// Read from local stores; ignored when a friend is written or encoded.
+    pub identity: FriendIdentity,
 }
 
 impl Friend {
@@ -204,6 +229,8 @@ impl Friend {
             user_id: record.user_id.clone(),
             username: record.username.clone(),
             status,
+            // The wire carries no trust state; each device keeps its own.
+            identity: FriendIdentity::default(),
         })
     }
 }

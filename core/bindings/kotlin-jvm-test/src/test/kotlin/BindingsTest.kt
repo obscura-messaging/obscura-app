@@ -46,12 +46,12 @@ private class MemorySessionStorage : SessionStorage {
 private class RecordingLogger : ObscuraLogger {
     val lines = Collections.synchronizedList(mutableListOf<String>())
     override fun log(message: String) { lines += message }
-    override fun decryptFailed(sourceUserId: String, reason: String) {}
-    override fun ackFailed(envelopeId: String, reason: String) {}
+    override fun decryptFailed(reason: String) {}
+    override fun ackFailed(reason: String) {}
     override fun tokenRefreshFailed(attempt: Int, reason: String) {}
     override fun preKeySyncFailed(reason: String) {}
-    override fun identityChanged(userId: String) {}
-    override fun sessionEstablishFailed(userId: String, reason: String) {}
+    override fun identityChanged() {}
+    override fun sessionEstablishFailed(reason: String) {}
     override fun databaseError(store: String, operation: String, reason: String) {}
 }
 
@@ -62,6 +62,7 @@ private class RecordingListener : ClientEventListener {
     override fun onConnectionStateChanged(state: ConnectionState) { connStates += state }
     override fun onAuthStateChanged(state: AuthState) { authStates += state }
     override fun onFriendsChanged() {}
+    override fun onIdentityChanged() {}
     override fun onFriendRequestReceived() {}
     override fun onMessageReceived(model: EntryModel) { models += model }
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}

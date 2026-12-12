@@ -1,5 +1,5 @@
 import type { ConversationItem, PixItem } from '../chats';
-import type { Friend } from '../friends';
+import { UNVERIFIED_IDENTITY, type Friend } from '../friends';
 import {
   displayMs,
   pixToSlide,
@@ -80,8 +80,18 @@ describe('stepViewer', () => {
 });
 
 describe('slide projections & viewer groups', () => {
-  const BOB: Friend = { userId: 'uBob', username: 'bob', status: 'accepted' };
-  const CAROL: Friend = { userId: 'uCarol', username: 'carol', status: 'accepted' };
+  const BOB: Friend = {
+    userId: 'uBob',
+    username: 'bob',
+    status: 'accepted',
+    identity: UNVERIFIED_IDENTITY,
+  };
+  const CAROL: Friend = {
+    userId: 'uCarol',
+    username: 'carol',
+    status: 'accepted',
+    identity: UNVERIFIED_IDENTITY,
+  };
   const identity = { myUserId: 'uMe', myUsername: 'me', friends: [BOB, CAROL] };
 
   it('maps stories and pix into ViewerSlide and builds storyViewerGroups and pixViewerGroups', () => {

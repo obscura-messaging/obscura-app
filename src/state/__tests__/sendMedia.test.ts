@@ -10,6 +10,7 @@ import { toPath } from '../../utils/files';
 import { resetSession, useStore } from '../store';
 import { signInAs } from './support';
 import { Obscura, type Friend } from '../../native/ObscuraModule';
+import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
 
 const bridge = getFakeBridge();
@@ -19,11 +20,13 @@ const BOB: Friend = {
   userId: '22222222-2222-4222-8222-222222222222',
   username: 'bob',
   status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
 };
 const CAROL: Friend = {
   userId: '33333333-3333-4333-8333-333333333333',
   username: 'carol',
   status: 'accepted',
+  identity: UNVERIFIED_IDENTITY,
 };
 const CAPTURE: Capture = {
   path: '/fake/capture.jpg',
@@ -124,8 +127,17 @@ describe('sendCapture', () => {
     expect(bridge.__calls.filter(c => c === 'downloadAttachment')).toHaveLength(1);
   });
 
-  it('falls back to the original path if resizeImage fails, and supports capture helpers', async () => {
-    bridge.__failNext('resizeImage', 'STORAGE_ERROR');
+  it('fails the send and keeps the capture when resizeImage fails, never uploading the original', async () => {
+    bridge.__failNext('resizeImage', 'RESIZE_ERROR');
+
+    await expect(sendCapture(CAPTURE, [BOB], true)).rejects.toMatchObject({ code: 'RESIZE_ERROR' });
+    expect(bridge.__calls).not.toContain('sendCapture');
+    expect(bridge.deletedFiles).not.toContain(CAPTURE.path);
+    expect(await Obscura.getMessages()).toEqual([]);
+    expect(await Obscura.getStories()).toEqual([]);
+  });
+
+  it('supports capture helpers', async () => {
     bridge.__failNext('deleteFile', 'STORAGE_ERROR');
 
     expect(await sendCapture(CAPTURE, [BOB], false)).toEqual([]);

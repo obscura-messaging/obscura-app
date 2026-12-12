@@ -53,9 +53,9 @@ pub fn add(conn: &Connection, user_id: &str, device_id: &str) -> Result<(), Obsc
     if let Some(owner) = existing
         && owner != user_id
     {
-        return Err(ObscuraError::protocol(format!(
-            "Device {device_id} belongs to {owner}, not {user_id}"
-        )));
+        return Err(ObscuraError::protocol(
+            "Device belongs to a different user than the sender",
+        ));
     }
     conn.execute(
         "INSERT OR REPLACE INTO devices (user_id, device_id) VALUES (?1, ?2)",

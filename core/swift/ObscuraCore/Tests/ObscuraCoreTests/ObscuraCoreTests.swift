@@ -27,12 +27,12 @@ private final class MemorySessionStorage: SessionStorage, @unchecked Sendable {
 
 private final class NoopLogger: ObscuraLogger, @unchecked Sendable {
     func log(message: String) {}
-    func decryptFailed(sourceUserId: String, reason: String) {}
-    func ackFailed(envelopeId: String, reason: String) {}
+    func decryptFailed(reason: String) {}
+    func ackFailed(reason: String) {}
     func tokenRefreshFailed(attempt: Int32, reason: String) {}
     func preKeySyncFailed(reason: String) {}
-    func identityChanged(userId: String) {}
-    func sessionEstablishFailed(userId: String, reason: String) {}
+    func identityChanged() {}
+    func sessionEstablishFailed(reason: String) {}
     func databaseError(store: String, operation: String, reason: String) {}
 }
 
@@ -40,6 +40,7 @@ private final class NoopListener: ClientEventListener, @unchecked Sendable {
     func onConnectionStateChanged(state: ConnectionState) {}
     func onAuthStateChanged(state: AuthState) {}
     func onFriendsChanged() {}
+    func onIdentityChanged() {}
     func onFriendRequestReceived() {}
     func onMessageReceived(model: EntryModel) {}
     func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {}
