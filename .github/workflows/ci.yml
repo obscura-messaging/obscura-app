@@ -184,6 +184,27 @@ jobs:
       - name: Install CocoaPods
         run: sudo gem install cocoapods -v 1.17.0 -N
 
+      # Podfile.lock pins every pod, yet pod install still downloads their
+      # podspecs from the CocoaPods CDN; a CDN or DNS outage then fails the
+      # job. pod install still reconciles ios/Pods against the lock file, so
+      # an older cache restored after a pod change is only a head start.
+      - name: Cache CocoaPods
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cocoapods/repos/trunk
+            ios/Pods
+          key: pods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: pods-${{ runner.os }}-${{ runner.arch }}-
+
+      # xcodebuild would otherwise cold-boot the simulator inside the test
+      # action, where a stalled boot surfaces many minutes later as a test
+      # failure with no test run. Booting here first lets the tests attach to
+      # a settled simulator, and a runner problem fails under this step's name.
+      - name: Boot simulator
+        timeout-minutes: 10
+        run: xcrun simctl bootstatus "$(scripts/simulator.sh)" -b
+
       - name: Swift XCFramework and binding tests
         run: just core-swift-test
 
