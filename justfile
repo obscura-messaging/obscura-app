@@ -91,8 +91,18 @@ core-xcframework crypto="commoncrypto" slice="all":
     core/scripts/build-xcframework.sh {{crypto}} {{slice}}
 
 # Test the core's generated Swift bindings on an iOS simulator (macOS).
-core-swift-test crypto="commoncrypto": (core-xcframework crypto "sim")
-    cd core/swift/ObscuraCore && xcodebuild -scheme ObscuraCore -derivedDataPath .build/DerivedData -destination "platform=iOS Simulator,id=$(../../../scripts/simulator.sh)" test
+core-swift-test crypto="commoncrypto": (core-swift-test-build crypto) core-swift-test-run
+
+# Build the Swift binding tests without running them. CI does this before it
+# boots the simulator, and runs them after.
+[private]
+core-swift-test-build crypto="commoncrypto": (core-xcframework crypto "sim")
+    cd core/swift/ObscuraCore && xcodebuild -scheme ObscuraCore -derivedDataPath .build/DerivedData -destination "platform=iOS Simulator,id=$(../../../scripts/simulator.sh)" build-for-testing
+
+# Run the Swift binding tests that core-swift-test-build built.
+[private]
+core-swift-test-run:
+    cd core/swift/ObscuraCore && xcodebuild -scheme ObscuraCore -derivedDataPath .build/DerivedData -destination "platform=iOS Simulator,id=$(../../../scripts/simulator.sh)" test-without-building
 
 # Run server-dependent integration tests against an explicit local endpoint.
 core-integration api="http://localhost:3000":

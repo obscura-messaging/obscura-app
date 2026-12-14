@@ -210,10 +210,11 @@ jobs:
           key: pods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/Podfile.lock') }}
           restore-keys: pods-${{ runner.os }}-${{ runner.arch }}-
 
-      # Built before the simulator boots: a booted simulator competes with the
-      # Rust build for CPU. The test recipe then finds it already built.
-      - name: Build Swift XCFramework
-        run: just core-xcframework commoncrypto sim
+      # Everything is compiled before the simulator boots. A newly booted
+      # simulator keeps the runner busy for minutes, which slows any build and
+      # can make the tests hang while connecting to it.
+      - name: Build Swift XCFramework and binding tests
+        run: just core-swift-test-build
 
       # xcodebuild would otherwise cold-boot the simulator inside the test
       # action, where a stalled boot surfaces many minutes later as a test
@@ -223,8 +224,22 @@ jobs:
         timeout-minutes: 10
         run: xcrun simctl bootstatus "$(scripts/simulator.sh)" -b
 
+      # bootstatus returns while the simulator is still doing first-boot work,
+      # so wait for the load to drop. After 6 minutes the tests run regardless.
+      - name: Let simulator settle
+        run: |
+          cpus="$(sysctl -n hw.ncpu)"
+          for _ in {1..24}; do
+            load="$(sysctl -n vm.loadavg | awk '{ print $2 }')"
+            echo "$(date -u +%T) load $load on $cpus CPUs"
+            if awk -v load="$load" -v cpus="$cpus" 'BEGIN { exit !(load < cpus) }'; then
+              break
+            fi
+            sleep 15
+          done
+
       - name: Swift binding tests
-        run: just core-swift-test
+        run: just core-swift-test-run
 
       # The app build does not use the simulator, so free its CPU and memory.
       - name: Shut down simulator
