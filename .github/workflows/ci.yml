@@ -89,6 +89,11 @@ jobs:
         with:
           node: true
 
+      # Renovate cannot update Podfile.lock, and the iOS job can pass without
+      # that update when it restores cached pods. Releases use no such cache.
+      - name: Podfile.lock check
+        run: just pod-lock-check
+
       # Domain, bridge-facade, and state tests run without a native simulator.
       # ESLint errors fail the job; warnings remain non-fatal.
       - name: Check
