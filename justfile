@@ -74,6 +74,21 @@ format:
 # Run every JavaScript CI gate.
 check: test typecheck lint format-check
 
+# Check that Podfile.lock matches the locked React Native version. Otherwise
+# pod install fails unless a cached ios/Pods hides the mismatch.
+pod-lock-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    npm_version="$(node -p 'require("./package-lock.json").packages["node_modules/react-native"].version')"
+    pod_version="$(sed -nE 's/^  - ReactNativeDependencies \(([0-9][^ ]*)\)$/\1/p' ios/Podfile.lock)"
+    if [[ "$npm_version" != "$pod_version" ]]; then
+        echo "error: package-lock.json has React Native $npm_version, but ios/Podfile.lock has ${pod_version:-none}" >&2
+        echo "  On a Mac: npm ci && cd ios && pod update ReactNativeDependencies --no-repo-update" >&2
+        echo "  Then commit ios/Podfile.lock." >&2
+        exit 1
+    fi
+    echo "Podfile.lock matches React Native $npm_version."
+
 # Format-check, lint and test the Rust core.
 core-check:
     cd core && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked

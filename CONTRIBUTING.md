@@ -81,13 +81,14 @@ xcrun devicectl device install app --device <DEVICE_ID> \
 
 `just check` runs Jest, both typechecks, ESLint, and a Prettier check (`just format` fixes it); `just release-script-test` tests
 `scripts/verify-release-build.sh`;
+`just pod-lock-check` checks that `ios/Podfile.lock` matches the React Native version, and prints how to update it on a Mac if not;
 `just core-check` runs `cargo fmt --check`, `cargo clippy`, and the Rust unit and conformance test suite;
 `just core-jvm-test` tests the generated UniFFI Kotlin bindings on the JVM;
 `just core-swift-test` tests the generated UniFFI Swift bindings on macOS.
 
 | CI job | Runs | On |
 | --- | --- | --- |
-| `JavaScript` | `just check`, `just release-script-test`, `just bundle` | PRs, `main` |
+| `JavaScript` | `just pod-lock-check`, `just check`, `just release-script-test`, `just bundle` | PRs, `main` |
 | `Core` | `just protocol-lint`, `just core-check`, `just core-jvm-test` | Core PRs, `main` |
 | `Android` | `just android-build arm64-v8a false` | Android PRs, `main` |
 | `iOS` | `just core-swift-test`, `just ios-build arm64` | iOS PRs, `main` |
