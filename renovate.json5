@@ -1,8 +1,10 @@
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   // Every update is a PR to review, except updates to the GitHub Actions that
-  // CI itself exercises; see the last package rule. React Native sets the
-  // versions of much of the toolchain, so many packages are held to it.
+  // CI itself exercises; see the last package rule. Routine updates share one
+  // PR, because each PR needs its own slow iOS build and each merge makes the
+  // others rebuild. React Native sets the versions of much of the toolchain, so
+  // many packages are held to it.
   extends: ['config:recommended'],
   timezone: 'America/Chicago',
   schedule: ['* * * * 1'],
@@ -13,11 +15,6 @@
       dependencyDashboardApproval: true,
     },
     {
-      description: 'The React Native presets are version-locked to React Native, so they move together',
-      matchDepNames: ['react-native', '@react-native/**', '@react-native-community/**'],
-      groupName: 'React Native',
-    },
-    {
       description: 'React Native is still 0.x, so a minor is a toolchain migration (AGP, Gradle, Kotlin, native APIs) done by hand; only patches here',
       matchDepNames: ['react-native', '@react-native/**'],
       matchUpdateTypes: ['minor', 'major'],
@@ -25,7 +22,7 @@
     },
     {
       description: 'Without this, the newest patch hides behind the disabled minor and never arrives',
-      matchDepNames: ['react-native', '@react-native/**', 'rand'],
+      matchDepNames: ['react-native', '@react-native/**'],
       separateMinorPatch: true,
     },
     {
@@ -55,16 +52,11 @@
       description: 'rand stays on the 0.9 line that libsignal uses, since our random generators are passed to it',
       matchManagers: ['cargo'],
       matchDepNames: ['rand'],
-      matchUpdateTypes: ['minor', 'major'],
-      enabled: false,
+      allowedVersions: '<0.10',
     },
     {
       matchDepNames: ['@react-navigation/**'],
       groupName: 'React Navigation',
-    },
-    {
-      matchDepNames: ['react', '@types/react', '@types/react-*'],
-      groupName: 'React',
     },
     {
       matchDepNames: ['com.google.firebase:**'],
@@ -77,6 +69,33 @@
     {
       matchDepNames: ['androidx.lifecycle:**'],
       groupName: 'AndroidX Lifecycle',
+    },
+    {
+      description: 'Routine updates share one PR. This overrides the groups above, which then only apply to updates it leaves out. Minors of 0.x packages can be breaking, so they stay separate',
+      matchManagers: ['npm', 'cargo', 'gradle'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchCurrentVersion: '!/^[~^=v]*0\\./',
+      groupName: 'Routine dependencies',
+    },
+    {
+      description: 'Patches of 0.x packages are routine too',
+      matchManagers: ['npm', 'cargo', 'gradle'],
+      matchUpdateTypes: ['patch'],
+      groupName: 'Routine dependencies',
+    },
+    {
+      description: 'libsignal is the encryption library, so each update is reviewed on its own',
+      matchDepNames: ['libsignal-protocol'],
+      groupName: 'libsignal',
+    },
+    {
+      matchDepNames: ['react', '@types/react', '@types/react-*'],
+      groupName: 'React',
+    },
+    {
+      description: 'The React Native presets are version-locked to React Native, so they move together',
+      matchDepNames: ['react-native', '@react-native/**', '@react-native-community/**'],
+      groupName: 'React Native',
     },
     {
       description: 'Updates to the actions CI runs automerge once it passes. The others only run in the signing and release workflows, which no PR tests, so they stay PRs',
