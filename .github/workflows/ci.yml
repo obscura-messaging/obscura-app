@@ -189,6 +189,7 @@ jobs:
       # job. pod install still reconciles ios/Pods against the lock file, so
       # an older cache restored after a pod change is only a head start.
       - name: Cache CocoaPods
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6.1.0
         with:
           path: |
@@ -196,6 +197,23 @@ jobs:
             ios/Pods
           key: pods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/Podfile.lock') }}
           restore-keys: pods-${{ runner.os }}-${{ runner.arch }}-
+
+      # Only main saves the cache; the setup action explains why. Keep the path
+      # and keys the same as in the step above.
+      - name: Restore CocoaPods cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            ~/.cocoapods/repos/trunk
+            ios/Pods
+          key: pods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: pods-${{ runner.os }}-${{ runner.arch }}-
+
+      # Built before the simulator boots: a booted simulator competes with the
+      # Rust build for CPU. The test recipe then finds it already built.
+      - name: Build Swift XCFramework
+        run: just core-xcframework commoncrypto sim
 
       # xcodebuild would otherwise cold-boot the simulator inside the test
       # action, where a stalled boot surfaces many minutes later as a test
@@ -205,8 +223,12 @@ jobs:
         timeout-minutes: 10
         run: xcrun simctl bootstatus "$(scripts/simulator.sh)" -b
 
-      - name: Swift XCFramework and binding tests
+      - name: Swift binding tests
         run: just core-swift-test
+
+      # The app build does not use the simulator, so free its CPU and memory.
+      - name: Shut down simulator
+        run: xcrun simctl shutdown all
 
       - name: Build app
         run: just ios-build arm64
