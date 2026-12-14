@@ -206,7 +206,7 @@ dependencies {
 
     // Firebase Cloud Messaging — silent push wake-up bell. NEVER carries content.
     // Privacy invariant: notification text is hardcoded generic ("New pix" / "New message").
-    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
     implementation("com.google.firebase:firebase-messaging")
 
     // Desugaring
