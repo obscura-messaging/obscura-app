@@ -41,7 +41,7 @@ sourceSets.main {
 }
 
 dependencies {
-    implementation("net.java.dev.jna:jna:5.18.1")
+    implementation("net.java.dev.jna:jna:5.19.1")
     // The bindings use coroutines for async exports.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
 
