@@ -1,0 +1,101 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  // Every update is a PR to review, except updates to the GitHub Actions that
+  // CI itself exercises; see the last package rule. React Native sets the
+  // versions of much of the toolchain, so many packages are held to it.
+  extends: ['config:recommended'],
+  timezone: 'America/Chicago',
+  schedule: ['* * * * 1'],
+  packageRules: [
+    {
+      description: 'Major updates wait on the Dependency Dashboard until approved: they usually need migration work',
+      matchUpdateTypes: ['major'],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: 'The React Native presets are version-locked to React Native, so they move together',
+      matchDepNames: ['react-native', '@react-native/**', '@react-native-community/**'],
+      groupName: 'React Native',
+    },
+    {
+      description: 'React Native is still 0.x, so a minor is a toolchain migration (AGP, Gradle, Kotlin, native APIs) done by hand; only patches here',
+      matchDepNames: ['react-native', '@react-native/**'],
+      matchUpdateTypes: ['minor', 'major'],
+      enabled: false,
+    },
+    {
+      description: 'Without this, the newest patch hides behind the disabled minor and never arrives',
+      matchDepNames: ['react-native', '@react-native/**', 'rand'],
+      separateMinorPatch: true,
+    },
+    {
+      description: 'Majors of these are coordinated with a React Native upgrade: the CLI, React, and the peers its presets pin',
+      matchDepNames: ['@react-native-community/**', 'react', 'eslint', '@babel/core', '@babel/runtime'],
+      matchUpdateTypes: ['major'],
+      enabled: false,
+    },
+    {
+      description: 'vision-camera 5 is a Nitro Modules rewrite with two more native dependencies and a different API; held at 4.x',
+      matchDepNames: ['react-native-vision-camera'],
+      matchUpdateTypes: ['major'],
+      enabled: false,
+    },
+    {
+      description: 'React Native owns the Android toolchain: AGP, Gradle and Kotlin are updated by hand with it',
+      matchDepNames: ['com.android.tools.build:gradle', 'gradle', 'org.jetbrains.kotlin:**', 'org.jetbrains.kotlin.**'],
+      enabled: false,
+    },
+    {
+      description: 'ts-jest does not support TypeScript 7 yet (its peer range is <7), so npm ci fails with it',
+      matchDepNames: ['typescript'],
+      matchUpdateTypes: ['major'],
+      enabled: false,
+    },
+    {
+      description: 'rand stays on the 0.9 line that libsignal uses, since our random generators are passed to it',
+      matchManagers: ['cargo'],
+      matchDepNames: ['rand'],
+      matchUpdateTypes: ['minor', 'major'],
+      enabled: false,
+    },
+    {
+      matchDepNames: ['@react-navigation/**'],
+      groupName: 'React Navigation',
+    },
+    {
+      matchDepNames: ['react', '@types/react', '@types/react-*'],
+      groupName: 'React',
+    },
+    {
+      matchDepNames: ['com.google.firebase:**'],
+      groupName: 'Firebase',
+    },
+    {
+      matchDepNames: ['org.jetbrains.kotlinx:**'],
+      groupName: 'kotlinx',
+    },
+    {
+      matchDepNames: ['androidx.lifecycle:**'],
+      groupName: 'AndroidX Lifecycle',
+    },
+    {
+      description: 'Updates to the actions CI runs automerge once it passes. The others only run in the signing and release workflows, which no PR tests, so they stay PRs',
+      matchManagers: ['github-actions'],
+      matchDepNames: [
+        'actions/cache',
+        'actions/checkout',
+        'actions/setup-java',
+        'actions/setup-node',
+        'bufbuild/buf-action',
+        'dorny/paths-filter',
+        'extractions/setup-just',
+        'gradle/actions',
+      ],
+      matchUpdateTypes: ['minor', 'patch', 'digest'],
+      groupName: 'CI actions',
+      // Release jobs that hold signing secrets use these too.
+      minimumReleaseAge: '3 days',
+      automerge: true,
+    },
+  ],
+}
