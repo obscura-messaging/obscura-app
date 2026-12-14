@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 #
-# Builds obscura-core as ObscuraCoreFFI.xcframework (iOS device + simulator static libraries,
+# Builds obscura-core as ObscuraCoreFFI.xcframework (iOS device, simulator or macOS static libraries,
 # with the UniFFI C header and module map) and generates the Swift bindings, both into the
 # SwiftPM package at core/swift/ObscuraCore. macOS with Xcode only.
 #
-# Usage: core/scripts/build-xcframework.sh [commoncrypto|openssl] [all|sim|device]
+# Usage: core/scripts/build-xcframework.sh [commoncrypto|openssl] [all|sim|device|macos]
 #   commoncrypto (default)  SQLCipher over Apple's CommonCrypto; no OpenSSL in the binary.
 #   openssl                 SQLCipher over vendored OpenSSL, the same crypto as Android.
 #   all (default)           Both iOS device (aarch64-apple-ios) and simulator (aarch64-apple-ios-sim).
 #   sim                     Simulator slice only (aarch64-apple-ios-sim).
 #   device                  Device slice only (aarch64-apple-ios).
+#   macos                   macOS slice only (aarch64-apple-darwin), for the Swift binding tests.
 #
 set -euo pipefail
 
@@ -33,8 +34,11 @@ sim)
 device)
     targets=(aarch64-apple-ios)
     ;;
+macos)
+    targets=(aarch64-apple-darwin)
+    ;;
 *)
-    echo "error: unknown slice '$slice' (all, sim, or device)" >&2
+    echo "error: unknown slice '$slice' (all, sim, device, or macos)" >&2
     exit 2
     ;;
 esac

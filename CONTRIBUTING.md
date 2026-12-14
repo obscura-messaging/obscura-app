@@ -83,7 +83,7 @@ xcrun devicectl device install app --device <DEVICE_ID> \
 `scripts/verify-release-build.sh`;
 `just core-check` runs `cargo fmt --check`, `cargo clippy`, and the Rust unit and conformance test suite;
 `just core-jvm-test` tests the generated UniFFI Kotlin bindings on the JVM;
-`just core-swift-test` builds the iOS XCFramework and tests the generated UniFFI Swift bindings on an iOS simulator.
+`just core-swift-test` tests the generated UniFFI Swift bindings on macOS.
 
 | CI job | Runs | On |
 | --- | --- | --- |

@@ -1,0 +1,38 @@
+name: Retry unassigned jobs
+
+# GitHub sometimes has no macOS runner free and cancels a CI job after about 15
+# minutes without starting it. Rerun such jobs, up to twice. Jobs that ran and
+# failed are left alone. This never checks out or runs code from the PR.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    name: Retry
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Rerun jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')"
+          for job in $jobs; do
+            if gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' |
+              grep -q 'was not acquired by Runner'; then
+              echo "Job $job never got a runner; rerunning it and the jobs that need it."
+              gh api --method POST "repos/$REPO/actions/jobs/$job/rerun"
+              exit 0
+            fi
+          done
+          echo "Every job got a runner; nothing to retry."

@@ -86,23 +86,14 @@ core-jvm-test:
 core-android jnilibs kotlin *abis:
     core/scripts/build-android.sh {{jnilibs}} {{kotlin}} {{abis}}
 
-# Build the core's iOS XCFramework (macOS): crypto is commoncrypto or openssl; slice is all, sim, or device.
+# Build the core's iOS XCFramework (macOS): crypto is commoncrypto or openssl; slice is all, sim, device, or macos.
 core-xcframework crypto="commoncrypto" slice="all":
     core/scripts/build-xcframework.sh {{crypto}} {{slice}}
 
-# Test the core's generated Swift bindings on an iOS simulator (macOS).
-core-swift-test crypto="commoncrypto": (core-swift-test-build crypto) core-swift-test-run
-
-# Build the Swift binding tests without running them. CI does this before it
-# boots the simulator, and runs them after.
-[private]
-core-swift-test-build crypto="commoncrypto": (core-xcframework crypto "sim")
-    cd core/swift/ObscuraCore && xcodebuild -scheme ObscuraCore -derivedDataPath .build/DerivedData -destination "platform=iOS Simulator,id=$(../../../scripts/simulator.sh)" build-for-testing
-
-# Run the Swift binding tests that core-swift-test-build built.
-[private]
-core-swift-test-run:
-    cd core/swift/ObscuraCore && xcodebuild -scheme ObscuraCore -derivedDataPath .build/DerivedData -destination "platform=iOS Simulator,id=$(../../../scripts/simulator.sh)" test-without-building
+# Test the core's generated Swift bindings on macOS. This replaces the iOS
+# XCFramework; the iOS recipes rebuild it.
+core-swift-test crypto="commoncrypto": (core-xcframework crypto "macos")
+    cd core/swift/ObscuraCore && xcodebuild -scheme ObscuraCore -derivedDataPath .build/DerivedData -destination "platform=macOS,arch=arm64" test
 
 # Run server-dependent integration tests against an explicit local endpoint.
 core-integration api="http://localhost:3000":
