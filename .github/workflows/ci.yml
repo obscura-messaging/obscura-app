@@ -73,7 +73,6 @@ jobs:
               - 'ios/**'
               - 'core/**'
               - 'scripts/ci-install-rust.sh'
-              - 'scripts/simulator.sh'
 
   javascript:
     name: JavaScript
@@ -115,6 +114,7 @@ jobs:
           submodules: recursive
 
       - name: Setup
+        id: setup
         uses: ./.github/actions/setup
         with:
           java: true
@@ -135,6 +135,13 @@ jobs:
       - name: Kotlin JVM binding tests
         run: just core-jvm-test
 
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.cargo-cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.cargo-cache-paths }}
+          key: ${{ steps.setup.outputs.cargo-cache-key }}
+
   android:
     name: Android
     needs: changes
@@ -148,6 +155,7 @@ jobs:
           submodules: recursive
 
       - name: Setup
+        id: setup
         uses: ./.github/actions/setup
         with:
           node: true
@@ -158,6 +166,13 @@ jobs:
 
       - name: Build app
         run: just android-build arm64-v8a false
+
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.cargo-cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.cargo-cache-paths }}
+          key: ${{ steps.setup.outputs.cargo-cache-key }}
 
   ios:
     name: iOS
@@ -172,6 +187,7 @@ jobs:
           submodules: recursive
 
       - name: Setup
+        id: setup
         uses: ./.github/actions/setup
         with:
           node: true
@@ -188,20 +204,8 @@ jobs:
       # podspecs from the CocoaPods CDN; a CDN or DNS outage then fails the
       # job. pod install still reconciles ios/Pods against the lock file, so
       # an older cache restored after a pod change is only a head start.
-      - name: Cache CocoaPods
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache@v6.1.0
-        with:
-          path: |
-            ~/.cocoapods/repos/trunk
-            ios/Pods
-          key: pods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/Podfile.lock') }}
-          restore-keys: pods-${{ runner.os }}-${{ runner.arch }}-
-
-      # Only main saves the cache; the setup action explains why. Keep the path
-      # and keys the same as in the step above.
       - name: Restore CocoaPods cache
-        if: github.ref != 'refs/heads/main'
+        id: pods
         uses: actions/cache/restore@v6.1.0
         with:
           path: |
@@ -210,43 +214,33 @@ jobs:
           key: pods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/Podfile.lock') }}
           restore-keys: pods-${{ runner.os }}-${{ runner.arch }}-
 
-      # Everything is compiled before the simulator boots. A newly booted
-      # simulator keeps the runner busy for minutes, which slows any build and
-      # can make the tests hang while connecting to it.
-      - name: Build Swift XCFramework and binding tests
-        run: just core-swift-test-build
-
-      # xcodebuild would otherwise cold-boot the simulator inside the test
-      # action, where a stalled boot surfaces many minutes later as a test
-      # failure with no test run. Booting here first lets the tests attach to
-      # a settled simulator, and a runner problem fails under this step's name.
-      - name: Boot simulator
-        timeout-minutes: 10
-        run: xcrun simctl bootstatus "$(scripts/simulator.sh)" -b
-
-      # bootstatus returns while the simulator is still doing first-boot work,
-      # so wait for the load to drop. After 6 minutes the tests run regardless.
-      - name: Let simulator settle
-        run: |
-          cpus="$(sysctl -n hw.ncpu)"
-          for _ in {1..24}; do
-            load="$(sysctl -n vm.loadavg | awk '{ print $2 }')"
-            echo "$(date -u +%T) load $load on $cpus CPUs"
-            if awk -v load="$load" -v cpus="$cpus" 'BEGIN { exit !(load < cpus) }'; then
-              break
-            fi
-            sleep 15
-          done
-
       - name: Swift binding tests
-        run: just core-swift-test-run
+        run: just core-swift-test
 
-      # The app build does not use the simulator, so free its CPU and memory.
-      - name: Shut down simulator
-        run: xcrun simctl shutdown all
+      - name: Prepare app dependencies
+        run: just ios-prepare sim
 
+      # Saved before the app build, so a failure there does not cost the next
+      # run its caches.
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.cargo-cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.cargo-cache-paths }}
+          key: ${{ steps.setup.outputs.cargo-cache-key }}
+
+      - name: Save CocoaPods cache
+        if: github.ref == 'refs/heads/main' && steps.pods.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            ~/.cocoapods/repos/trunk
+            ios/Pods
+          key: ${{ steps.pods.outputs.cache-primary-key }}
+
+      # --no-deps: the dependencies were prepared above.
       - name: Build app
-        run: just ios-build arm64
+        run: just --no-deps ios-build arm64
 
   # The one check branch protection needs: skipped jobs pass, while a failed
   # or cancelled job (including change detection) fails the gate.

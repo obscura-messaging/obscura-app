@@ -16,6 +16,16 @@ inputs:
   cargo-ndk:
     description: Install cargo-ndk when rust is true.
     default: 'false'
+outputs:
+  cargo-cache-paths:
+    description: Paths to save in the Cargo cache.
+    value: ${{ steps.cargo-paths.outputs.paths }}
+  cargo-cache-key:
+    description: Key to save the Cargo cache under.
+    value: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+  cargo-cache-hit:
+    description: Whether the Cargo cache was restored under exactly that key.
+    value: ${{ steps.cargo-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -63,35 +73,30 @@ runs:
       # Intentionally word-split rust-targets into separate arguments.
       run: scripts/ci-install-rust.sh ${{ inputs.rust-targets }}
 
-    # Only main saves this cache. PRs cannot read each other's caches, and a
-    # batch of PRs saving their own copies fills the repository's 10 GB limit
-    # and evicts main's, leaving every later build to start from nothing.
-    - name: Cache Cargo
-      if: inputs.rust == 'true' && github.ref == 'refs/heads/main'
-      uses: actions/cache@v6.1.0
-      with:
-        path: |
-          ~/.cargo/bin/cargo-ndk
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          core/target
-        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.rust-targets }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/bindgen/Cargo.toml') }}
-        restore-keys: |
-          cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.rust-targets }}-
-          cargo-${{ runner.os }}-${{ runner.arch }}-
+    - name: Set Cargo cache paths
+      id: cargo-paths
+      if: inputs.rust == 'true'
+      shell: bash
+      run: |
+        {
+          echo 'paths<<EOF'
+          echo '~/.cargo/bin/cargo-ndk'
+          echo '~/.cargo/registry/index'
+          echo '~/.cargo/registry/cache'
+          echo '~/.cargo/git/db'
+          echo 'core/target'
+          echo EOF
+        } >> "$GITHUB_OUTPUT"
 
-    # Keep the path and keys the same as in the step above.
+    # This only restores. CI jobs on main save the cache once Rust has built.
+    # PRs do not save: they cannot read each other's caches, and a batch of them
+    # fills the repository's 10 GB limit and evicts main's.
     - name: Restore Cargo cache
-      if: inputs.rust == 'true' && github.ref != 'refs/heads/main'
+      id: cargo-cache
+      if: inputs.rust == 'true'
       uses: actions/cache/restore@v6.1.0
       with:
-        path: |
-          ~/.cargo/bin/cargo-ndk
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          core/target
+        path: ${{ steps.cargo-paths.outputs.paths }}
         key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.rust-targets }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/bindgen/Cargo.toml') }}
         restore-keys: |
           cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.rust-targets }}-
