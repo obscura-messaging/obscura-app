@@ -1,0 +1,935 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::auth::validate_username;
+use crate::client::ObscuraClient;
+use crate::crypto::attachment;
+use crate::error::ObscuraError;
+use crate::lifecycle::PushDrainOutcome;
+use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
+use crate::redact::RedactingLogger;
+use crate::types::{AuthState, ObscuraClientConfig};
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SessionManagerConfig {
+    pub api_url: String,
+    pub device_name: String,
+    pub attachment_cache_dir: Option<String>,
+}
+
+/// Platform-specific account database path, key material, and file-protection hooks.
+#[uniffi::export(with_foreign)]
+pub trait AccountStorageHost: Send + Sync {
+    /// Returns the on-device database path for a normalized (lowercase) account name, creating any
+    /// parent directories needed.
+    fn database_path(&self, account: String) -> Result<String, ObscuraError>;
+
+    /// Returns the 32-byte SQLCipher key for `account`, creating one on first use.
+    ///
+    /// Return [`ObscuraError::DatabaseUndecryptable`] when stored key material is permanently
+    /// unreadable so [`SessionManager`] runs the standard account-storage recovery path.
+    fn database_key(&self, account: String) -> Result<Vec<u8>, ObscuraError>;
+
+    /// Deletes the database files and key material for `account` during recovery.
+    fn discard_account_storage(&self, account: String);
+
+    /// Invoked immediately after the database at `path` is opened (e.g. to apply iOS file
+    /// protection attributes).
+    fn on_database_opened(&self, path: String);
+}
+
+/// Receives notifications whenever the active [`ObscuraClient`] changes.
+#[uniffi::export(with_foreign)]
+pub trait SessionManagerListener: Send + Sync {
+    fn on_client_replaced(&self, client: Option<Arc<ObscuraClient>>);
+}
+
+#[derive(Clone)]
+struct LiveClient {
+    username: String,
+    client: Arc<ObscuraClient>,
+}
+
+struct RestoreHandle {
+    cancel: CancellationToken,
+    done_rx: watch::Receiver<bool>,
+}
+
+struct RestoreDoneGuard(watch::Sender<bool>);
+
+impl Drop for RestoreDoneGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
+
+struct SessionManagerInner {
+    config: SessionManagerConfig,
+    storage_host: Arc<dyn AccountStorageHost>,
+    session_storage: Arc<dyn SessionStorage>,
+    transport: Arc<dyn Transport>,
+    logger: Arc<dyn ObscuraLogger>,
+    event_listener: Arc<dyn ClientEventListener>,
+    manager_listener: Option<Arc<dyn SessionManagerListener>>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    lifecycle_mutex: AsyncMutex<()>,
+    live: Mutex<Option<LiveClient>>,
+    app_in_foreground: AtomicBool,
+    restore_handle: Mutex<Option<RestoreHandle>>,
+}
+
+impl SessionManagerInner {
+    fn current_client(&self) -> Option<Arc<ObscuraClient>> {
+        self.live
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|entry| Arc::clone(&entry.client))
+    }
+
+    fn live_entry(&self) -> Option<LiveClient> {
+        self.live.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn take_live(&self) -> Option<LiveClient> {
+        self.live.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn install_live(&self, username: String, client: Arc<ObscuraClient>) {
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        let foreground = self.app_in_foreground.load(Ordering::SeqCst);
+        forward_presence(&client, foreground);
+        *live = Some(LiveClient { username, client });
+    }
+
+    fn set_foreground(&self, foreground: bool) {
+        let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        self.app_in_foreground.store(foreground, Ordering::SeqCst);
+        if let Some(ref entry) = *live {
+            forward_presence(&entry.client, foreground);
+        }
+    }
+
+    fn notify_client_replaced(&self, client: Option<Arc<ObscuraClient>>) {
+        if let Some(ref listener) = self.manager_listener {
+            listener.on_client_replaced(client);
+        }
+    }
+
+    fn open_account_client(&self, storage_name: &str) -> Result<Arc<ObscuraClient>, ObscuraError> {
+        match self.try_open_account_client(storage_name) {
+            Ok(client) => Ok(client),
+            Err(ObscuraError::DatabaseUndecryptable { reason }) => {
+                self.logger.log(format!(
+                    "Database cannot be decrypted ({reason}); discarding account storage"
+                ));
+                self.storage_host
+                    .discard_account_storage(storage_name.to_owned());
+                if let Some(ref cache_dir) = self.config.attachment_cache_dir
+                    && let Err(e) = attachment::purge_all_cached(Path::new(cache_dir))
+                {
+                    self.logger.log(format!(
+                        "Failed to purge attachment cache during recovery: {e}"
+                    ));
+                }
+                if let Err(e) = self.session_storage.clear() {
+                    self.logger.log(format!(
+                        "Failed to clear session storage during recovery: {e}"
+                    ));
+                }
+                self.try_open_account_client(storage_name)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn try_open_account_client(
+        &self,
+        storage_name: &str,
+    ) -> Result<Arc<ObscuraClient>, ObscuraError> {
+        let db_path = self.storage_host.database_path(storage_name.to_owned())?;
+        let db_key = self.storage_host.database_key(storage_name.to_owned())?;
+        let config = ObscuraClientConfig {
+            api_url: self.config.api_url.clone(),
+            database_path: Some(db_path.clone()),
+            database_key: db_key,
+            device_name: self.config.device_name.clone(),
+            attachment_cache_dir: self.config.attachment_cache_dir.clone(),
+        };
+        let client = ObscuraClient::open_with_clock(
+            config,
+            Arc::clone(&self.session_storage),
+            Arc::clone(&self.transport),
+            Arc::clone(&self.logger),
+            Arc::clone(&self.event_listener),
+            Arc::clone(&self.clock),
+        )?;
+        self.storage_host.on_database_opened(db_path);
+        Ok(client)
+    }
+
+    async fn replace_client_locked(
+        &self,
+        username: &str,
+    ) -> Result<Arc<ObscuraClient>, ObscuraError> {
+        let previous = self.take_live();
+        let had_previous = previous.is_some();
+        if let Some(prev) = previous {
+            let logout_res = prev.client.logout().await;
+            prev.client.shutdown().await;
+            if let Err(e) = logout_res {
+                self.notify_client_replaced(None);
+                return Err(e);
+            }
+        }
+        let storage_name = username.to_lowercase();
+        let next = match self.open_account_client(&storage_name) {
+            Ok(client) => client,
+            Err(e) => {
+                if had_previous {
+                    self.notify_client_replaced(None);
+                }
+                return Err(e);
+            }
+        };
+        self.install_live(storage_name, Arc::clone(&next));
+        self.notify_client_replaced(Some(Arc::clone(&next)));
+        Ok(next)
+    }
+
+    async fn restore_locked(
+        &self,
+        cancel: Option<&CancellationToken>,
+    ) -> Option<Arc<ObscuraClient>> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return None;
+        }
+        if let Some(existing) = self.current_client() {
+            return Some(existing);
+        }
+        let saved = match self.session_storage.load() {
+            Ok(Some(saved)) => saved,
+            Ok(None) => return None,
+            Err(e) => {
+                self.logger.log(format!("Session restore failed: {e}"));
+                return None;
+            }
+        };
+        if let Err(e) = validate_username(&saved.username) {
+            self.logger
+                .log(format!("Session restore failed: invalid username: {e}"));
+            return None;
+        }
+        let storage_name = saved.username.to_lowercase();
+        let opened = match self.open_account_client(&storage_name) {
+            Ok(client) => client,
+            Err(e) => {
+                self.logger.log(format!("Session restore failed: {e}"));
+                return None;
+            }
+        };
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            opened.shutdown().await;
+            return None;
+        }
+        self.install_live(storage_name, Arc::clone(&opened));
+
+        let restored = if let Some(token) = cancel {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => {
+                    self.take_live();
+                    opened.shutdown().await;
+                    return None;
+                }
+                res = opened.restore_persisted_session() => res,
+            }
+        } else {
+            opened.restore_persisted_session().await
+        };
+
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            self.take_live();
+            opened.shutdown().await;
+            return None;
+        }
+        if !restored {
+            self.logger.log("No usable stored session".to_owned());
+        }
+        self.notify_client_replaced(Some(Arc::clone(&opened)));
+        Some(opened)
+    }
+
+    async fn cancel_and_wait_restore(&self) {
+        let handle = self
+            .restore_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(mut handle) = handle {
+            handle.cancel.cancel();
+            let _ = handle.done_rx.wait_for(|&done| done).await;
+        }
+    }
+}
+
+fn forward_presence(client: &ObscuraClient, foreground: bool) {
+    if foreground {
+        client.app_foregrounded();
+    } else {
+        client.app_backgrounded();
+    }
+}
+
+/// Owns the active [`ObscuraClient`] and serializes restore, account switching, recovery,
+/// presence forwarding, and push wakes across both mobile platforms.
+#[derive(uniffi::Object)]
+pub struct SessionManager {
+    inner: Arc<SessionManagerInner>,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl SessionManager {
+    #[uniffi::constructor]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        config: SessionManagerConfig,
+        storage_host: Arc<dyn AccountStorageHost>,
+        session_storage: Arc<dyn SessionStorage>,
+        transport: Arc<dyn Transport>,
+        logger: Arc<dyn ObscuraLogger>,
+        event_listener: Arc<dyn ClientEventListener>,
+        manager_listener: Option<Arc<dyn SessionManagerListener>>,
+        initial_foreground: bool,
+    ) -> Arc<Self> {
+        Self::new_with_clock(
+            config,
+            storage_host,
+            session_storage,
+            transport,
+            logger,
+            event_listener,
+            manager_listener,
+            initial_foreground,
+            Arc::new(crate::runtime::now_ms),
+        )
+    }
+
+    /// Starts restoring any persisted session in the background. Safe to call synchronously at app
+    /// startup; subsequent calls while a restore is already in progress are no-ops.
+    pub fn start_restore(&self) {
+        let mut slot = self
+            .inner
+            .restore_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(ref existing) = *slot
+            && !*existing.done_rx.borrow()
+        {
+            return;
+        }
+        let cancel = CancellationToken::new();
+        let (done_tx, done_rx) = watch::channel(false);
+        *slot = Some(RestoreHandle {
+            cancel: cancel.clone(),
+            done_rx,
+        });
+        drop(slot);
+
+        let inner = Arc::clone(&self.inner);
+        crate::runtime::spawn(async move {
+            let _done = RestoreDoneGuard(done_tx);
+            let _guard = inner.lifecycle_mutex.lock().await;
+            let _ = inner.restore_locked(Some(&cancel)).await;
+        });
+    }
+
+    /// Waits for any in-flight background restore started by [`SessionManager::start_restore`].
+    pub async fn wait_for_restore(&self) {
+        let rx = self
+            .inner
+            .restore_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|h| h.done_rx.clone());
+        if let Some(mut rx) = rx {
+            let _ = rx.wait_for(|&done| done).await;
+        }
+    }
+
+    /// Non-blocking snapshot of the currently active client, if any.
+    pub fn current_client(&self) -> Option<Arc<ObscuraClient>> {
+        self.inner.current_client()
+    }
+
+    /// Waits for any in-flight restore and returns the active client, or `NotAuthenticated`.
+    pub async fn ready_client(&self) -> Result<Arc<ObscuraClient>, ObscuraError> {
+        self.wait_for_restore().await;
+        self.current_client().ok_or(ObscuraError::NotAuthenticated)
+    }
+
+    /// Cancels any in-flight restore, logs out and shuts down the current client, and opens a
+    /// fresh client for `username`.
+    pub async fn replace_client(
+        &self,
+        username: String,
+    ) -> Result<Arc<ObscuraClient>, ObscuraError> {
+        validate_username(&username)?;
+        self.inner.cancel_and_wait_restore().await;
+        let _guard = self.inner.lifecycle_mutex.lock().await;
+        self.inner.replace_client_locked(&username).await
+    }
+
+    /// Reuses the current client if it already belongs to `username` (case-insensitively) and is
+    /// logged out; otherwise replaces it.
+    pub async fn reuse_or_replace_client(
+        &self,
+        username: String,
+    ) -> Result<Arc<ObscuraClient>, ObscuraError> {
+        validate_username(&username)?;
+        self.inner.cancel_and_wait_restore().await;
+        let _guard = self.inner.lifecycle_mutex.lock().await;
+        let storage_name = username.to_lowercase();
+        if let Some(existing) = self.inner.live_entry()
+            && existing.username == storage_name
+            && existing.client.auth_state() == AuthState::LoggedOut
+        {
+            return Ok(existing.client);
+        }
+        self.inner.replace_client_locked(&username).await
+    }
+
+    /// Cancels any in-flight restore and shuts down the current client without logging out.
+    pub async fn discard_client(&self) {
+        self.inner.cancel_and_wait_restore().await;
+        let _guard = self.inner.lifecycle_mutex.lock().await;
+        if let Some(prev) = self.inner.take_live() {
+            prev.client.shutdown().await;
+        }
+        self.inner.notify_client_replaced(None);
+    }
+
+    /// Ensures the persisted session (if any) is restored and drains queued envelopes within
+    /// `budget_ms`. Returns `None` if no session is available.
+    pub async fn drain_for_push(&self, budget_ms: i64) -> Option<PushDrainOutcome> {
+        self.wait_for_restore().await;
+        let client = {
+            let _guard = self.inner.lifecycle_mutex.lock().await;
+            if let Some(existing) = self.inner.current_client() {
+                Some(existing)
+            } else {
+                self.inner.restore_locked(None).await
+            }
+        }?;
+        Some(client.drain_for_push(budget_ms).await)
+    }
+
+    /// Marks the app as foregrounded and forwards presence atomically to the active client.
+    pub fn app_foregrounded(&self) {
+        self.inner.set_foreground(true);
+    }
+
+    /// Marks the app as backgrounded and forwards presence atomically to the active client.
+    pub fn app_backgrounded(&self) {
+        self.inner.set_foreground(false);
+    }
+}
+
+impl SessionManager {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_clock(
+        config: SessionManagerConfig,
+        storage_host: Arc<dyn AccountStorageHost>,
+        session_storage: Arc<dyn SessionStorage>,
+        transport: Arc<dyn Transport>,
+        logger: Arc<dyn ObscuraLogger>,
+        event_listener: Arc<dyn ClientEventListener>,
+        manager_listener: Option<Arc<dyn SessionManagerListener>>,
+        initial_foreground: bool,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(SessionManagerInner {
+                config,
+                storage_host,
+                session_storage,
+                transport,
+                logger: RedactingLogger::wrap(logger),
+                event_listener,
+                manager_listener,
+                clock,
+                lifecycle_mutex: AsyncMutex::new(()),
+                live: Mutex::new(None),
+                app_in_foreground: AtomicBool::new(initial_foreground),
+                restore_handle: Mutex::new(None),
+            }),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use libsignal_protocol::IdentityKeyPair;
+    use tempfile::TempDir;
+    use tokio::sync::Notify;
+
+    use crate::network::transport::{
+        HttpRequest, HttpResponse, PersistedSession, WebSocketHandle, WebSocketSink,
+    };
+    use crate::store::DbHandle;
+    use crate::store::device_store::{self, LocalDevice};
+    use crate::store::signal_store::SignalStore;
+    use crate::types::{ConnectionState, EntryModel};
+
+    struct NoopLogger;
+    impl ObscuraLogger for NoopLogger {
+        fn log(&self, _: String) {}
+        fn decrypt_failed(&self, _: String) {}
+        fn ack_failed(&self, _: String) {}
+        fn token_refresh_failed(&self, _: i32, _: String) {}
+        fn pre_key_sync_failed(&self, _: String) {}
+        fn identity_changed(&self) {}
+        fn session_establish_failed(&self, _: String) {}
+        fn database_error(&self, _: String, _: String, _: String) {}
+    }
+
+    struct NoopEventListener;
+    impl ClientEventListener for NoopEventListener {
+        fn on_connection_state_changed(&self, _: ConnectionState) {}
+        fn on_auth_state_changed(&self, _: AuthState) {}
+        fn on_friends_changed(&self) {}
+        fn on_identity_changed(&self) {}
+        fn on_friend_request_received(&self) {}
+        fn on_message_received(&self, _: EntryModel) {}
+        fn on_peer_typing_changed(&self, _: String, _: bool) {}
+    }
+
+    struct MemorySessionStorage {
+        session: Mutex<Option<PersistedSession>>,
+        clear_count: AtomicUsize,
+    }
+
+    impl MemorySessionStorage {
+        fn new(initial: Option<PersistedSession>) -> Arc<Self> {
+            Arc::new(Self {
+                session: Mutex::new(initial),
+                clear_count: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl SessionStorage for MemorySessionStorage {
+        fn save(&self, session: PersistedSession) -> Result<(), ObscuraError> {
+            *self.session.lock().unwrap() = Some(session);
+            Ok(())
+        }
+
+        fn load(&self) -> Result<Option<PersistedSession>, ObscuraError> {
+            Ok(self.session.lock().unwrap().clone())
+        }
+
+        fn clear(&self) -> Result<(), ObscuraError> {
+            self.clear_count.fetch_add(1, Ordering::SeqCst);
+            *self.session.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    struct NoopWsHandle;
+    impl WebSocketHandle for NoopWsHandle {
+        fn send(&self, _: Vec<u8>) -> Result<(), ObscuraError> {
+            Ok(())
+        }
+        fn close_socket(&self) {}
+    }
+
+    struct MockTransport {
+        block_http: Option<(Arc<Notify>, Arc<Notify>)>,
+    }
+
+    impl MockTransport {
+        fn new() -> Arc<Self> {
+            Arc::new(Self { block_http: None })
+        }
+
+        fn blocking() -> (Arc<Self>, Arc<Notify>, Arc<Notify>) {
+            let started = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let transport = Arc::new(Self {
+                block_http: Some((Arc::clone(&started), Arc::clone(&release))),
+            });
+            (transport, started, release)
+        }
+    }
+
+    #[async_trait]
+    impl Transport for MockTransport {
+        async fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, ObscuraError> {
+            if let Some((ref started, ref release)) = self.block_http {
+                started.notify_one();
+                release.notified().await;
+            }
+            Ok(HttpResponse {
+                status: 200,
+                body: Vec::new(),
+                retry_after: None,
+            })
+        }
+
+        fn open_websocket(
+            &self,
+            _url: String,
+            sink: Arc<WebSocketSink>,
+        ) -> Result<Arc<dyn WebSocketHandle>, ObscuraError> {
+            sink.on_open();
+            Ok(Arc::new(NoopWsHandle))
+        }
+    }
+
+    struct TestStorageHost {
+        root: PathBuf,
+        keys: Mutex<HashMap<String, Vec<u8>>>,
+        fail_key_undecryptable: AtomicUsize,
+        discard_count: AtomicUsize,
+        opened_paths: Mutex<Vec<String>>,
+    }
+
+    impl TestStorageHost {
+        fn new(root: PathBuf) -> Arc<Self> {
+            Arc::new(Self {
+                root,
+                keys: Mutex::new(HashMap::new()),
+                fail_key_undecryptable: AtomicUsize::new(0),
+                discard_count: AtomicUsize::new(0),
+                opened_paths: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn db_path_for(&self, account: &str) -> PathBuf {
+            self.root.join(format!("obscura_{account}.db"))
+        }
+
+        fn set_key(&self, account: &str, key: Vec<u8>) {
+            self.keys.lock().unwrap().insert(account.to_owned(), key);
+        }
+    }
+
+    impl AccountStorageHost for TestStorageHost {
+        fn database_path(&self, account: String) -> Result<String, ObscuraError> {
+            let path = self.db_path_for(&account);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| ObscuraError::storage(e.to_string()))?;
+            }
+            Ok(path.to_string_lossy().into_owned())
+        }
+
+        fn database_key(&self, account: String) -> Result<Vec<u8>, ObscuraError> {
+            let remaining = self.fail_key_undecryptable.load(Ordering::SeqCst);
+            if remaining > 0
+                && self
+                    .fail_key_undecryptable
+                    .compare_exchange(remaining, remaining - 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                return Err(ObscuraError::DatabaseUndecryptable {
+                    reason: "simulated missing keystore key".to_owned(),
+                });
+            }
+            let mut keys = self.keys.lock().unwrap();
+            Ok(keys
+                .entry(account)
+                .or_insert_with(|| vec![0x42; 32])
+                .clone())
+        }
+
+        fn discard_account_storage(&self, account: String) {
+            self.discard_count.fetch_add(1, Ordering::SeqCst);
+            self.keys.lock().unwrap().remove(&account);
+            let path = self.db_path_for(&account);
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(format!("{}-wal", path.display()));
+            let _ = fs::remove_file(format!("{}-shm", path.display()));
+        }
+
+        fn on_database_opened(&self, path: String) {
+            self.opened_paths.lock().unwrap().push(path);
+        }
+    }
+
+    struct RecordingListener {
+        events: Mutex<Vec<Option<AuthState>>>,
+    }
+
+    impl RecordingListener {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                events: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn snapshot(&self) -> Vec<Option<AuthState>> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl SessionManagerListener for RecordingListener {
+        fn on_client_replaced(&self, client: Option<Arc<ObscuraClient>>) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(client.map(|c| c.auth_state()));
+        }
+    }
+
+    fn sample_session(username: &str, expires_at: i64) -> PersistedSession {
+        PersistedSession {
+            token: "tok-valid".to_owned(),
+            refresh_token: "ref-valid".to_owned(),
+            expires_at,
+            user_id: "11111111-1111-4111-8111-111111111111".to_owned(),
+            device_id: "22222222-2222-4222-8222-222222222222".to_owned(),
+            username: username.to_owned(),
+        }
+    }
+
+    fn make_manager(
+        dir: &TempDir,
+        host: Arc<TestStorageHost>,
+        storage: Arc<MemorySessionStorage>,
+        transport: Arc<dyn Transport>,
+        listener: Arc<RecordingListener>,
+        now_ms: i64,
+    ) -> Arc<SessionManager> {
+        let cache_dir = dir.path().join("attachments");
+        SessionManager::new_with_clock(
+            SessionManagerConfig {
+                api_url: "https://api.example.test".to_owned(),
+                device_name: "TestDevice".to_owned(),
+                attachment_cache_dir: Some(cache_dir.to_string_lossy().into_owned()),
+            },
+            host,
+            storage,
+            transport,
+            Arc::new(NoopLogger),
+            Arc::new(NoopEventListener),
+            Some(listener),
+            false,
+            Arc::new(move || now_ms),
+        )
+    }
+
+    async fn seed_local_device(path: &Path, key: &[u8], user_id: &str, device_id: &str) {
+        let db = DbHandle::open(Some(&path.to_string_lossy()), key, None).unwrap();
+        let user_id = user_id.to_owned();
+        let device_id = device_id.to_owned();
+        db.write_tx(move |ctx| {
+            let identity = IdentityKeyPair::generate(&mut rand::rng());
+            SignalStore::install_identity(ctx.conn, &identity, 1)?;
+            device_store::store_local(
+                ctx.conn,
+                &user_id,
+                &LocalDevice {
+                    device_id: device_id.clone(),
+                    primary_device_id: device_id,
+                },
+            )
+        })
+        .await
+        .unwrap();
+        db.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn restore_from_session_storage_notifies_only_after_restore_completes() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        seed_local_device(
+            &host.db_path_for("alice"),
+            &key,
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+
+        let now_ms = 1_000_000;
+        let session = sample_session("Alice", now_ms + 3_600_000);
+        let storage = MemorySessionStorage::new(Some(session));
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            storage,
+            MockTransport::new(),
+            Arc::clone(&listener),
+            now_ms,
+        );
+
+        mgr.start_restore();
+        mgr.wait_for_restore().await;
+
+        let client = mgr.ready_client().await.expect("restored client");
+        assert_eq!(client.auth_state(), AuthState::Authenticated);
+        assert_eq!(client.username().as_deref(), Some("Alice"));
+        // Listener saw the client only AFTER restore_persisted_session() authenticated it.
+        assert_eq!(listener.snapshot(), vec![Some(AuthState::Authenticated)]);
+        assert_eq!(host.opened_paths.lock().unwrap().len(), 1);
+
+        mgr.discard_client().await;
+    }
+
+    #[tokio::test]
+    async fn database_undecryptable_recovers_by_discarding_storage_clearing_session_and_purging_cache()
+     {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let cache_dir = dir.path().join("attachments");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let cached_file = cache_dir.join("stale.jpg");
+        fs::write(&cached_file, b"stale-bytes").unwrap();
+
+        // Create a real DB encrypted with key A, then configure the host to supply key B so SQLCipher
+        // returns DatabaseUndecryptable on first open.
+        let db_path = host.db_path_for("alice");
+        seed_local_device(
+            &db_path,
+            &[0x11; 32],
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+        host.set_key("alice", vec![0x99; 32]);
+
+        let storage = MemorySessionStorage::new(Some(sample_session("alice", 2_000_000)));
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            Arc::clone(&storage),
+            MockTransport::new(),
+            Arc::clone(&listener),
+            1_000_000,
+        );
+
+        let client = mgr
+            .replace_client("Alice".to_owned())
+            .await
+            .expect("recovered cleanly");
+        assert_eq!(client.auth_state(), AuthState::LoggedOut);
+        assert_eq!(host.discard_count.load(Ordering::SeqCst), 1);
+        assert_eq!(storage.clear_count.load(Ordering::SeqCst), 1);
+        assert!(storage.load().unwrap().is_none());
+        assert!(!cached_file.exists(), "attachment cache should be purged");
+        assert_eq!(host.opened_paths.lock().unwrap().len(), 1);
+
+        // Also verify DatabaseUndecryptable returned directly from database_key() triggers recovery.
+        let clears_before = storage.clear_count.load(Ordering::SeqCst);
+        host.fail_key_undecryptable.store(1, Ordering::SeqCst);
+        let _ = mgr
+            .replace_client("bob".to_owned())
+            .await
+            .expect("recovered from missing key");
+        assert_eq!(host.discard_count.load(Ordering::SeqCst), 2);
+        assert!(storage.clear_count.load(Ordering::SeqCst) > clears_before);
+
+        mgr.discard_client().await;
+    }
+
+    #[tokio::test]
+    async fn reuse_or_replace_reuses_logged_out_same_account_and_replaces_different_account() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let storage = MemorySessionStorage::new(None);
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            host,
+            storage,
+            MockTransport::new(),
+            Arc::clone(&listener),
+            1_000_000,
+        );
+
+        let first = mgr.replace_client("Alice".to_owned()).await.unwrap();
+        let reused = mgr
+            .reuse_or_replace_client("alice".to_owned())
+            .await
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &reused),
+            "same-account logged-out client should be reused"
+        );
+        assert_eq!(
+            listener.snapshot().len(),
+            1,
+            "reuse should not emit a replacement event"
+        );
+
+        let replaced = mgr.reuse_or_replace_client("bob".to_owned()).await.unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &replaced),
+            "different account should open a new client"
+        );
+        assert_eq!(listener.snapshot().len(), 2);
+
+        mgr.discard_client().await;
+    }
+
+    #[tokio::test]
+    async fn replace_client_cancels_in_flight_restore_without_racing() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        seed_local_device(
+            &host.db_path_for("alice"),
+            &key,
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+
+        // Expired token forces restore_persisted_session() to hit the transport (which blocks).
+        // `expires_at` is Unix seconds while `clock` returns Unix milliseconds.
+        let now_ms = 1_000_000_000;
+        let expired = sample_session("alice", (now_ms / 1000) - 60);
+        let storage = MemorySessionStorage::new(Some(expired));
+        let (transport, http_started, _http_release) = MockTransport::blocking();
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            host,
+            storage,
+            transport,
+            Arc::clone(&listener),
+            now_ms,
+        );
+
+        mgr.start_restore();
+        http_started.notified().await;
+
+        // While restore is suspended in token refresh, replace_client must cancel it cleanly
+        // without blocking on the stuck HTTP request or letting restore overwrite bob's client.
+        let bob = mgr.replace_client("bob".to_owned()).await.unwrap();
+        let current = mgr.current_client().expect("bob should be active");
+        assert!(Arc::ptr_eq(&bob, &current));
+        // Restore was cancelled before completion, so the listener only ever saw bob.
+        assert_eq!(listener.snapshot(), vec![Some(AuthState::LoggedOut)]);
+
+        mgr.discard_client().await;
+    }
+}
