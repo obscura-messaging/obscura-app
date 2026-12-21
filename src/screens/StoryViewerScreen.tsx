@@ -1,26 +1,36 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, useReducer } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
   StyleSheet,
   Animated,
+  AppState,
   Easing,
   Image,
   ActivityIndicator,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Video from 'react-native-video';
+import Video, { type OnLoadData } from 'react-native-video';
 import { CaptionView } from '../components/Caption';
 import { CloseIcon } from '../components/icons';
 import { Avatar } from '../components/Avatar';
+import { errorMessage } from '../domain/errors';
 import {
-  displayMs,
+  initSlidePlayback,
+  initialViewerCursor,
+  isSlideDisplayed,
   pixViewerGroups,
+  resolveViewerCursor,
   stepViewer,
   storyViewerGroups,
+  transitionSlidePlayback,
+  type PauseReason,
+  type SlidePlaybackEvent,
+  type SlidePlaybackState,
   type StoryGroup,
+  type ViewerCursor,
   type ViewerSlide,
 } from '../domain/viewer';
 import { loadAttachmentUri } from '../state/sendMedia';
@@ -63,15 +73,39 @@ interface Transition {
   direction: 1 | -1;
 }
 
+type PlaybackAction =
+  | { readonly type: 'event'; readonly event: SlidePlaybackEvent; readonly slideId?: string }
+  | {
+      readonly type: 'reset';
+      readonly slide: ViewerSlide;
+      readonly cachedUri: string | null;
+      readonly pauseReasons: readonly PauseReason[];
+    };
+
+function playbackReducer(
+  state: SlidePlaybackState | null,
+  action: PlaybackAction,
+): SlidePlaybackState | null {
+  if (action.type === 'reset') {
+    return initSlidePlayback(action.slide, action.cachedUri, action.pauseReasons);
+  }
+  if (!state) return null;
+  if (action.slideId !== undefined && state.slideId !== action.slideId) return state;
+  return transitionSlidePlayback(state, action.event);
+}
+
 interface StoryFaceProps {
   group: StoryGroup<ViewerSlide>;
   storyIdx: number;
   mediaUri: string | null;
   mediaLoading: boolean;
+  mediaFailed: boolean;
   /** The playing segment's progress, or null to draw it finished (a face that is turning away). */
   progress: Animated.Value | null;
   paused: boolean;
+  onVideoLoad?: (data: OnLoadData) => void;
   onVideoEnd?: () => void;
+  onVideoError?: (e: unknown) => void;
   onClose?: () => void;
   style?: React.ComponentProps<typeof Animated.View>['style'];
 }
@@ -81,9 +115,12 @@ function StoryFace({
   storyIdx,
   mediaUri,
   mediaLoading,
+  mediaFailed,
   progress,
   paused,
+  onVideoLoad,
   onVideoEnd,
+  onVideoError,
   onClose,
   style,
 }: StoryFaceProps) {
@@ -102,8 +139,9 @@ function StoryFace({
             style={StyleSheet.absoluteFill}
             resizeMode="cover"
             paused={paused}
+            onLoad={onVideoLoad}
             onEnd={onVideoEnd}
-            onError={e => logError('storyVideo', e)}
+            onError={e => (onVideoError ? onVideoError(e) : logError('storyVideo', e))}
           />
         ) : (
           <Image source={{ uri: mediaUri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
@@ -148,9 +186,8 @@ function StoryFace({
 
       <View style={styles.content}>
         {mediaLoading && <ActivityIndicator color={colors.text} size="large" />}
-        {!mediaUri && text !== '' && <Text style={styles.contentText}>{text}</Text>}
-        {!mediaLoading && !mediaUri && text === '' && slide.attachment !== null && (
-          <Text style={styles.unavailableText}>Media unavailable</Text>
+        {!mediaLoading && !mediaFailed && !mediaUri && text !== '' && (
+          <Text style={styles.contentText}>{text}</Text>
         )}
       </View>
 
@@ -187,18 +224,35 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
     [params, allStories, allMessages, identity],
   );
 
-  const [groupIdx, setGroupIdx] = useState(initialGroupIdx);
-  const [storyIdx, setStoryIdx] = useState(0);
-  const [loadedMedia, setLoadedMedia] = useState<{ id: string; uri: string } | null>(null);
-  const [mediaLoading, setMediaLoading] = useState(false);
+  const [cursor, setCursor] = useState<ViewerCursor | null>(() =>
+    initialViewerCursor(groups, initialGroupIdx),
+  );
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   const [transition, setTransition] = useState<Transition | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [playbackState, dispatchPlayback] = useReducer(playbackReducer, null);
   const { width: W } = useWindowDimensions();
   const progress = useRef(new Animated.Value(0)).current;
+  const progressFraction = useRef(0);
+  const progressSlideId = useRef<string | undefined>(undefined);
   const cube = useRef(new Animated.Value(0)).current;
   const mediaUris = useRef(new Map<string, string>()).current;
 
-  const group = groups[groupIdx];
-  const slide = group?.stories[storyIdx];
+  const resolved = useMemo(() => resolveViewerCursor(cursor, groups), [cursor, groups]);
+  const group = resolved?.group;
+  const slide = resolved?.slide;
+  const groupIdx = resolved?.groupIdx ?? -1;
+  const storyIdx = resolved?.storyIdx ?? -1;
+
+  const pauseReasons = useMemo<readonly PauseReason[]>(() => {
+    const reasons: PauseReason[] = [];
+    if (!appActive) reasons.push('background');
+    if (transition !== null) reasons.push('transition');
+    return reasons;
+  }, [appActive, transition]);
+  const pauseReasonsRef = useRef(pauseReasons);
+  pauseReasonsRef.current = pauseReasons;
+
   // Media is downloaded and cached by the id of the entry that carries it.
   const mediaEntryId = slide?.attachment ? slide.id : undefined;
   const attMediaType = slide?.attachment?.mediaType;
@@ -209,15 +263,57 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
         : null,
     [mediaEntryId, attMediaType],
   );
-  const mediaUri = attachment
-    ? loadedMedia?.id === attachment.entryId
-      ? loadedMedia.uri
-      : (mediaUris.get(attachment.entryId) ?? null)
+
+  const cachedUri = attachment ? (mediaUris.get(attachment.entryId) ?? null) : null;
+  const playback: SlidePlaybackState | null = slide
+    ? playbackState && playbackState.slideId === slide.id
+      ? playbackState
+      : initSlidePlayback(slide, cachedUri, pauseReasons)
     : null;
 
+  const slideId = slide?.id;
+  const slideRef = useRef(slide);
+  slideRef.current = slide;
+
   useEffect(() => {
-    if (!group || !slide) navigation.goBack();
-  }, [group, slide, navigation]);
+    const current = slideRef.current;
+    if (!current || slideId === undefined) return;
+    const uri = current.attachment ? (mediaUris.get(current.id) ?? null) : null;
+    dispatchPlayback({
+      type: 'reset',
+      slide: current,
+      cachedUri: uri,
+      pauseReasons: pauseReasonsRef.current,
+    });
+  }, [slideId, mediaUris]);
+
+  useEffect(() => {
+    if (!resolved) {
+      navigation.goBack();
+      return;
+    }
+    if (
+      !cursor ||
+      cursor.groupId !== resolved.cursor.groupId ||
+      cursor.slideId !== resolved.cursor.slideId
+    ) {
+      setCursor(resolved.cursor);
+    }
+  }, [resolved, cursor, navigation]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', nextState => {
+      const active = nextState === 'active';
+      setAppActive(active);
+      dispatchPlayback({
+        type: 'event',
+        event: active
+          ? { type: 'resume', reason: 'background' }
+          : { type: 'pause', reason: 'background' },
+      });
+    });
+    return () => sub.remove();
+  }, []);
 
   const viewedIds = useRef(new Set<string>());
   // Slides whose media (if any) has loaded and been put on screen. A view-once
@@ -236,84 +332,87 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
     [navigation, markCurrentViewed],
   );
 
+  const mediaUri = playback?.mediaUri ?? null;
+
   const turnTo = useCallback(
-    (nextGroupIdx: number, direction: 1 | -1) => {
+    (nextCursor: ViewerCursor, direction: 1 | -1) => {
       if (!group) return;
       setTransition({ outgoing: { group, storyIdx, mediaUri }, direction });
-      setGroupIdx(nextGroupIdx);
-      setStoryIdx(0);
+      dispatchPlayback({ type: 'event', event: { type: 'pause', reason: 'transition' } });
+      setCursor(nextCursor);
       cube.setValue(0);
       Animated.timing(cube, {
         toValue: 1,
         duration: CUBE_MS,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
-      }).start(() => setTransition(null));
+      }).start(() => {
+        setTransition(null);
+        dispatchPlayback({ type: 'event', event: { type: 'resume', reason: 'transition' } });
+      });
     },
     [group, storyIdx, mediaUri, cube],
   );
 
-  const groupLengths = useMemo(() => groups.map(g => g.stories.length), [groups]);
-
   const applyStep = useCallback(
     (action: 'advance' | 'rewind') => {
-      if (!group || transition) return;
+      if (!resolved || transition) return;
       if (action === 'advance') markCurrentViewed();
-      const step = stepViewer({ groupIdx, storyIdx }, groupLengths, action, markViewed);
+      const step = stepViewer(resolved.cursor, groups, action, markViewed);
       switch (step.kind) {
         case 'stay':
           return;
         case 'step':
-          setGroupIdx(step.cursor.groupIdx);
-          setStoryIdx(step.cursor.storyIdx);
+          setCursor(step.cursor);
           return;
         case 'turnCube':
-          turnTo(step.cursor.groupIdx, step.direction);
+          turnTo(step.cursor, step.direction);
           return;
         case 'close':
           navigation.goBack();
           return;
       }
     },
-    [
-      group,
-      transition,
-      markCurrentViewed,
-      groupIdx,
-      storyIdx,
-      groupLengths,
-      markViewed,
-      turnTo,
-      navigation,
-    ],
+    [resolved, transition, markCurrentViewed, groups, markViewed, turnTo, navigation],
   );
 
   const advance = useCallback(() => applyStep('advance'), [applyStep]);
   const rewind = useCallback(() => applyStep('rewind'), [applyStep]);
 
+  const needsDownload = playback?.status === 'loading' && attachment !== null;
+  const downloadEntryId = needsDownload ? attachment.entryId : undefined;
+
   useEffect(() => {
-    if (!attachment || mediaUris.has(attachment.entryId)) {
-      setMediaLoading(false);
-      return;
-    }
+    if (downloadEntryId === undefined) return;
     let cancelled = false;
-    setMediaLoading(true);
     (async () => {
       try {
-        const uri = await loadAttachmentUri(attachment.entryId, mediaUris);
-        if (!cancelled) setLoadedMedia({ id: attachment.entryId, uri });
+        const uri = await loadAttachmentUri(downloadEntryId, mediaUris);
+        if (!cancelled) {
+          dispatchPlayback({
+            type: 'event',
+            slideId: downloadEntryId,
+            event: { type: 'mediaLoaded', uri },
+          });
+        }
       } catch (e) {
         logError('storyMedia.load', e);
-      } finally {
-        if (!cancelled) setMediaLoading(false);
+        if (!cancelled) {
+          dispatchPlayback({
+            type: 'event',
+            slideId: downloadEntryId,
+            event: { type: 'mediaFailed', error: errorMessage(e) },
+          });
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [attachment, mediaUris]);
+  }, [downloadEntryId, retryNonce, mediaUris]);
 
   useEffect(() => {
+    if (groupIdx < 0) return;
     const candidates = [
       group?.stories[storyIdx + 1],
       groups[groupIdx + 1]?.stories[0],
@@ -326,42 +425,78 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
     }
   }, [group, storyIdx, groups, groupIdx, mediaUris]);
 
-  const hasMedia = attachment !== null;
-  const isVideo = attachment?.mediaType === 'video';
-  const durationMs = displayMs(slide?.displayDuration);
-  const readyToPlay = (!hasMedia || (!!mediaUri && !mediaLoading)) && !transition;
-
-  const slideId = slide?.id;
-  useEffect(() => {
-    if (readyToPlay && slideId !== undefined) displayedIds.current.add(slideId);
-  }, [readyToPlay, slideId]);
-
-  useEffect(() => {
+  const retryMedia = useCallback(() => {
+    if (slideId === undefined) return;
+    mediaUris.delete(slideId);
+    progressFraction.current = 0;
     progress.setValue(0);
-    if (!readyToPlay) return;
-    if (isVideo) {
-      const anim = Animated.timing(progress, {
-        toValue: 1,
-        duration: 15000,
-        easing: Easing.linear,
-        useNativeDriver: false,
+    setRetryNonce(n => n + 1);
+    dispatchPlayback({ type: 'event', slideId, event: { type: 'retry' } });
+  }, [slideId, mediaUris, progress]);
+
+  const onVideoLoad = useCallback(
+    (data: OnLoadData) => {
+      if (slideId === undefined) return;
+      dispatchPlayback({
+        type: 'event',
+        slideId,
+        event: { type: 'durationResolved', durationSeconds: data.duration },
       });
-      anim.start();
-      return () => anim.stop();
+    },
+    [slideId],
+  );
+
+  const onVideoError = useCallback(
+    (e: unknown) => {
+      logError('storyVideo', e);
+      if (slideId === undefined) return;
+      dispatchPlayback({
+        type: 'event',
+        slideId,
+        event: { type: 'mediaFailed', error: 'Could not play video' },
+      });
+    },
+    [slideId],
+  );
+
+  const isVideo = attachment?.mediaType === 'video';
+  const displayed = playback !== null && isSlideDisplayed(playback);
+  useEffect(() => {
+    if (displayed && slideId !== undefined) displayedIds.current.add(slideId);
+  }, [displayed, slideId]);
+
+  const playbackStatus = playback?.status;
+  const playbackDurationMs = playback?.durationMs ?? 0;
+
+  useEffect(() => {
+    if (progressSlideId.current !== slideId) {
+      progressSlideId.current = slideId;
+      progressFraction.current = 0;
+      progress.setValue(0);
     }
+    if (playbackStatus !== 'playing' || slideId === undefined) return;
+    const capturedSlideId = slideId;
+    const remaining = Math.max(0, 1 - progressFraction.current);
+    const remainingMs = Math.max(1, Math.round(playbackDurationMs * remaining));
     const anim = Animated.timing(progress, {
       toValue: 1,
-      duration: durationMs,
+      duration: remainingMs,
       easing: Easing.linear,
       useNativeDriver: false,
     });
     anim.start(({ finished }) => {
-      if (finished) advance();
+      if (finished && !isVideo) advance();
     });
-    return () => anim.stop();
-  }, [groupIdx, storyIdx, readyToPlay, isVideo, durationMs, advance, progress]);
+    return () => {
+      progress.stopAnimation(value => {
+        if (progressSlideId.current === capturedSlideId) {
+          progressFraction.current = value;
+        }
+      });
+    };
+  }, [slideId, playbackStatus, playbackDurationMs, isVideo, advance, progress]);
 
-  if (!group || !slide) return <View style={styles.container} />;
+  if (!group || !slide || !playback) return <View style={styles.container} />;
 
   const incomingTransform = transition
     ? {
@@ -394,6 +529,7 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
           storyIdx={transition.outgoing.storyIdx}
           mediaUri={transition.outgoing.mediaUri}
           mediaLoading={false}
+          mediaFailed={false}
           progress={null}
           paused={true}
           style={outgoingTransform}
@@ -402,11 +538,14 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
       <StoryFace
         group={group}
         storyIdx={storyIdx}
-        mediaUri={mediaUri}
-        mediaLoading={mediaLoading}
+        mediaUri={playback.mediaUri}
+        mediaLoading={playback.status === 'loading'}
+        mediaFailed={playback.status === 'failed'}
         progress={progress}
-        paused={!readyToPlay}
+        paused={playback.status !== 'playing'}
+        onVideoLoad={onVideoLoad}
         onVideoEnd={advance}
+        onVideoError={onVideoError}
         onClose={() => navigation.goBack()}
         style={incomingTransform}
       />
@@ -415,6 +554,20 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
         <TouchableOpacity style={styles.tapLeft} onPress={rewind} activeOpacity={1} />
         <TouchableOpacity style={styles.tapRight} onPress={advance} activeOpacity={1} />
       </View>
+
+      {playback.status === 'failed' && (
+        <View style={styles.errorOverlay} pointerEvents="box-none">
+          <Text style={styles.unavailableText}>Couldn’t load media</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={retryMedia}
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading media"
+          >
+            <Text style={styles.retryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      )}
     </View>
   );
 }
@@ -439,6 +592,20 @@ const styles = StyleSheet.create({
   content: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 32 },
   contentText: { color: '#fff', fontSize: 24, fontWeight: '600', textAlign: 'center' },
   unavailableText: { color: colors.textSecondary, fontSize: 16, textAlign: 'center' },
+  errorOverlay: {
+    ...StyleSheet.absoluteFill,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 32,
+    gap: 16,
+  },
+  retryBtn: {
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  retryText: { color: '#fff', fontSize: 15, fontWeight: '600' },
   captionOverlay: {
     color: '#fff',
     fontSize: 18,
