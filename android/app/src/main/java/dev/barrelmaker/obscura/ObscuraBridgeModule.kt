@@ -5,6 +5,7 @@ import android.util.Log
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import uniffi.obscura_core.AttachmentRef
@@ -131,6 +132,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     private fun Promise.settle(fallbackCode: String, block: suspend () -> Any?) {
         scope.launch {
             try { resolve(block()) }
+            catch (e: CancellationException) { reject("CANCELLED", "Cancelled", e); throw e }
             catch (t: Throwable) { rejectKit(fallbackCode, t) }
         }
     }
@@ -183,10 +185,20 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     init {
         instance = this
         ObscuraSession.bindEventSink(eventSink)
+        if (didSweepResizedCache.compareAndSet(false, true)) {
+            val resizedDir = File(reactApplicationContext.cacheDir, AppFiles.RESIZED_DIR_NAME)
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val cutoffMs = System.currentTimeMillis() - AppFiles.ORPHAN_MAX_AGE_MS
+                    AppFiles.sweepOrphanedFiles(resizedDir, cutoffMs)
+                }
+            }
+        }
     }
 
     companion object {
         @Volatile private var instance: ObscuraBridgeModule? = null
+        private val didSweepResizedCache = AtomicBoolean(false)
         const val PUSH_PERMISSION_REQUEST_CODE = 42
         /**
          * Called from [MainActivity.onNewIntent] when a deep-link intent arrives
@@ -314,10 +326,10 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         pendingLink = null
         val job = linkJob
         linkJob = null
-        scope.launch {
+        promise.settle("CANCEL_LINK_ERROR") {
             client?.cancelLink()
             job?.cancelAndJoin()
-            promise.resolve(null)
+            null
         }
     }
 
@@ -355,10 +367,9 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getConnectionState(promise: Promise) {
-        scope.launch {
+        promise.settle("GET_CONNECTION_STATE_ERROR") {
             ObscuraSession.waitForRestore()
-            val state = client?.connectionState() ?: ConnectionState.DISCONNECTED
-            promise.resolve(state.toJsString())
+            (client?.connectionState() ?: ConnectionState.DISCONNECTED).toJsString()
         }
     }
 
@@ -373,36 +384,36 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getAuthState(promise: Promise) {
-        scope.launch {
+        promise.settle("GET_AUTH_STATE_ERROR") {
             ObscuraSession.waitForRestore()
-            promise.resolve(when (client?.authState() ?: AuthState.LOGGED_OUT) {
+            when (client?.authState() ?: AuthState.LOGGED_OUT) {
                 AuthState.LOGGED_OUT -> "loggedOut"
                 AuthState.AUTHENTICATED -> "authenticated"
-            })
+            }
         }
     }
 
     @ReactMethod
     fun getUserId(promise: Promise) {
-        scope.launch {
+        promise.settle("GET_USER_ID_ERROR") {
             ObscuraSession.waitForRestore()
-            promise.resolve(client?.userId())
+            client?.userId()
         }
     }
 
     @ReactMethod
     fun getUsername(promise: Promise) {
-        scope.launch {
+        promise.settle("GET_USERNAME_ERROR") {
             ObscuraSession.waitForRestore()
-            promise.resolve(client?.username())
+            client?.username()
         }
     }
 
     @ReactMethod
     fun getDeviceId(promise: Promise) {
-        scope.launch {
+        promise.settle("GET_DEVICE_ID_ERROR") {
             ObscuraSession.waitForRestore()
-            promise.resolve(client?.deviceId())
+            client?.deviceId()
         }
     }
 
@@ -729,40 +740,17 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     // ─── File helpers ───────────────────────────────────────────────────────
     // Just enough to let JS clean up temp files (e.g. vision-camera's capture path).
 
-    private fun allowedFileRoots(): List<File> =
-        listOfNotNull(
+    private fun allowedFileRoots(): List<File> = AppFiles.canonicalRoots(
+        listOf(
             reactApplicationContext.cacheDir,
             reactApplicationContext.externalCacheDir,
             reactApplicationContext.filesDir,
             System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() }?.let(::File),
-        ).mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
-            .distinct()
+        )
+    )
 
-    /**
-     * Confine native file operations to canonicalized app-owned directories so JS
-     * cannot read, resize, or delete arbitrary paths outside the app sandbox.
-     * Rejects the root directories themselves as well as any path outside them.
-     */
-    private fun confineAppFile(rawPath: String): File {
-        val trimmed = rawPath.trim()
-        if (trimmed.isEmpty()) {
-            throw IllegalArgumentException("File path must not be blank")
-        }
-        val file = File(trimmed)
-        if (!file.isAbsolute) {
-            throw IllegalArgumentException("File path must be absolute")
-        }
-        val canonical = file.canonicalFile
-        val canonicalPath = canonical.path
-        val allowed = allowedFileRoots().any { root ->
-            val rootPrefix = root.path.trimEnd(File.separatorChar) + File.separatorChar
-            canonicalPath.startsWith(rootPrefix)
-        }
-        if (!allowed) {
-            throw SecurityException("File path is outside allowed app directories")
-        }
-        return canonical
-    }
+    private fun confineAppFile(rawPath: String): File =
+        AppFiles.confine(rawPath, allowedFileRoots())
 
     @ReactMethod
     fun deleteFile(path: String, promise: Promise) {
