@@ -49,4 +49,10 @@ pub use types::{
     StoryItem, SubmissionResult, SubmissionStatus, TypingState,
 };
 
+/// Best-effort removal of orphaned regular files in `processed_dir` older than `max_age_secs`.
+#[uniffi::export]
+pub fn sweep_processed_cache(processed_dir: String, max_age_secs: u64) {
+    crypto::attachment::sweep_processed_cache(std::path::Path::new(&processed_dir), max_age_secs);
+}
+
 uniffi::setup_scaffolding!("obscura_core");

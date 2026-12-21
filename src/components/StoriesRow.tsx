@@ -46,7 +46,7 @@ export function StoriesRow() {
   const { mine, others } = useMemo(() => storyGroups(stories, identity), [stories, identity]);
 
   const open = (userId: string) => {
-    nav.navigate('StoryViewer', { mode: 'stories', initialUserId: userId });
+    nav.navigate('MediaViewer', { mode: 'stories', initialUserId: userId });
   };
 
   return (

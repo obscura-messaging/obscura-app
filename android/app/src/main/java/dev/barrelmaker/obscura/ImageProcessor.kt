@@ -78,7 +78,7 @@ internal object ImageProcessor {
         )
         if (output !== decoded) decoded.recycle()
 
-        val dir = File(cacheDir, AppFiles.RESIZED_DIR_NAME).apply { mkdirs() }
+        val dir = File(cacheDir, AppFiles.PROCESSED_DIR_NAME).apply { mkdirs() }
         val dest = File(dir, "img_${UUID.randomUUID()}.jpg")
         FileOutputStream(dest).use { out ->
             output.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)

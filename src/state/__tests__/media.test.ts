@@ -5,7 +5,7 @@ import {
   prewarmAudio,
   sendCapture,
   type Capture,
-} from '../sendMedia';
+} from '../media';
 import { toPath } from '../../utils/files';
 import { resetSession, useStore } from '../store';
 import { signInAs } from './support';

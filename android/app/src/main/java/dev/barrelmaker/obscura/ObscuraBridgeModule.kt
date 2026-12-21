@@ -185,12 +185,11 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     init {
         instance = this
         ObscuraSession.bindEventSink(eventSink)
-        if (didSweepResizedCache.compareAndSet(false, true)) {
-            val resizedDir = File(reactApplicationContext.cacheDir, AppFiles.RESIZED_DIR_NAME)
+        if (didSweepProcessedCache.compareAndSet(false, true)) {
+            val processedDir = File(reactApplicationContext.cacheDir, AppFiles.PROCESSED_DIR_NAME).absolutePath
             scope.launch(Dispatchers.IO) {
                 runCatching {
-                    val cutoffMs = System.currentTimeMillis() - AppFiles.ORPHAN_MAX_AGE_MS
-                    AppFiles.sweepOrphanedFiles(resizedDir, cutoffMs)
+                    uniffi.obscura_core.sweepProcessedCache(processedDir, 3600UL)
                 }
             }
         }
@@ -198,7 +197,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
 
     companion object {
         @Volatile private var instance: ObscuraBridgeModule? = null
-        private val didSweepResizedCache = AtomicBoolean(false)
+        private val didSweepProcessedCache = AtomicBoolean(false)
         const val PUSH_PERMISSION_REQUEST_CODE = 42
         /**
          * Called from [MainActivity.onNewIntent] when a deep-link intent arrives

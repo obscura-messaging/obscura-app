@@ -70,7 +70,7 @@ export function pixToSlide(pix: PixItem): ViewerSlide {
   };
 }
 
-export interface StoryGroup<E = StoryItem> {
+export interface ViewerGroup<E = StoryItem> {
   userId: string;
   /** From the friend graph, never a payload. */
   username: string;
@@ -85,9 +85,9 @@ export interface StoryGroup<E = StoryItem> {
 export function storyGroups<E extends StoryItem = StoryItem>(
   stories: readonly E[],
   identity: Identity,
-): { mine: StoryGroup<E>; others: StoryGroup<E>[] } {
+): { mine: ViewerGroup<E>; others: ViewerGroup<E>[] } {
   const ordered = [...stories].sort((a, b) => a.sentAt - b.sentAt);
-  const groupOf = (userId: string, username: string): StoryGroup<E> => ({
+  const groupOf = (userId: string, username: string): ViewerGroup<E> => ({
     userId,
     username,
     stories: ordered.filter(s => s.authorUserId === userId),
@@ -100,7 +100,7 @@ export function storyGroups<E extends StoryItem = StoryItem>(
     const username = displayNameFor(userId, identity);
     return username === null ? [] : [groupOf(userId, username)];
   });
-  const newest = (g: StoryGroup<E>) => g.stories[g.stories.length - 1].sentAt;
+  const newest = (g: ViewerGroup<E>) => g.stories[g.stories.length - 1].sentAt;
   return {
     mine: groupOf(identity.myUserId, identity.myUsername),
     others: others.sort((a, b) => newest(b) - newest(a)),
@@ -113,7 +113,7 @@ export function pixViewerGroups(
   username: string,
   entryIds: readonly string[],
   friends: readonly Friend[],
-): { groups: StoryGroup<ViewerSlide>[]; initialGroupIdx: number } {
+): { groups: ViewerGroup<ViewerSlide>[]; initialGroupIdx: number } {
   const wanted = new Set(entryIds);
   const stories = allMessages
     .filter((p): p is PixItem => p.kind === 'pix' && wanted.has(p.id))
@@ -130,7 +130,7 @@ export function storyViewerGroups(
   allStories: readonly StoryItem[],
   identity: Identity,
   initialUserId: string,
-): { groups: StoryGroup<ViewerSlide>[]; initialGroupIdx: number } {
+): { groups: ViewerGroup<ViewerSlide>[]; initialGroupIdx: number } {
   const { mine, others } = storyGroups(allStories, identity);
   const populated = [mine, ...others]
     .filter(g => g.stories.length > 0)
@@ -150,7 +150,7 @@ export interface ResolvedViewerCursor {
   readonly cursor: ViewerCursor;
   readonly groupIdx: number;
   readonly storyIdx: number;
-  readonly group: StoryGroup<ViewerSlide>;
+  readonly group: ViewerGroup<ViewerSlide>;
   readonly slide: ViewerSlide;
 }
 
@@ -162,7 +162,7 @@ export type ViewerStep =
 
 /** Return the initial ID-keyed cursor for `groups` starting at `initialGroupIdx`, or `null` if empty. */
 export function initialViewerCursor(
-  groups: readonly StoryGroup<ViewerSlide>[],
+  groups: readonly ViewerGroup<ViewerSlide>[],
   initialGroupIdx: number,
 ): ViewerCursor | null {
   const group = groups[initialGroupIdx] ?? groups[0];
@@ -179,7 +179,7 @@ export function initialViewerCursor(
  */
 export function resolveViewerCursor(
   cursor: ViewerCursor | null,
-  groups: readonly StoryGroup<ViewerSlide>[],
+  groups: readonly ViewerGroup<ViewerSlide>[],
 ): ResolvedViewerCursor | null {
   if (!cursor) return null;
   const groupIdx = groups.findIndex(g => g.userId === cursor.groupId);
@@ -204,7 +204,7 @@ export function resolveViewerCursor(
  */
 export function stepViewer(
   cursor: ViewerCursor | null,
-  groups: readonly StoryGroup<ViewerSlide>[],
+  groups: readonly ViewerGroup<ViewerSlide>[],
   action: 'advance' | 'rewind',
   lockRewind = false,
 ): ViewerStep {
