@@ -69,16 +69,36 @@ pub struct HttpResponse {
     pub retry_after: Option<String>,
 }
 
+/// Handle to an open or opening WebSocket managed by the host platform's [`Transport`].
 #[uniffi::export(with_foreign)]
 pub trait WebSocketHandle: Send + Sync {
     fn send(&self, bytes: Vec<u8>) -> Result<(), ObscuraError>;
+
+    /// Closes the underlying socket and releases per-socket resources (tasks, timers, sessions).
+    ///
+    /// Implementations must be idempotent and should suppress subsequent [`WebSocketSink`]
+    /// callbacks (including `on_closed`) once client-initiated close has begun. [`Gateway`] also
+    /// guards every sink callback with a generation counter so any racing late callback is ignored
+    /// and never triggers a spurious reconnect.
     fn close_socket(&self);
 }
 
+/// Platform HTTP and WebSocket transport implemented by the Android (`OkHttpTransport`) and iOS
+/// (`UrlSessionTransport`) hosts.
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait Transport: Send + Sync {
+    /// Executes an HTTP request.
+    ///
+    /// Implementations should enforce per-operation inactivity timeouts (15s) rather than a short
+    /// total-transfer deadline so large attachment uploads and downloads succeed on slow networks
+    /// while bytes are actively flowing.
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ObscuraError>;
+
+    /// Opens a WebSocket to `url`, delivering lifecycle and frame events to `sink`.
+    ///
+    /// `sink.on_closed` should be invoked at most once on unexpected closure (server close or
+    /// transport error) and suppressed after client-initiated [`WebSocketHandle::close_socket`].
     fn open_websocket(
         &self,
         url: String,

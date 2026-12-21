@@ -3,20 +3,29 @@ import ObscuraCore
 
 /// OS-native HTTP and WebSocket transport for `ObscuraCore.ObscuraClient` backed by `URLSession`.
 final class UrlSessionTransport: Transport, @unchecked Sendable {
+    /// Per-request inactivity timeout, matching `OkHttpTransport`'s 15s connect/read/write
+    /// timeouts. `timeoutIntervalForResource` is intentionally left at the `URLSession` default
+    /// (no short total-transfer cap) so large attachment uploads and downloads succeed on slow
+    /// networks while data is actively flowing.
+    private static let requestInactivityTimeout: TimeInterval = 15
+
     private let httpSession: URLSession
 
     init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 15
+        config.timeoutIntervalForRequest = Self.requestInactivityTimeout
         self.httpSession = URLSession(configuration: config)
+    }
+
+    deinit {
+        httpSession.finishTasksAndInvalidate()
     }
 
     func execute(request: HttpRequest) async throws -> HttpResponse {
         guard let url = URL(string: request.url) else {
             throw ObscuraError.InvalidArgument(reason: "Invalid URL: \(request.url)")
         }
-        var urlRequest = URLRequest(url: url, timeoutInterval: 15)
+        var urlRequest = URLRequest(url: url, timeoutInterval: Self.requestInactivityTimeout)
         urlRequest.httpMethod = request.method
         for (field, value) in request.headers {
             urlRequest.setValue(value, forHTTPHeaderField: field)
@@ -85,8 +94,17 @@ private final class UrlSessionWebSocketHandle: NSObject, WebSocketHandle, URLSes
         }
     }
 
+    /// Idempotently closes the WebSocket, cancels receive/ping tasks, invalidates the per-socket
+    /// `URLSession` (breaking the delegate retain cycle), and suppresses further `WebSocketSink`
+    /// callbacks (including `onClosed`) to match `OkHttpTransport.closeSocket()`.
     func closeSocket() {
         closeInternal()
+    }
+
+    private var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
     }
 
     private func closeAndNotify(reason: String) {
@@ -131,7 +149,7 @@ private final class UrlSessionWebSocketHandle: NSObject, WebSocketHandle, URLSes
             do {
                 while !Task.isCancelled {
                     let message = try await webSocketTask.receive()
-                    guard let self else { return }
+                    guard let self, !self.isClosed else { return }
                     switch message {
                     case .data(let data):
                         self.sink.onBinary(bytes: data)
