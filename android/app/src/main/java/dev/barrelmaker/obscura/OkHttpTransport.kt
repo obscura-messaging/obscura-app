@@ -2,6 +2,7 @@ package dev.barrelmaker.obscura
 
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -33,6 +34,8 @@ class OkHttpTransport(baseUrl: String) : Transport {
         if (baseUrl.startsWith("http://")) listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT)
         else listOf(ConnectionSpec.MODERN_TLS)
 
+    // 15s connect/read/write inactivity timeouts with no total-transfer callTimeout cap,
+    // matching UrlSessionTransport so large attachment uploads/downloads succeed on slow networks.
     private val httpClient = OkHttpClient.Builder()
         .connectionSpecs(specs)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -105,17 +108,26 @@ class OkHttpTransport(baseUrl: String) : Transport {
         } catch (e: Exception) {
             throw ObscuraException.ConnectionFailed(e.message ?: "Invalid WebSocket URL")
         }
+        val closed = AtomicBoolean(false)
         val ws = wsClient.newWebSocket(okRequest, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (closed.get()) {
+                    webSocket.close(1000, null)
+                    return
+                }
                 sink.onOpen()
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                sink.onBinary(bytes.toByteArray())
+                if (!closed.get()) {
+                    sink.onBinary(bytes.toByteArray())
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                sink.onText(text)
+                if (!closed.get()) {
+                    sink.onText(text)
+                }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -123,22 +135,32 @@ class OkHttpTransport(baseUrl: String) : Transport {
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                sink.onClosed("gateway closed: $code $reason")
+                if (closed.compareAndSet(false, true)) {
+                    sink.onClosed("gateway closed: $code $reason")
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                sink.onClosed(t.message ?: t.javaClass.simpleName)
+                if (closed.compareAndSet(false, true)) {
+                    sink.onClosed(t.message ?: t.javaClass.simpleName)
+                }
             }
         })
         return object : WebSocketHandle {
             override fun send(bytes: ByteArray) {
-                if (!ws.send(bytes.toByteString())) {
+                if (closed.get() || !ws.send(bytes.toByteString())) {
                     throw ObscuraException.ConnectionFailed("Socket is closing")
                 }
             }
 
+            /**
+             * Idempotently closes the WebSocket and suppresses further [WebSocketSink] callbacks
+             * (including `onClosed`), matching `UrlSessionTransport.closeSocket()`.
+             */
             override fun closeSocket() {
-                ws.close(1000, null)
+                if (closed.compareAndSet(false, true)) {
+                    ws.close(1000, null)
+                }
             }
         }
     }
