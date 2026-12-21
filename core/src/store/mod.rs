@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
@@ -126,6 +127,7 @@ const DB_QUEUE_CAPACITY: usize = 1024;
 #[derive(Clone)]
 pub struct DbHandle {
     tx: mpsc::Sender<ActorMsg>,
+    shutdown: Arc<AtomicBool>,
     join_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     dispatcher: Option<EffectDispatcher>,
 }
@@ -146,6 +148,8 @@ impl DbHandle {
         let path_owned = database_path.map(str::to_owned);
         let key_owned = database_key.to_vec();
         let (tx, mut rx) = mpsc::channel::<ActorMsg>(DB_QUEUE_CAPACITY);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_actor = Arc::clone(&shutdown);
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), ObscuraError>>(1);
 
         let join_handle = std::thread::Builder::new()
@@ -162,7 +166,16 @@ impl DbHandle {
                         return;
                     }
                 };
-                while let Some(msg) = rx.blocking_recv() {
+                loop {
+                    if shutdown_actor.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let Some(msg) = rx.blocking_recv() else {
+                        break;
+                    };
+                    if shutdown_actor.load(Ordering::Acquire) {
+                        break;
+                    }
                     match msg {
                         ActorMsg::Task(task) => task(&mut conn),
                         ActorMsg::Shutdown => break,
@@ -174,6 +187,7 @@ impl DbHandle {
         match init_rx.recv() {
             Ok(Ok(())) => Ok(Self {
                 tx,
+                shutdown,
                 join_handle: Arc::new(Mutex::new(Some(join_handle))),
                 dispatcher,
             }),
@@ -312,11 +326,12 @@ impl DbHandle {
     }
 
     pub fn signal_shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
         let _ = self.tx.try_send(ActorMsg::Shutdown);
     }
 
     pub async fn shutdown(&self) {
-        let _ = self.tx.send(ActorMsg::Shutdown).await;
+        self.signal_shutdown();
         let handle = self
             .join_handle
             .lock()
@@ -597,3 +612,43 @@ CREATE TABLE IF NOT EXISTS pending_media_purges (
     media_ref TEXT NOT NULL PRIMARY KEY
 );
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn signal_shutdown_is_not_lost_when_queue_is_full() {
+        let db = DbHandle::open(None, &[], None).unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+
+        // Block the actor thread on the first task so we can fill the bounded channel.
+        db.tx
+            .try_send(ActorMsg::Task(Box::new(move |_| {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            })))
+            .unwrap();
+        started_rx.recv().unwrap();
+
+        let ran_after_shutdown = Arc::new(AtomicUsize::new(0));
+        for _ in 0..DB_QUEUE_CAPACITY {
+            let counter = Arc::clone(&ran_after_shutdown);
+            db.tx
+                .try_send(ActorMsg::Task(Box::new(move |_| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                })))
+                .unwrap();
+        }
+        assert!(db.tx.try_send(ActorMsg::Shutdown).is_err());
+
+        db.signal_shutdown();
+        let _ = release_tx.send(());
+
+        let handle = db.join_handle.lock().unwrap().take().unwrap();
+        handle.join().unwrap();
+        assert_eq!(ran_after_shutdown.load(Ordering::SeqCst), 0);
+    }
+}

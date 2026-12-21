@@ -433,13 +433,17 @@ impl GatewayInner {
             }
             (pushed > 0, dropped)
         };
-        if dropped > 0 {
-            (self.log)(format!(
-                "GATEWAY envelope queue full ({MAX_QUEUED_ENVELOPES}); dropped {dropped} unacked envelope(s)"
-            ));
-        }
         if pushed_any {
             self.envelope_notify.notify_waiters();
+        }
+        if dropped > 0 {
+            (self.log)(format!(
+                "GATEWAY envelope queue full ({MAX_QUEUED_ENVELOPES}); dropped {dropped} unacked envelope(s); reconnecting"
+            ));
+            self.fail_socket(
+                generation,
+                ObscuraError::connection("Gateway envelope queue full"),
+            );
         }
     }
 
@@ -874,6 +878,28 @@ mod tests {
         }
     }
 
+    struct MockSocket {
+        closed: AtomicUsize,
+    }
+
+    impl MockSocket {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                closed: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl WebSocketHandle for MockSocket {
+        fn send(&self, _bytes: Vec<u8>) -> Result<(), ObscuraError> {
+            Ok(())
+        }
+
+        fn close_socket(&self) {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     fn make_envelope(id: usize) -> Envelope {
         Envelope {
             id: id.to_be_bytes().to_vec(),
@@ -901,17 +927,30 @@ mod tests {
         );
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
         let logs_for_cb = Arc::clone(&logs);
+        let states = Arc::new(Mutex::new(Vec::<ConnectionState>::new()));
+        let states_for_cb = Arc::clone(&states);
         let gateway = Gateway::new(
             api,
             transport,
             Arc::new(|| Box::pin(async { Ok(()) })),
-            Arc::new(|_| {}),
+            Arc::new(move |state| {
+                states_for_cb.lock().unwrap().push(state);
+            }),
             Arc::new(move |msg| {
                 logs_for_cb.lock().unwrap().push(msg);
             }),
         );
 
-        let generation = gateway.inner.state.lock().unwrap().generation;
+        let socket = MockSocket::new();
+        let generation = {
+            let mut st = gateway.inner.state.lock().unwrap();
+            st.generation = 1;
+            st.phase = GatewayPhase::Connected {
+                socket: Arc::clone(&socket) as Arc<dyn WebSocketHandle>,
+            };
+            st.generation
+        };
+
         let overflow = 5;
         let batch: Vec<Envelope> = (0..(MAX_QUEUED_ENVELOPES + overflow))
             .map(make_envelope)
@@ -921,11 +960,25 @@ mod tests {
         {
             let st = gateway.inner.state.lock().unwrap();
             assert_eq!(st.envelopes.len(), MAX_QUEUED_ENVELOPES);
+            assert!(st.generation > generation);
         }
+        assert_eq!(socket.closed.load(Ordering::SeqCst), 1);
+        assert_eq!(gateway.state(), ConnectionState::Reconnecting);
+        assert_eq!(*states.lock().unwrap(), vec![ConnectionState::Reconnecting]);
+
+        // Late on_closed from the closed socket must not double-notify.
+        gateway
+            .inner
+            .on_closed(generation, "closed by client".to_owned());
+        assert_eq!(*states.lock().unwrap(), vec![ConnectionState::Reconnecting]);
+
         {
             let recorded = logs.lock().unwrap();
-            assert_eq!(recorded.len(), 1);
-            assert!(recorded[0].contains("dropped 5 unacked envelope(s)"));
+            assert!(
+                recorded
+                    .iter()
+                    .any(|msg| msg.contains("dropped 5 unacked envelope(s)"))
+            );
         }
 
         // First MAX_QUEUED_ENVELOPES are preserved in FIFO order.
@@ -934,13 +987,31 @@ mod tests {
             assert_eq!(env.id, i.to_be_bytes().to_vec());
         }
 
-        // Once drained, new envelopes are accepted again.
+        // Frames from the stale closed generation are ignored.
+        let stale = make_envelope(88_888);
+        gateway
+            .inner
+            .on_binary(generation, make_batch_frame(vec![stale]));
+        assert!(gateway.inner.state.lock().unwrap().envelopes.is_empty());
+
+        // Once reconnected on a new generation, new envelopes are accepted again.
+        let new_generation = {
+            let mut st = gateway.inner.state.lock().unwrap();
+            if let GatewayPhase::Reconnecting(ReconnectStep::Backoff(ref job)) = st.phase {
+                job.abort();
+            }
+            st.phase = GatewayPhase::Connected {
+                socket: MockSocket::new(),
+            };
+            st.generation
+        };
         let extra = make_envelope(99_999);
         gateway
             .inner
-            .on_binary(generation, make_batch_frame(vec![extra.clone()]));
+            .on_binary(new_generation, make_batch_frame(vec![extra.clone()]));
         let received = gateway.next_envelope().await;
         assert_eq!(received.id, extra.id);
->>>>>>> a7daa82 (Decompose client.rs and harden core invariants)
+
+        gateway.disconnect();
     }
 }
