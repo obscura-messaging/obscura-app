@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 internal object ImageProcessor {
     class Result(val path: String, val width: Int, val height: Int)
@@ -78,7 +79,7 @@ internal object ImageProcessor {
         if (output !== decoded) decoded.recycle()
 
         val dir = File(cacheDir, "resized").apply { mkdirs() }
-        val dest = File(dir, "img_${System.currentTimeMillis()}.jpg")
+        val dest = File(dir, "img_${UUID.randomUUID()}.jpg")
         FileOutputStream(dest).use { out ->
             output.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
         }
@@ -105,7 +106,7 @@ internal object ImageProcessor {
         )
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bmp.eraseColor(color)
-        val dest = File(cacheDir, "test_${System.currentTimeMillis()}.jpg")
+        val dest = File(cacheDir, "test_${UUID.randomUUID()}.jpg")
         FileOutputStream(dest).use { out ->
             bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
         }

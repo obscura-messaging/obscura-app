@@ -411,14 +411,23 @@ fn friend_code_uuid_attachment_typing_and_config_validation() {
         attachment::read_cached(temp_dir.path(), "att/1"),
         Some(mov_path)
     );
-    attachment::purge_cached(temp_dir.path(), "att/1");
+    attachment::purge_cached(temp_dir.path(), "att/1").unwrap();
     assert_eq!(attachment::read_cached(temp_dir.path(), "att/1"), None);
+    // Missing files and missing cache directories are treated as already purged.
+    attachment::purge_cached(temp_dir.path(), "att/missing").unwrap();
+    attachment::purge_cached(&temp_dir.path().join("nonexistent"), "att/missing").unwrap();
+
+    // Non-NotFound deletion failure (e.g. a directory blocking a file path) returns an error.
+    let blocking_dir = temp_dir.path().join("att_blocked.jpg");
+    std::fs::create_dir(&blocking_dir).unwrap();
+    assert!(attachment::purge_cached(temp_dir.path(), "att_blocked").is_err());
+    std::fs::remove_dir(&blocking_dir).unwrap();
 
     let mp4_path = attachment::write_cached(temp_dir.path(), "att_2", mp4_bytes).unwrap();
     assert!(mp4_path.to_string_lossy().ends_with("att_2.mp4"));
     let jpg_path = attachment::write_cached(temp_dir.path(), "att_3", jpg_bytes).unwrap();
     assert!(jpg_path.to_string_lossy().ends_with("att_3.jpg"));
-    attachment::purge_all_cached(temp_dir.path());
+    attachment::purge_all_cached(temp_dir.path()).unwrap();
     assert_eq!(attachment::read_cached(temp_dir.path(), "att_2"), None);
 
     // Error codes

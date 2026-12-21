@@ -577,7 +577,7 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
     assert!(outcome.should_checkpoint);
     db.truncate_wal().await.unwrap();
     for mref in &outcome.purged_media_refs {
-        attachment::purge_cached(&cache_dir, mref);
+        attachment::purge_cached(&cache_dir, mref).unwrap();
         let m = mref.clone();
         db.write_tx(move |ctx| content_store::remove_pending_media_purge(ctx.conn, &m))
             .await
