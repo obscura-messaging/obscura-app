@@ -234,7 +234,7 @@ jobs:
 
       - name: Authenticate
         id: auth
-        uses: google-github-actions/auth@v3.0.0
+        uses: google-github-actions/auth@v3.1.0
         with:
           workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
