@@ -5,13 +5,18 @@ import ObscuraCore
 /// The per-user SQLCipher key, kept in the Keychain. A Notification Service Extension can read it
 /// only through a shared `accessGroup`.
 enum DatabaseSecret {
-    static func getOrCreate(userId: String, accessGroup: String?) throws -> Data {
+    private static func query(userId: String, accessGroup: String?) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "dev.barrelmaker.obscura.kit.dbsecret",
             kSecAttrAccount as String: "db_key_\(userId)",
         ]
         if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        return query
+    }
+
+    static func getOrCreate(userId: String, accessGroup: String?) throws -> Data {
+        let query = query(userId: userId, accessGroup: accessGroup)
 
         var lookup = query
         lookup[kSecReturnData as String] = true
@@ -37,5 +42,9 @@ enum DatabaseSecret {
             throw ObscuraError.StorageFailed(reason: "Keychain write OSStatus \(added)")
         }
         return key
+    }
+
+    static func delete(userId: String, accessGroup: String?) {
+        SecItemDelete(query(userId: userId, accessGroup: accessGroup) as CFDictionary)
     }
 }

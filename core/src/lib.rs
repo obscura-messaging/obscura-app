@@ -25,6 +25,7 @@ pub mod messaging;
 pub mod network;
 pub mod redact;
 pub mod runtime;
+pub mod session_manager;
 pub mod store;
 pub mod types;
 pub mod wire;
@@ -37,6 +38,9 @@ pub use lifecycle::{GenericNotice, PushDrainOutcome};
 pub use network::transport::{
     ClientEventListener, HttpRequest, HttpResponse, ObscuraLogger, PersistedSession,
     SessionStorage, Transport, WebSocketHandle, WebSocketSink,
+};
+pub use session_manager::{
+    AccountStorageHost, SessionManager, SessionManagerConfig, SessionManagerListener,
 };
 pub use types::{
     AttachmentRef, AuthState, CaptureResult, ConnectionState, ConversationContent,

@@ -8,30 +8,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import java.io.File
-import java.util.Locale
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import uniffi.obscura_core.AccountStorageHost
 import uniffi.obscura_core.AuthState
 import uniffi.obscura_core.ClientEventListener
 import uniffi.obscura_core.ConnectionState
 import uniffi.obscura_core.EntryModel
 import uniffi.obscura_core.ObscuraClient
-import uniffi.obscura_core.ObscuraClientConfig
 import uniffi.obscura_core.ObscuraException
 import uniffi.obscura_core.ObscuraLogger
-import uniffi.obscura_core.validateUsername
+import uniffi.obscura_core.SessionManager
+import uniffi.obscura_core.SessionManagerConfig
+import uniffi.obscura_core.SessionManagerListener
 
 /**
- * Owns the live client and forwards OS lifecycle and push wakes to it. The core
- * owns session persistence and decides when to connect and what to notify.
+ * Thin Android adapter over the core's [SessionManager]: wires Android storage paths,
+ * [LocalKeystore] keys, process lifecycle presence, and FCM push wakes.
  */
-object ObscuraSession : ObscuraLogger, ClientEventListener {
+object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListener {
     private const val TAG = "ObscuraSession"
     private const val API_URL = BuildConfig.OBSCURA_API_URL
     /** FCM expects onMessageReceived to finish promptly; the drain ends sooner once idle. */
@@ -52,24 +45,42 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
 
     enum class AppState { ACTIVE, BACKGROUND }
 
+    private class AndroidAccountStorageHost(private val context: Context) : AccountStorageHost {
+        private fun dbName(account: String) = "obscura_$account.db"
+
+        override fun databasePath(account: String): String {
+            val dbFile = context.getDatabasePath(dbName(account))
+            dbFile.parentFile?.mkdirs()
+            return dbFile.absolutePath
+        }
+
+        override fun databaseKey(account: String): ByteArray =
+            try {
+                LocalKeystore.databaseKey(context, account)
+            } catch (e: LocalKeystore.SecretUnavailableException) {
+                throw ObscuraException.DatabaseUndecryptable(e.message ?: "Database key unavailable")
+            }
+
+        override fun discardAccountStorage(account: String) {
+            LocalKeystore.discardDatabase(context, account, dbName(account))
+        }
+
+        override fun onDatabaseOpened(path: String) = Unit
+    }
+
     private lateinit var appContext: Context
+    private lateinit var manager: SessionManager
     private val prefs: SharedPreferences by lazy {
         appContext.getSharedPreferences("obscura_session", Context.MODE_PRIVATE)
     }
     private val sessionStorage by lazy { SharedPreferencesSessionStorage(prefs) }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val clientMutex = Mutex()
-    @Volatile private var restoreJob: Job? = null
 
     @Volatile var client: ObscuraClient? = null
         private set
-    @Volatile private var clientUsername: String? = null
     @Volatile var appInForeground =
         ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         private set
     @Volatile private var sink: EventSink? = null
-    /** Orders presence changes with client replacement so a new client never misses one. */
-    private val presenceLock = Any()
 
     val logger: ObscuraLogger = this
 
@@ -109,35 +120,43 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         sink?.onPeerTypingChanged(peerUserId, isTyping)
     }
 
+    override fun onClientReplaced(client: ObscuraClient?) {
+        this.client = client
+        if (client == null) {
+            sink?.onAuthStateChanged(AuthState.LOGGED_OUT)
+            sink?.onConnectionChanged(ConnectionState.DISCONNECTED)
+        }
+    }
+
     fun init(app: Context) {
         appContext = app.applicationContext
+        manager = SessionManager(
+            SessionManagerConfig(
+                apiUrl = API_URL,
+                deviceName = deviceName,
+                attachmentCacheDir = File(appContext.cacheDir, "attachments").absolutePath,
+            ),
+            AndroidAccountStorageHost(appContext),
+            sessionStorage,
+            OkHttpTransport(API_URL),
+            this,
+            this,
+            this,
+            appInForeground,
+        )
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) = setForeground(true)
                 override fun onStop(owner: LifecycleOwner) = setForeground(false)
             })
         }
-        restoreJob = scope.launch {
-            try {
-                tryRestore()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Session restore failed", e)
-            }
-        }
+        manager.startRestore()
     }
 
     private fun setForeground(foreground: Boolean) {
-        synchronized(presenceLock) {
-            appInForeground = foreground
-            client?.let { forwardPresence(it, foreground) }
-        }
+        appInForeground = foreground
+        if (foreground) manager.appForegrounded() else manager.appBackgrounded()
         sink?.onAppStateChanged(if (foreground) AppState.ACTIVE else AppState.BACKGROUND)
-    }
-
-    private fun forwardPresence(c: ObscuraClient, foreground: Boolean) {
-        if (foreground) c.appForegrounded() else c.appBackgrounded()
     }
 
     fun bindEventSink(s: EventSink) {
@@ -153,121 +172,26 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
     }
 
     suspend fun createClient(username: String): ObscuraClient {
-        restoreJob?.cancel()
-        return clientMutex.withLock {
-            restoreJob = null
-            client?.logout()
-            buildClientLocked(username)
-        }
+        val fallback = manager.replaceClient(username)
+        return client ?: fallback
     }
 
     suspend fun reuseOrCreateClient(username: String): ObscuraClient {
-        restoreJob?.cancel()
-        return clientMutex.withLock {
-            restoreJob = null
-            val existing = client
-            if (existing != null && clientUsername == username.lowercase(Locale.ROOT) && existing.authState() == AuthState.LOGGED_OUT) {
-                return@withLock existing
-            }
-            client?.logout()
-            buildClientLocked(username)
-        }
+        val fallback = manager.reuseOrReplaceClient(username)
+        return client ?: fallback
     }
 
-    private suspend fun buildClientLocked(username: String): ObscuraClient {
-        validateUsername(username)
-        destroyClientLocked(notifySink = false)
-        // The server treats usernames case-insensitively; storage must identify the same account.
-        val storageName = username.lowercase(Locale.ROOT)
-        val dbName = "obscura_$storageName.db"
-        val c = try {
-            openClient(storageName, dbName)
-        } catch (e: ObscuraException.DatabaseUndecryptable) {
-            Log.e(TAG, "Database cannot be decrypted; discarding it", e)
-            LocalKeystore.discardDatabase(appContext, storageName, dbName)
-            sessionStorage.clear()
-            openClient(storageName, dbName)
-        } catch (e: LocalKeystore.SecretUnavailableException) {
-            Log.e(TAG, "Database key unavailable; discarding it", e)
-            LocalKeystore.discardDatabase(appContext, storageName, dbName)
-            sessionStorage.clear()
-            openClient(storageName, dbName)
-        }
-        synchronized(presenceLock) {
-            client = c
-            clientUsername = storageName
-            forwardPresence(c, appInForeground)
-        }
-        return c
-    }
-
-    private fun openClient(storageName: String, dbName: String): ObscuraClient {
-        val dbFile = appContext.getDatabasePath(dbName)
-        dbFile.parentFile?.mkdirs()
-        return ObscuraClient.open(
-            ObscuraClientConfig(
-                apiUrl = API_URL,
-                databasePath = dbFile.absolutePath,
-                databaseKey = LocalKeystore.databaseKey(appContext, storageName),
-                deviceName = deviceName,
-                attachmentCacheDir = File(appContext.cacheDir, "attachments").absolutePath,
-            ),
-            sessionStorage,
-            OkHttpTransport(API_URL),
-            this,
-            this,
-        )
-    }
-
-    suspend fun destroyClient(notifySink: Boolean = true) {
-        restoreJob?.cancel()
-        clientMutex.withLock {
-            restoreJob = null
-            destroyClientLocked(notifySink)
-        }
-    }
-
-    private suspend fun destroyClientLocked(notifySink: Boolean) {
-        val old = synchronized(presenceLock) {
-            val current = client
-            client = null
-            clientUsername = null
-            current
-        }
-        if (old != null) {
-            old.shutdown()
-        }
-        if (notifySink) {
-            sink?.onAuthStateChanged(AuthState.LOGGED_OUT)
-            sink?.onConnectionChanged(ConnectionState.DISCONNECTED)
-        }
+    suspend fun destroyClient(@Suppress("UNUSED_PARAMETER") notifySink: Boolean = true) {
+        manager.discardClient()
     }
 
     suspend fun waitForRestore() {
-        restoreJob?.join()
-    }
-
-    suspend fun tryRestore(): ObscuraClient? = clientMutex.withLock {
-        client?.let { return@withLock it }
-        val saved = sessionStorage.load() ?: return@withLock null
-        val c = buildClientLocked(saved.username)
-        if (!c.restorePersistedSession()) {
-            Log.w(TAG, "No usable stored session")
-        }
-        c
+        manager.waitForRestore()
     }
 
     /** Drains on an FCM wake and posts the generic notice the core chose, if any. */
     suspend fun onPushWake() {
-        val c = try {
-            tryRestore()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Session restore failed", e)
-            null
-        } ?: return
-        val outcome = c.drainForPush(PUSH_DRAIN_BUDGET_MS)
+        val outcome = manager.drainForPush(PUSH_DRAIN_BUDGET_MS) ?: return
         Log.d(TAG, "Push drain processed ${outcome.processed}")
         outcome.notice?.let { NotificationHelper.postGeneric(appContext, it) }
     }
