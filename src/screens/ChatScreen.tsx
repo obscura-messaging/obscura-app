@@ -172,6 +172,7 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
     try {
       await sendChatMessage(friend.userId, content);
     } catch (e) {
+      setText(current => (current === '' ? content : current));
       toast.error(errorMessage(e));
     }
   };

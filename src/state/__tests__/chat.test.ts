@@ -37,6 +37,19 @@ describe('sendChatMessage', () => {
       expect.objectContaining({ peerUserId: BOB.userId, kind: 'message', content: 'hello bob' }),
     ]);
   });
+
+  it('still sends and refreshes messages when stopTyping fails', async () => {
+    bridge.__setFriends([BOB]);
+    await loadSession();
+    bridge.__failNext('stopTyping', 'SEND_FAILED', 'stop typing boom');
+
+    await sendChatMessage(BOB.userId, 'still sent');
+
+    expect(getJsLog().some(l => l.includes('[typing.stop] stop typing boom'))).toBe(true);
+    expect(useStore.getState().messages).toEqual([
+      expect.objectContaining({ peerUserId: BOB.userId, kind: 'message', content: 'still sent' }),
+    ]);
+  });
 });
 
 describe('notifyTyping & nextPeerTypingState', () => {

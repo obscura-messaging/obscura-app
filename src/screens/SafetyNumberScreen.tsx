@@ -25,12 +25,20 @@ export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber
   // The number changes with the friend's key, which the identity tracks.
   const identity = friend?.identity;
   useEffect(() => {
+    let cancelled = false;
     loadSafetyNumber(userId)
       .then(n => {
+        if (cancelled) return;
         setNumber(n);
         setLoadError(null);
       })
-      .catch(e => setLoadError(errorMessage(e)));
+      .catch(e => {
+        if (cancelled) return;
+        setLoadError(errorMessage(e));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [userId, identity]);
 
   if (friend === null) {
