@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import uniffi.obscura_core.AttachmentRef
@@ -564,11 +565,12 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         promise.settle("SEND_CAPTURE_ERROR") {
             // Absent keys fall back like the iOS bridge does.
             fun string(key: String) = if (capture.hasKey(key) && !capture.isNull(key)) capture.getString(key) else null
+            val safePath = confineAppFile(string("path") ?: "").path
             val recipients = if (capture.hasKey("recipientUserIds")) {
                 capture.getArray("recipientUserIds")?.toArrayList()?.map { it as String }.orEmpty()
             } else emptyList()
             val result = requireClient().sendCapture(
-                filePath = string("path") ?: "",
+                filePath = safePath,
                 mediaType = mediaTypeFromWire(string("mediaType")),
                 caption = string("caption") ?: "",
                 captionMeta = string("captionMeta"),
@@ -595,7 +597,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun resizeImage(srcPath: String, maxDim: Int, quality: Int, promise: Promise) {
         promise.settle("RESIZE_ERROR") {
-            imageToMap(ImageProcessor.resize(reactApplicationContext.cacheDir, srcPath, maxDim, quality))
+            val safeSrc = confineAppFile(srcPath)
+            imageToMap(ImageProcessor.resize(reactApplicationContext.cacheDir, safeSrc.path, maxDim, quality))
         }
     }
 
@@ -726,10 +729,51 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     // ─── File helpers ───────────────────────────────────────────────────────
     // Just enough to let JS clean up temp files (e.g. vision-camera's capture path).
 
+    private fun allowedFileRoots(): List<File> =
+        listOfNotNull(
+            reactApplicationContext.cacheDir,
+            reactApplicationContext.externalCacheDir,
+            reactApplicationContext.filesDir,
+            System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() }?.let(::File),
+        ).mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+            .distinct()
+
+    /**
+     * Confine native file operations to canonicalized app-owned directories so JS
+     * cannot read, resize, or delete arbitrary paths outside the app sandbox.
+     * Rejects the root directories themselves as well as any path outside them.
+     */
+    private fun confineAppFile(rawPath: String): File {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("File path must not be blank")
+        }
+        val file = File(trimmed)
+        if (!file.isAbsolute) {
+            throw IllegalArgumentException("File path must be absolute")
+        }
+        val canonical = file.canonicalFile
+        val canonicalPath = canonical.path
+        val allowed = allowedFileRoots().any { root ->
+            val rootPrefix = root.path.trimEnd(File.separatorChar) + File.separatorChar
+            canonicalPath.startsWith(rootPrefix)
+        }
+        if (!allowed) {
+            throw SecurityException("File path is outside allowed app directories")
+        }
+        return canonical
+    }
+
     @ReactMethod
     fun deleteFile(path: String, promise: Promise) {
         try {
-            java.io.File(path).delete()
+            val target = confineAppFile(path)
+            if (target.isDirectory) {
+                throw IllegalArgumentException("Cannot delete directory")
+            }
+            if (target.exists()) {
+                target.delete()
+            }
             promise.resolve(null)
         } catch (e: Throwable) {
             promise.rejectKit("DELETE_FAILED", e)

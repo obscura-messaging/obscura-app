@@ -2241,3 +2241,99 @@ async fn attachment_that_expires_during_download_leaves_no_cached_file() {
     alice.client.shutdown().await;
     bob.client.shutdown().await;
 }
+
+#[tokio::test]
+async fn sweep_retains_pending_media_purge_on_delete_failure_and_retries() {
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+    let cache_dir = temp.path().join("cache");
+    let alice = make_client(
+        &server,
+        "Alice",
+        Some(cache_dir.to_string_lossy().into_owned()),
+    );
+    alice
+        .client
+        .register("alice".to_owned(), "pass123".to_owned())
+        .await
+        .unwrap();
+
+    let src = temp.path().join("story.jpg");
+    std::fs::write(
+        &src,
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
+
+    for _ in 0..2 {
+        alice
+            .client
+            .send_capture(
+                src.to_string_lossy().into_owned(),
+                MediaType::Photo,
+                String::new(),
+                None,
+                5,
+                vec![],
+                true,
+            )
+            .await
+            .unwrap();
+    }
+
+    let stories = alice.client.get_stories().await.unwrap();
+    assert_eq!(stories.len(), 2);
+    let first_path = std::path::PathBuf::from(
+        alice
+            .client
+            .download_attachment_to_cache(stories[0].id.clone())
+            .await
+            .unwrap(),
+    );
+    let second_path = std::path::PathBuf::from(
+        alice
+            .client
+            .download_attachment_to_cache(stories[1].id.clone())
+            .await
+            .unwrap(),
+    );
+    assert!(first_path.exists());
+    assert!(second_path.exists());
+
+    // Replace the first cached file with a directory so fs::remove_file fails
+    // (even when running as root), simulating a transient filesystem error.
+    std::fs::remove_file(&first_path).unwrap();
+    std::fs::create_dir(&first_path).unwrap();
+
+    let far_future = wall_clock_ms() + 31 * 24 * 60 * 60 * 1000;
+    alice.client.sweep_expired_at(far_future).await.unwrap();
+
+    // The second file must still be purged even though the first failed.
+    assert!(
+        !second_path.exists(),
+        "sweep must continue purging remaining refs after one fails"
+    );
+    assert!(first_path.exists());
+
+    // Clear the error condition by restoring a regular file at the first path.
+    std::fs::remove_dir(&first_path).unwrap();
+    std::fs::write(&first_path, b"retry-payload").unwrap();
+
+    // The next sweep must retry the retained pending_media_purges entry.
+    alice.client.sweep_expired_at(far_future + 1).await.unwrap();
+    assert!(
+        !first_path.exists(),
+        "subsequent sweep must retry and delete the previously failed ref"
+    );
+
+    // Once purged, the pending marker is removed so a later sweep does not
+    // touch a file at the same path.
+    std::fs::write(&first_path, b"after-purge").unwrap();
+    alice.client.sweep_expired_at(far_future + 2).await.unwrap();
+    assert!(
+        first_path.exists(),
+        "pending_media_purges marker must be removed after a successful purge"
+    );
+
+    alice.client.shutdown().await;
+}

@@ -76,6 +76,7 @@ private extension MediaType {
 @objc(ObscuraBridge)
 final class ObscuraBridge: RCTEventEmitter {
     private static weak var shared: ObscuraBridge?
+    private static var didSweepProcessedCache = false
 
     private var hasListeners = false
     private var authenticating = false
@@ -122,6 +123,12 @@ final class ObscuraBridge: RCTEventEmitter {
             self?.bindEvents(client)
         }
         bindEvents(ObscuraSession.shared.client)
+        if !ObscuraBridge.didSweepProcessedCache {
+            ObscuraBridge.didSweepProcessedCache = true
+            Task.detached(priority: .utility) {
+                ObscuraBridge.sweepOrphanedProcessedImages()
+            }
+        }
     }
 
     @objc nonisolated override static func requiresMainQueueSetup() -> Bool { true }
@@ -775,6 +782,10 @@ extension ObscuraBridge {
                      resolver resolve: @escaping RCTPromiseResolveBlock,
                      rejecter reject: @escaping RCTPromiseRejectBlock) {
         let path = capture["path"] as? String ?? ""
+        guard let fileURL = ObscuraBridge.confinedAppFileURL(path) else {
+            reject("SEND_CAPTURE_ERROR", "File path is outside allowed app directories", nil)
+            return
+        }
         let mediaType = MediaType(wire: capture["mediaType"] as? String)
         let caption = capture["caption"] as? String ?? ""
         let captionMeta = capture["captionMeta"] as? String
@@ -784,7 +795,7 @@ extension ObscuraBridge {
         Task {
             do {
                 let result = try await client.sendCapture(
-                    filePath: path, mediaType: mediaType, caption: caption, captionMeta: captionMeta,
+                    filePath: fileURL.path, mediaType: mediaType, caption: caption, captionMeta: captionMeta,
                     displayDuration: displayDuration, peerUserIds: recipients, toStory: toStory
                 )
                 resolve([
@@ -815,11 +826,69 @@ extension ObscuraBridge {
 
 extension ObscuraBridge {
 
+    nonisolated private static func allowedFileRoots() -> [String] {
+        let fm = FileManager.default
+        let candidates: [URL?] = [
+            fm.urls(for: .cachesDirectory, in: .userDomainMask).first,
+            fm.temporaryDirectory,
+            fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+            SharedContainer.containerURL,
+        ]
+        return candidates.compactMap { url in
+            guard let url else { return nil }
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            return path.hasSuffix("/") ? path : path + "/"
+        }
+    }
+
+    /// Confine bridge file operations to canonicalized app-owned directories so JS
+    /// cannot read, resize, or delete arbitrary paths outside the app sandbox.
+    /// Rejects blank, relative, root-directory, and out-of-sandbox paths.
+    nonisolated private static func confinedAppFileURL(_ rawPath: String) -> URL? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.hasPrefix("/") else { return nil }
+        let resolved = URL(fileURLWithPath: trimmed).resolvingSymlinksInPath().standardizedFileURL
+        let resolvedPath = resolved.path
+        guard allowedFileRoots().contains(where: { resolvedPath.hasPrefix($0) }) else {
+            return nil
+        }
+        return resolved
+    }
+
+    nonisolated private static func processedCacheDirectory() -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("processed", isDirectory: true)
+    }
+
     nonisolated private static func outputImageURL() -> URL {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("processed")
+        let dir = processedCacheDirectory()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("\(UUID().uuidString).jpg")
+    }
+
+    /// Best-effort cleanup of orphaned resized/test images left in `Caches/processed`
+    /// after crashes or interrupted sends. Only removes files older than `maxAge`
+    /// so active captures are never deleted across bridge reloads.
+    nonisolated private static func sweepOrphanedProcessedImages(maxAge: TimeInterval = 3600) {
+        let fm = FileManager.default
+        let dir = processedCacheDirectory()
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-maxAge)
+        for url in entries {
+            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate,
+                  modified < cutoff else {
+                continue
+            }
+            try? fm.removeItem(at: url)
+        }
     }
 
     /// Re-encode the image at `srcPath` as JPEG so its largest side is ≤ `maxDim`.
@@ -830,9 +899,12 @@ extension ObscuraBridge {
                      resolver resolve: @escaping RCTPromiseResolveBlock,
                      rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard maxDim > 0 else { reject("RESIZE_ERROR", "maxDim must be > 0", nil); return }
+        guard let srcURL = ObscuraBridge.confinedAppFileURL(srcPath) else {
+            reject("RESIZE_ERROR", "File path is outside allowed app directories", nil)
+            return
+        }
         let q = max(1, min(100, quality))
         Task.detached {
-            let srcURL = URL(fileURLWithPath: srcPath)
             guard let src = CGImageSourceCreateWithURL(srcURL as CFURL, nil) else {
                 reject("RESIZE_ERROR", "cannot read image at \(srcPath)", nil); return
             }
@@ -902,11 +974,31 @@ extension ObscuraBridge {
         resolve(nil)
     }
 
-    /// Best-effort delete — a missing file resolves (does not reject), per BRIDGE.md.
+    /// Best-effort delete — a missing file inside an allowed app directory
+    /// resolves (does not reject), per BRIDGE.md. Paths outside allowed roots
+    /// are rejected.
     @objc(deleteFile:resolver:rejecter:)
     func deleteFile(_ path: String,
                     resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        try? FileManager.default.removeItem(atPath: path)
+        guard let fileURL = ObscuraBridge.confinedAppFileURL(path) else {
+            reject("DELETE_FAILED", "File path is outside allowed app directories", nil)
+            return
+        }
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir) {
+            if isDir.boolValue {
+                reject("DELETE_FAILED", "Cannot delete directory", nil)
+                return
+            }
+            do {
+                try FileManager.default.removeItem(at: fileURL)
+            } catch CocoaError.fileNoSuchFile {
+                // Concurrent delete; treat as already gone.
+            } catch {
+                rejectKit(reject, "DELETE_FAILED", error)
+                return
+            }
+        }
         resolve(nil)
     }
 

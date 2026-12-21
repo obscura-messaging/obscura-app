@@ -147,30 +147,116 @@ pub fn write_cached(cache_dir: &Path, id: &str, data: &[u8]) -> Result<PathBuf, 
     Ok(dest)
 }
 
-pub fn purge_cached(cache_dir: &Path, id: &str) {
-    let stem = safe_stem(id);
-    for ext in EXTENSIONS {
-        let _ = fs::remove_file(cache_dir.join(format!("{stem}.{ext}")));
-        let _ = fs::remove_file(cache_dir.join(format!("{stem}.{ext}.tmp")));
-    }
-    if let Ok(entries) = fs::read_dir(cache_dir) {
-        let prefix = format!("{stem}.");
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if let Some(name_str) = name.to_str()
-                && name_str.starts_with(&prefix)
-                && name_str.ends_with(".tmp")
-            {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
+fn remove_file_if_exists(path: &Path) -> Result<(), ObscuraError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ObscuraError::storage(format!(
+            "Failed to remove cached attachment {}: {e}",
+            path.display()
+        ))),
     }
 }
 
-pub fn purge_all_cached(cache_dir: &Path) {
-    if let Ok(entries) = fs::read_dir(cache_dir) {
-        for entry in entries.flatten() {
-            let _ = fs::remove_file(entry.path());
+pub fn purge_cached(cache_dir: &Path, id: &str) -> Result<(), ObscuraError> {
+    let stem = safe_stem(id);
+    let mut first_err: Option<ObscuraError> = None;
+    let mut record = |res: Result<(), ObscuraError>| {
+        if let Err(e) = res
+            && first_err.is_none()
+        {
+            first_err = Some(e);
         }
+    };
+
+    for ext in EXTENSIONS {
+        record(remove_file_if_exists(
+            &cache_dir.join(format!("{stem}.{ext}")),
+        ));
+        record(remove_file_if_exists(
+            &cache_dir.join(format!("{stem}.{ext}.tmp")),
+        ));
+    }
+
+    match fs::read_dir(cache_dir) {
+        Ok(entries) => {
+            let prefix = format!("{stem}.");
+            for entry_res in entries {
+                match entry_res {
+                    Ok(entry) => {
+                        let name = entry.file_name();
+                        if let Some(name_str) = name.to_str()
+                            && name_str.starts_with(&prefix)
+                            && name_str.ends_with(".tmp")
+                        {
+                            record(remove_file_if_exists(&entry.path()));
+                        }
+                    }
+                    Err(e) => record(Err(ObscuraError::storage(format!(
+                        "Failed to read cache dir entry: {e}"
+                    )))),
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => record(Err(ObscuraError::storage(format!(
+            "Failed to read cache dir {}: {e}",
+            cache_dir.display()
+        )))),
+    }
+
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+pub fn purge_all_cached(cache_dir: &Path) -> Result<(), ObscuraError> {
+    let entries = match fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(ObscuraError::storage(format!(
+                "Failed to read cache dir {}: {e}",
+                cache_dir.display()
+            )));
+        }
+    };
+
+    let mut first_err: Option<ObscuraError> = None;
+    let mut record = |res: Result<(), ObscuraError>| {
+        if let Err(e) = res
+            && first_err.is_none()
+        {
+            first_err = Some(e);
+        }
+    };
+
+    for entry_res in entries {
+        match entry_res {
+            Ok(entry) => {
+                let path = entry.path();
+                if path.is_dir() {
+                    if let Err(e) = fs::remove_dir_all(&path)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        record(Err(ObscuraError::storage(format!(
+                            "Failed to remove cached directory {}: {e}",
+                            path.display()
+                        ))));
+                    }
+                } else {
+                    record(remove_file_if_exists(&path));
+                }
+            }
+            Err(e) => record(Err(ObscuraError::storage(format!(
+                "Failed to read cache dir entry: {e}"
+            )))),
+        }
+    }
+
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }

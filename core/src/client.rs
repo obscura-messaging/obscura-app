@@ -818,7 +818,12 @@ impl ObscuraClient {
             .await?
             .is_some();
         if !still_live {
-            attachment::purge_cached(&dir, &att.id);
+            if let Err(e) = attachment::purge_cached(&dir, &att.id) {
+                self.log(format!(
+                    "ATTACH failed to purge expired download {}: {e}",
+                    att.id
+                ));
+            }
             return Err(ObscuraError::invalid_arg(format!(
                 "Entry {entry_id} expired during download"
             )));
@@ -1418,8 +1423,13 @@ impl ObscuraClient {
             self.db.truncate_wal().await?;
         }
         for media_ref in &outcome.purged_media_refs {
-            if let Some(ref dir) = self.attachment_cache_dir {
-                attachment::purge_cached(dir, media_ref);
+            if let Some(ref dir) = self.attachment_cache_dir
+                && let Err(e) = attachment::purge_cached(dir, media_ref)
+            {
+                self.log(format!(
+                    "SWEEP failed to purge cached attachment {media_ref}: {e}"
+                ));
+                continue;
             }
             let mref = media_ref.clone();
             self.db
@@ -2175,8 +2185,10 @@ impl ObscuraClient {
     async fn wipe_device_internal(&self, revoke: bool) -> Result<(), ObscuraError> {
         self.end_session(revoke).await?;
         self.db.wipe_all().await?;
-        if let Some(ref dir) = self.attachment_cache_dir {
-            attachment::purge_all_cached(dir);
+        if let Some(ref dir) = self.attachment_cache_dir
+            && let Err(e) = attachment::purge_all_cached(dir)
+        {
+            self.log(format!("WIPE failed to purge attachment cache: {e}"));
         }
         Ok(())
     }
