@@ -55,12 +55,12 @@ describe('Obscura.getMessages', () => {
       },
       {
         kind: 'pix',
-        id: 'pix_photo_fallback',
+        id: 'pix_photo',
         peerUserId: 'u_bob',
         authorUserId: 'u_self',
         sentAt: 300,
         viewedAt: null,
-        attachment: { id: 'att_2', mediaType: 'image/jpeg' },
+        attachment: { id: 'att_2', mediaType: 'photo' },
         caption: null,
         captionMeta: 'invalid-json',
         displayDuration: 5,
@@ -93,7 +93,7 @@ describe('Obscura.getMessages', () => {
       },
       {
         kind: 'pix',
-        id: 'pix_photo_fallback',
+        id: 'pix_photo',
         peerUserId: 'u_bob',
         authorUserId: 'u_self',
         sentAt: 300,
@@ -104,6 +104,25 @@ describe('Obscura.getMessages', () => {
         displayDuration: 5,
       },
     ]);
+  });
+
+  it('rejects unknown mediaType values instead of coercing them to photo', async () => {
+    bridge.messages = [
+      {
+        kind: 'pix',
+        id: 'pix_bad_media',
+        peerUserId: 'u_bob',
+        authorUserId: 'u_self',
+        sentAt: 300,
+        viewedAt: null,
+        attachment: { id: 'att_2', mediaType: 'image/jpeg' },
+        caption: null,
+        captionMeta: null,
+        displayDuration: 5,
+      },
+    ];
+
+    await expect(Obscura.getMessages()).rejects.toThrow('Invalid media type: image/jpeg');
   });
 });
 

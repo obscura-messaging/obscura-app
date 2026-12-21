@@ -19,9 +19,7 @@
   ],
   "mediaTypes": [
     { "wire": "photo", "app": "photo" },
-    { "wire": "video", "app": "video" },
-    { "wire": "", "app": "photo" },
-    { "wire": "image/jpeg", "app": "photo" }
+    { "wire": "video", "app": "video" }
   ],
   "conversationKinds": [
     { "wire": "message", "app": "message" },
