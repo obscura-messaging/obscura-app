@@ -1038,7 +1038,8 @@ extension ObscuraBridge {
     /// are rejected.
     @objc(deleteFile:resolver:rejecter:)
     func deleteFile(_ path: String,
-                    resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+                    resolver resolve: RCTPromiseResolveBlock,
+                    rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard let fileURL = ObscuraBridge.confinedAppFileURL(path) else {
             reject("DELETE_FAILED", "File path is outside allowed app directories", nil)
             return
