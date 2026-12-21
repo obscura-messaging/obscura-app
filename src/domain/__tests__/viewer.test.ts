@@ -1,15 +1,43 @@
 import type { ConversationItem, PixItem } from '../chats';
 import { UNVERIFIED_IDENTITY, type Friend } from '../friends';
 import {
+  DEFAULT_VIDEO_DURATION_MS,
   displayMs,
+  initSlidePlayback,
+  initialViewerCursor,
+  isSlideDisplayed,
   pixToSlide,
   pixViewerGroups,
+  resolveViewerCursor,
+  slideInitialDurationMs,
   stepViewer,
   storyGroups,
   storyToSlide,
   storyViewerGroups,
+  transitionSlidePlayback,
+  type StoryGroup,
   type StoryItem,
+  type ViewerSlide,
 } from '../viewer';
+
+function makeSlide(id: string, overrides: Partial<ViewerSlide> = {}): ViewerSlide {
+  return {
+    id,
+    sentAt: 100,
+    text: '',
+    captionMeta: null,
+    attachment: null,
+    ...overrides,
+  };
+}
+
+function makeGroup(userId: string, slideIds: readonly string[]): StoryGroup<ViewerSlide> {
+  return {
+    userId,
+    username: userId,
+    stories: slideIds.map(id => makeSlide(id)),
+  };
+}
 
 describe('displayMs', () => {
   it('uses the default for no limit or no value', () => {
@@ -26,56 +54,329 @@ describe('displayMs', () => {
   });
 });
 
-describe('stepViewer', () => {
-  it('advances through stories in a group, turns the cube to the next group, and closes at the end', () => {
-    const lengths = [2, 1];
-    expect(stepViewer({ groupIdx: 0, storyIdx: 0 }, lengths, 'advance')).toEqual({
-      kind: 'step',
-      cursor: { groupIdx: 0, storyIdx: 1 },
+describe('ID-keyed cursor & reconciliation', () => {
+  it('builds the initial cursor from initialGroupIdx with fallback to group 0 or null when empty', () => {
+    const groups = [makeGroup('uA', ['a1', 'a2']), makeGroup('uB', ['b1'])];
+    expect(initialViewerCursor(groups, 1)).toEqual({ groupId: 'uB', slideId: 'b1' });
+    expect(initialViewerCursor(groups, 99)).toEqual({ groupId: 'uA', slideId: 'a1' });
+    expect(initialViewerCursor([], 0)).toBeNull();
+    expect(initialViewerCursor([makeGroup('uEmpty', [])], 0)).toBeNull();
+  });
+
+  it('stays pinned to the same slide when live groups reorder or earlier groups/slides change', () => {
+    const cursor = { groupId: 'uBob', slideId: 'b2' };
+    // Earlier group removed and earlier slide in Bob's group expired; a new group also appeared after.
+    const updatedGroups = [makeGroup('uBob', ['b2', 'b3']), makeGroup('uCarol', ['c1'])];
+    const resolved = resolveViewerCursor(cursor, updatedGroups);
+    expect(resolved).toEqual({
+      cursor: { groupId: 'uBob', slideId: 'b2' },
+      groupIdx: 0,
+      storyIdx: 0,
+      group: updatedGroups[0],
+      slide: updatedGroups[0].stories[0],
     });
-    expect(stepViewer({ groupIdx: 0, storyIdx: 1 }, lengths, 'advance')).toEqual({
+
+    // A new group prepended before Bob shifts groupIdx from 0 to 1 without shifting slides.
+    const prependedGroups = [makeGroup('uAlice', ['a1']), ...updatedGroups];
+    const shifted = resolveViewerCursor(cursor, prependedGroups);
+    expect(shifted?.groupIdx).toBe(1);
+    expect(shifted?.storyIdx).toBe(0);
+    expect(shifted?.slide.id).toBe('b2');
+  });
+
+  it('falls back to the first remaining slide when the active slide disappears, and returns null when group is gone or empty', () => {
+    const groups = [makeGroup('uBob', ['b2', 'b3'])];
+    const resolved = resolveViewerCursor({ groupId: 'uBob', slideId: 'b1' }, groups);
+    expect(resolved?.cursor).toEqual({ groupId: 'uBob', slideId: 'b2' });
+    expect(resolved?.storyIdx).toBe(0);
+
+    expect(resolveViewerCursor(null, groups)).toBeNull();
+    expect(resolveViewerCursor({ groupId: 'uGone', slideId: 'x1' }, groups)).toBeNull();
+    expect(
+      resolveViewerCursor({ groupId: 'uBob', slideId: 'b1' }, [makeGroup('uBob', [])]),
+    ).toBeNull();
+  });
+});
+
+describe('stepViewer', () => {
+  it('advances through stories in a group, turns the cube to the next non-empty group, and closes at the end', () => {
+    const groups = [makeGroup('uA', ['a1', 'a2']), makeGroup('uB', ['b1'])];
+    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, groups, 'advance')).toEqual({
+      kind: 'step',
+      cursor: { groupId: 'uA', slideId: 'a2' },
+    });
+    expect(stepViewer({ groupId: 'uA', slideId: 'a2' }, groups, 'advance')).toEqual({
       kind: 'turnCube',
-      cursor: { groupIdx: 1, storyIdx: 0 },
+      cursor: { groupId: 'uB', slideId: 'b1' },
       direction: 1,
     });
-    expect(stepViewer({ groupIdx: 1, storyIdx: 0 }, lengths, 'advance')).toEqual({
+    expect(stepViewer({ groupId: 'uB', slideId: 'b1' }, groups, 'advance')).toEqual({
       kind: 'close',
     });
-    expect(stepViewer({ groupIdx: 0, storyIdx: 0 }, [1, 0], 'advance')).toEqual({
+
+    const withEmptyNext = [makeGroup('uA', ['a1']), makeGroup('uEmpty', [])];
+    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, withEmptyNext, 'advance')).toEqual({
       kind: 'close',
+    });
+
+    const skipsEmptyMiddle = [
+      makeGroup('uA', ['a1']),
+      makeGroup('uEmpty', []),
+      makeGroup('uC', ['c1']),
+    ];
+    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, skipsEmptyMiddle, 'advance')).toEqual({
+      kind: 'turnCube',
+      cursor: { groupId: 'uC', slideId: 'c1' },
+      direction: 1,
     });
   });
 
-  it('rewinds within a group, turns the cube to the previous group, and stays at the very beginning', () => {
-    const lengths = [2, 2];
-    expect(stepViewer({ groupIdx: 1, storyIdx: 1 }, lengths, 'rewind')).toEqual({
+  it('rewinds within a group, turns the cube to the previous non-empty group, and stays at the very beginning', () => {
+    const groups = [makeGroup('uA', ['a1', 'a2']), makeGroup('uB', ['b1', 'b2'])];
+    expect(stepViewer({ groupId: 'uB', slideId: 'b2' }, groups, 'rewind')).toEqual({
       kind: 'step',
-      cursor: { groupIdx: 1, storyIdx: 0 },
+      cursor: { groupId: 'uB', slideId: 'b1' },
     });
-    expect(stepViewer({ groupIdx: 1, storyIdx: 0 }, lengths, 'rewind')).toEqual({
+    expect(stepViewer({ groupId: 'uB', slideId: 'b1' }, groups, 'rewind')).toEqual({
       kind: 'turnCube',
-      cursor: { groupIdx: 0, storyIdx: 0 },
+      cursor: { groupId: 'uA', slideId: 'a1' },
       direction: -1,
     });
-    expect(stepViewer({ groupIdx: 0, storyIdx: 0 }, lengths, 'rewind')).toEqual({
+    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, groups, 'rewind')).toEqual({
       kind: 'stay',
     });
-    expect(stepViewer({ groupIdx: 1, storyIdx: 0 }, [0, 1], 'rewind')).toEqual({
+
+    const withEmptyPrev = [makeGroup('uEmpty', []), makeGroup('uB', ['b1'])];
+    expect(stepViewer({ groupId: 'uB', slideId: 'b1' }, withEmptyPrev, 'rewind')).toEqual({
       kind: 'stay',
+    });
+
+    const skipsEmptyMiddle = [
+      makeGroup('uA', ['a1']),
+      makeGroup('uEmpty', []),
+      makeGroup('uC', ['c1']),
+    ];
+    expect(stepViewer({ groupId: 'uC', slideId: 'c1' }, skipsEmptyMiddle, 'rewind')).toEqual({
+      kind: 'turnCube',
+      cursor: { groupId: 'uA', slideId: 'a1' },
+      direction: -1,
     });
   });
 
   it('forbids rewinding when lockRewind is true (view-once pix)', () => {
-    expect(stepViewer({ groupIdx: 0, storyIdx: 1 }, [3], 'rewind', true)).toEqual({
+    const groups = [makeGroup('uA', ['a1', 'a2', 'a3'])];
+    expect(stepViewer({ groupId: 'uA', slideId: 'a2' }, groups, 'rewind', true)).toEqual({
       kind: 'stay',
     });
   });
 
-  it('closes immediately when the current group is empty or out of bounds', () => {
-    expect(stepViewer({ groupIdx: 0, storyIdx: 0 }, [], 'advance')).toEqual({ kind: 'close' });
-    expect(stepViewer({ groupIdx: 0, storyIdx: 0 }, [0, 1], 'advance')).toEqual({ kind: 'close' });
-    expect(stepViewer({ groupIdx: 0, storyIdx: 2 }, [2, 1], 'advance')).toEqual({ kind: 'close' });
-    expect(stepViewer({ groupIdx: 0, storyIdx: 2 }, [2], 'rewind')).toEqual({ kind: 'close' });
+  it('closes immediately when the cursor cannot be resolved', () => {
+    expect(stepViewer(null, [], 'advance')).toEqual({ kind: 'close' });
+    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, [], 'advance')).toEqual({
+      kind: 'close',
+    });
+    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, [makeGroup('uA', [])], 'rewind')).toEqual({
+      kind: 'close',
+    });
+  });
+});
+
+describe('slide playback state machine', () => {
+  const textSlide = makeSlide('sText', { text: 'hello', displayDuration: 4 });
+  const photoSlide = makeSlide('sPhoto', {
+    attachment: { id: 'att1', mediaType: 'photo' },
+    displayDuration: 7,
+  });
+  const videoSlide = makeSlide('sVideo', {
+    attachment: { id: 'att2', mediaType: 'video' },
+  });
+
+  it('computes initial durations for photos and videos', () => {
+    expect(slideInitialDurationMs(textSlide)).toBe(4_000);
+    expect(slideInitialDurationMs(photoSlide)).toBe(7_000);
+    expect(slideInitialDurationMs(videoSlide)).toBe(DEFAULT_VIDEO_DURATION_MS);
+  });
+
+  it('initializes text, cached media, uncached media, and paused slides cleanly', () => {
+    const playingText = initSlidePlayback(textSlide, null);
+    expect(playingText).toEqual({
+      slideId: 'sText',
+      durationMs: 4_000,
+      status: 'playing',
+      mediaUri: null,
+      pauseReasons: [],
+    });
+    expect(isSlideDisplayed(playingText)).toBe(true);
+
+    const loadingPhoto = initSlidePlayback(photoSlide, null);
+    expect(loadingPhoto).toEqual({
+      slideId: 'sPhoto',
+      durationMs: 7_000,
+      status: 'loading',
+      mediaUri: null,
+      pauseReasons: [],
+    });
+    expect(isSlideDisplayed(loadingPhoto)).toBe(false);
+
+    const cachedPhoto = initSlidePlayback(photoSlide, 'file:///photo.jpg');
+    expect(cachedPhoto).toEqual({
+      slideId: 'sPhoto',
+      durationMs: 7_000,
+      status: 'playing',
+      mediaUri: 'file:///photo.jpg',
+      pauseReasons: [],
+    });
+
+    const pausedPhoto = initSlidePlayback(photoSlide, 'file:///photo.jpg', ['background']);
+    expect(pausedPhoto).toEqual({
+      slideId: 'sPhoto',
+      durationMs: 7_000,
+      status: 'paused',
+      mediaUri: 'file:///photo.jpg',
+      pauseReasons: ['background'],
+    });
+    expect(isSlideDisplayed(pausedPhoto)).toBe(false);
+  });
+
+  it('transitions loading -> playing/paused on mediaLoaded and ignores mediaLoaded when not loading', () => {
+    const loading = initSlidePlayback(photoSlide, null);
+    const playing = transitionSlidePlayback(loading, {
+      type: 'mediaLoaded',
+      uri: 'file:///photo.jpg',
+    });
+    expect(playing).toEqual({
+      slideId: 'sPhoto',
+      durationMs: 7_000,
+      status: 'playing',
+      mediaUri: 'file:///photo.jpg',
+      pauseReasons: [],
+    });
+    expect(
+      transitionSlidePlayback(playing, { type: 'mediaLoaded', uri: 'file:///other.jpg' }),
+    ).toBe(playing);
+
+    const loadingWhileBg = initSlidePlayback(photoSlide, null, ['background']);
+    const pausedAfterLoad = transitionSlidePlayback(loadingWhileBg, {
+      type: 'mediaLoaded',
+      uri: 'file:///photo.jpg',
+    });
+    expect(pausedAfterLoad).toEqual({
+      slideId: 'sPhoto',
+      durationMs: 7_000,
+      status: 'paused',
+      mediaUri: 'file:///photo.jpg',
+      pauseReasons: ['background'],
+    });
+  });
+
+  it('tracks overlapping pause reasons so playback only resumes when all reasons clear', () => {
+    const playing = initSlidePlayback(textSlide, null);
+    expect(transitionSlidePlayback(playing, { type: 'resume', reason: 'background' })).toBe(
+      playing,
+    );
+
+    const pausedBg = transitionSlidePlayback(playing, { type: 'pause', reason: 'background' });
+    expect(pausedBg.status).toBe('paused');
+    expect(pausedBg.pauseReasons).toEqual(['background']);
+
+    // Adding the same reason twice is idempotent.
+    const pausedBgAgain = transitionSlidePlayback(pausedBg, {
+      type: 'pause',
+      reason: 'background',
+    });
+    expect(pausedBgAgain.pauseReasons).toEqual(['background']);
+
+    // Overlapping background + transition pause.
+    const pausedBoth = transitionSlidePlayback(pausedBg, { type: 'pause', reason: 'transition' });
+    expect(pausedBoth.pauseReasons).toEqual(['background', 'transition']);
+
+    // Clearing only transition keeps it paused for background.
+    const stillPausedBg = transitionSlidePlayback(pausedBoth, {
+      type: 'resume',
+      reason: 'transition',
+    });
+    expect(stillPausedBg.status).toBe('paused');
+    expect(stillPausedBg.pauseReasons).toEqual(['background']);
+
+    // Clearing background finally resumes playback.
+    const resumed = transitionSlidePlayback(stillPausedBg, {
+      type: 'resume',
+      reason: 'background',
+    });
+    expect(resumed.status).toBe('playing');
+    expect(resumed.pauseReasons).toEqual([]);
+  });
+
+  it('tracks pause/resume while loading or failed without entering playing', () => {
+    const loading = initSlidePlayback(photoSlide, null);
+    const loadingBg = transitionSlidePlayback(loading, { type: 'pause', reason: 'background' });
+    expect(loadingBg.status).toBe('loading');
+    expect(loadingBg.pauseReasons).toEqual(['background']);
+
+    const loadingFg = transitionSlidePlayback(loadingBg, { type: 'resume', reason: 'background' });
+    expect(loadingFg.status).toBe('loading');
+    expect(loadingFg.pauseReasons).toEqual([]);
+  });
+
+  it('handles media failure and retry cleanly without ever marking failed slides displayed', () => {
+    const loading = initSlidePlayback(videoSlide, null);
+    // Retry is a no-op when not failed.
+    expect(transitionSlidePlayback(loading, { type: 'retry' })).toBe(loading);
+
+    const failed = transitionSlidePlayback(loading, {
+      type: 'mediaFailed',
+      error: 'network timeout',
+    });
+    expect(failed).toEqual({
+      slideId: 'sVideo',
+      durationMs: DEFAULT_VIDEO_DURATION_MS,
+      status: 'failed',
+      mediaUri: null,
+      error: 'network timeout',
+      pauseReasons: [],
+    });
+    expect(isSlideDisplayed(failed)).toBe(false);
+
+    const failedWhileBg = transitionSlidePlayback(failed, {
+      type: 'pause',
+      reason: 'background',
+    });
+    const retrying = transitionSlidePlayback(failedWhileBg, { type: 'retry' });
+    expect(retrying).toEqual({
+      slideId: 'sVideo',
+      durationMs: DEFAULT_VIDEO_DURATION_MS,
+      status: 'loading',
+      mediaUri: null,
+      pauseReasons: ['background'],
+    });
+  });
+
+  it('updates durationMs when video duration is resolved and ignores invalid durations', () => {
+    const playingVideo = initSlidePlayback(videoSlide, 'file:///clip.mp4');
+    const resolved = transitionSlidePlayback(playingVideo, {
+      type: 'durationResolved',
+      durationSeconds: 6.25,
+    });
+    expect(resolved.durationMs).toBe(6_250);
+
+    expect(
+      transitionSlidePlayback(playingVideo, { type: 'durationResolved', durationSeconds: 0 }),
+    ).toBe(playingVideo);
+    expect(
+      transitionSlidePlayback(playingVideo, { type: 'durationResolved', durationSeconds: -2 }),
+    ).toBe(playingVideo);
+    expect(
+      transitionSlidePlayback(playingVideo, {
+        type: 'durationResolved',
+        durationSeconds: Number.NaN,
+      }),
+    ).toBe(playingVideo);
+    expect(
+      transitionSlidePlayback(playingVideo, {
+        type: 'durationResolved',
+        durationSeconds: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe(playingVideo);
   });
 });
 
