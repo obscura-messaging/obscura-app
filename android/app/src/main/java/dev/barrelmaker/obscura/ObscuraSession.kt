@@ -9,13 +9,14 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import uniffi.obscura_core.AuthState
 import uniffi.obscura_core.ClientEventListener
 import uniffi.obscura_core.ConnectionState
@@ -57,7 +58,8 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
     }
     private val sessionStorage by lazy { SharedPreferencesSessionStorage(prefs) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var restoreJob: Job? = null
+    private val clientMutex = Mutex()
+    @Volatile private var restoreJob: Job? = null
 
     @Volatile var client: ObscuraClient? = null
         private set
@@ -115,8 +117,15 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
                 override fun onStop(owner: LifecycleOwner) = setForeground(false)
             })
         }
-        try { tryRestore() }
-        catch (e: Exception) { Log.e(TAG, "Session restore failed", e) }
+        restoreJob = scope.launch {
+            try {
+                tryRestore()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Session restore failed", e)
+            }
+        }
     }
 
     private fun setForeground(foreground: Boolean) {
@@ -144,25 +153,30 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
     }
 
     suspend fun createClient(username: String): ObscuraClient {
-        restoreJob?.cancelAndJoin()
-        restoreJob = null
-        client?.logout()
-        return buildClient(username)
+        restoreJob?.cancel()
+        return clientMutex.withLock {
+            restoreJob = null
+            client?.logout()
+            buildClientLocked(username)
+        }
     }
 
     suspend fun reuseOrCreateClient(username: String): ObscuraClient {
-        restoreJob?.cancelAndJoin()
-        restoreJob = null
-        val existing = client
-        if (existing != null && clientUsername == username.lowercase(Locale.ROOT) && existing.authState() == AuthState.LOGGED_OUT) {
-            return existing
+        restoreJob?.cancel()
+        return clientMutex.withLock {
+            restoreJob = null
+            val existing = client
+            if (existing != null && clientUsername == username.lowercase(Locale.ROOT) && existing.authState() == AuthState.LOGGED_OUT) {
+                return@withLock existing
+            }
+            client?.logout()
+            buildClientLocked(username)
         }
-        return createClient(username)
     }
 
-    private fun buildClient(username: String): ObscuraClient {
+    private suspend fun buildClientLocked(username: String): ObscuraClient {
         validateUsername(username)
-        destroyClient(notifySink = false)
+        destroyClientLocked(notifySink = false)
         // The server treats usernames case-insensitively; storage must identify the same account.
         val storageName = username.lowercase(Locale.ROOT)
         val dbName = "obscura_$storageName.db"
@@ -205,12 +219,23 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         )
     }
 
-    fun destroyClient(notifySink: Boolean = true) {
-        val old = client
-        client = null
-        clientUsername = null
+    suspend fun destroyClient(notifySink: Boolean = true) {
+        restoreJob?.cancel()
+        clientMutex.withLock {
+            restoreJob = null
+            destroyClientLocked(notifySink)
+        }
+    }
+
+    private suspend fun destroyClientLocked(notifySink: Boolean) {
+        val old = synchronized(presenceLock) {
+            val current = client
+            client = null
+            clientUsername = null
+            current
+        }
         if (old != null) {
-            runBlocking { old.shutdown() }
+            old.shutdown()
         }
         if (notifySink) {
             sink?.onAuthStateChanged(AuthState.LOGGED_OUT)
@@ -222,29 +247,26 @@ object ObscuraSession : ObscuraLogger, ClientEventListener {
         restoreJob?.join()
     }
 
-    @Synchronized
-    fun tryRestore(): ObscuraClient? {
-        client?.let { return it }
-        val saved = sessionStorage.load() ?: return null
-        val c = buildClient(saved.username)
-        restoreJob = scope.launch {
-            if (!c.restorePersistedSession()) {
-                Log.w(TAG, "No usable stored session")
-            }
+    suspend fun tryRestore(): ObscuraClient? = clientMutex.withLock {
+        client?.let { return@withLock it }
+        val saved = sessionStorage.load() ?: return@withLock null
+        val c = buildClientLocked(saved.username)
+        if (!c.restorePersistedSession()) {
+            Log.w(TAG, "No usable stored session")
         }
-        return c
+        c
     }
 
     /** Drains on an FCM wake and posts the generic notice the core chose, if any. */
     suspend fun onPushWake() {
         val c = try {
             tryRestore()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Session restore failed", e)
             null
         } ?: return
-        // The core waits for a restore it is running, not one still being launched.
-        restoreJob?.join()
         val outcome = c.drainForPush(PUSH_DRAIN_BUDGET_MS)
         Log.d(TAG, "Push drain processed ${outcome.processed}")
         outcome.notice?.let { NotificationHelper.postGeneric(appContext, it) }
