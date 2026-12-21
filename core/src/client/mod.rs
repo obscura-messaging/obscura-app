@@ -19,7 +19,7 @@ use crate::network::api::APIClient;
 use crate::network::gateway::Gateway;
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
 use crate::proto::client::ClientMessage;
-use crate::redact::{RedactingLogger, redact_ids};
+use crate::redact::{RedactingLogger, redact};
 use crate::store::content_store;
 use crate::store::device_store;
 use crate::store::friend_store;
@@ -780,7 +780,7 @@ pub(super) fn append_log(
     now_ms: i64,
     message: &str,
 ) {
-    let message = redact_ids(message);
+    let message = redact(message);
     let total_millis = now_ms.rem_euclid(86_400_000);
     let hours = total_millis / 3_600_000;
     let minutes = (total_millis % 3_600_000) / 60_000;

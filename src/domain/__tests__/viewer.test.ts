@@ -15,8 +15,8 @@ import {
   storyToSlide,
   storyViewerGroups,
   transitionSlidePlayback,
-  type StoryGroup,
   type StoryItem,
+  type ViewerGroup,
   type ViewerSlide,
 } from '../viewer';
 
@@ -31,7 +31,7 @@ function makeSlide(id: string, overrides: Partial<ViewerSlide> = {}): ViewerSlid
   };
 }
 
-function makeGroup(userId: string, slideIds: readonly string[]): StoryGroup<ViewerSlide> {
+function makeGroup(userId: string, slideIds: readonly string[]): ViewerGroup<ViewerSlide> {
   return {
     userId,
     username: userId,

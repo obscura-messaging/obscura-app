@@ -12,7 +12,7 @@ import {
   resetSession,
 } from '../store';
 import { logIn, linkThisDevice } from '../login';
-import { sendCapture, type Capture } from '../sendMedia';
+import { sendCapture, type Capture } from '../media';
 import { activityPreview, chatTimeline, friendActivities } from '../../domain/chats';
 import type { Friend } from '../../native/ObscuraModule';
 import { UNVERIFIED_IDENTITY } from '../../domain/friends';
