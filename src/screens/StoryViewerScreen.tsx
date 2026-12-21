@@ -230,6 +230,7 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   const [transition, setTransition] = useState<Transition | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [loadedVideoSlideId, setLoadedVideoSlideId] = useState<string | null>(null);
   const [playbackState, dispatchPlayback] = useReducer(playbackReducer, null);
   const { width: W } = useWindowDimensions();
   const progress = useRef(new Animated.Value(0)).current;
@@ -276,6 +277,7 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
   slideRef.current = slide;
 
   useEffect(() => {
+    setLoadedVideoSlideId(null);
     const current = slideRef.current;
     if (!current || slideId === undefined) return;
     const uri = current.attachment ? (mediaUris.get(current.id) ?? null) : null;
@@ -430,26 +432,34 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
     mediaUris.delete(slideId);
     progressFraction.current = 0;
     progress.setValue(0);
+    setLoadedVideoSlideId(null);
     setRetryNonce(n => n + 1);
     dispatchPlayback({ type: 'event', slideId, event: { type: 'retry' } });
   }, [slideId, mediaUris, progress]);
 
+  const isVideo = attachment?.mediaType === 'video';
+  const displayed = playback !== null && isSlideDisplayed(playback);
+  const videoReady = !isVideo || loadedVideoSlideId === slideId;
+
   const onVideoLoad = useCallback(
     (data: OnLoadData) => {
       if (slideId === undefined) return;
+      setLoadedVideoSlideId(slideId);
+      if (displayed) displayedIds.current.add(slideId);
       dispatchPlayback({
         type: 'event',
         slideId,
         event: { type: 'durationResolved', durationSeconds: data.duration },
       });
     },
-    [slideId],
+    [slideId, displayed],
   );
 
   const onVideoError = useCallback(
     (e: unknown) => {
       logError('storyVideo', e);
       if (slideId === undefined) return;
+      setLoadedVideoSlideId(prev => (prev === slideId ? null : prev));
       dispatchPlayback({
         type: 'event',
         slideId,
@@ -459,11 +469,11 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
     [slideId],
   );
 
-  const isVideo = attachment?.mediaType === 'video';
-  const displayed = playback !== null && isSlideDisplayed(playback);
   useEffect(() => {
-    if (displayed && slideId !== undefined) displayedIds.current.add(slideId);
-  }, [displayed, slideId]);
+    if (displayed && videoReady && slideId !== undefined) {
+      displayedIds.current.add(slideId);
+    }
+  }, [displayed, videoReady, slideId]);
 
   const playbackStatus = playback?.status;
   const playbackDurationMs = playback?.durationMs ?? 0;

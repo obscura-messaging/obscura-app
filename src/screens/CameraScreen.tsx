@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback, useEffect } from 'react';
+import React, { useRef, useState, useCallback, useEffect, useLayoutEffect } from 'react';
 import {
   View,
   Text,
@@ -106,24 +106,25 @@ export function CameraScreen() {
 
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didRecord = useRef(false);
-  const isRecording = useRef(false);
+  const recordingCamera = useRef<Camera | null>(null);
   const mounted = useRef(true);
 
-  useEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
       mounted.current = false;
       if (holdTimer.current) {
         clearTimeout(holdTimer.current);
         holdTimer.current = null;
       }
-      if (isRecording.current) {
-        isRecording.current = false;
+      const activeCamera = recordingCamera.current;
+      if (activeCamera) {
+        recordingCamera.current = null;
         didRecord.current = false;
-        camera.current?.stopRecording().catch(e => logError('stopRecording.unmount', e));
+        activeCamera.stopRecording().catch(e => logError('stopRecording.unmount', e));
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
   // Native-driven so the press shows while the capture is still running.
   const shutterScale = useRef(new Animated.Value(1)).current;
@@ -140,14 +141,15 @@ export function CameraScreen() {
   );
 
   const startRecording = useCallback(() => {
-    if (!camera.current || !mounted.current) return;
-    isRecording.current = true;
+    const activeCamera = camera.current;
+    if (!activeCamera || !mounted.current) return;
+    recordingCamera.current = activeCamera;
     setRecording(true);
-    camera.current.startRecording({
+    activeCamera.startRecording({
       // iOS defaults to HEVC, which Android does not reliably decode.
       videoCodec: 'h264',
       onRecordingFinished: video => {
-        isRecording.current = false;
+        recordingCamera.current = null;
         prewarmAudio();
         if (!mounted.current) {
           discardCapture(toPath(video.path));
@@ -157,7 +159,7 @@ export function CameraScreen() {
         nav.navigate('PhotoPreview', { path: toPath(video.path), mediaType: 'video' });
       },
       onRecordingError: e => {
-        isRecording.current = false;
+        recordingCamera.current = null;
         prewarmAudio();
         if (mounted.current) setRecording(false);
         logError('record', e);
@@ -167,7 +169,7 @@ export function CameraScreen() {
 
   const stopRecording = useCallback(async () => {
     try {
-      await camera.current?.stopRecording();
+      await (recordingCamera.current ?? camera.current)?.stopRecording();
     } catch (e) {
       logError('stopRecording', e);
     }
