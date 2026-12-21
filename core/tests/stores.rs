@@ -54,8 +54,8 @@ async fn sqlcipher_key_verification_legacy_cutover_and_open_path_registry() {
     // Reopening with the right key works immediately after failed open
     let db2 = DbHandle::open(Some(db_path_str), &key_a, None).unwrap();
     // Simulate a legacy pre-Rust database (user_version = 0 with existing tables)
-    db2.raw(|conn| {
-        conn.execute_batch("PRAGMA user_version = 0;")?;
+    db2.write_tx(|ctx| {
+        ctx.conn.execute_batch("PRAGMA user_version = 0;")?;
         Ok(())
     })
     .await

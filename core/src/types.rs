@@ -81,11 +81,13 @@ pub enum MediaType {
 }
 
 impl MediaType {
-    pub fn from_wire(value: &str) -> Self {
-        if value == "video" {
-            MediaType::Video
-        } else {
-            MediaType::Photo
+    pub fn from_wire(value: &str) -> Result<Self, ObscuraError> {
+        match value {
+            "photo" => Ok(MediaType::Photo),
+            "video" => Ok(MediaType::Video),
+            other => Err(ObscuraError::invalid_arg(format!(
+                "Invalid media type: {other}"
+            ))),
         }
     }
 
@@ -278,11 +280,12 @@ impl StoredAttachment {
         if att.id.trim().is_empty() || att.content_key.is_empty() || att.nonce.is_empty() {
             return None;
         }
+        let media_type = MediaType::from_wire(&att.media_type).ok()?;
         Some(StoredAttachment {
             id: att.id.clone(),
             content_key: att.content_key.clone(),
             nonce: att.nonce.clone(),
-            media_type: MediaType::from_wire(&att.media_type),
+            media_type,
         })
     }
 }

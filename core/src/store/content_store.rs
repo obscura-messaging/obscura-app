@@ -293,7 +293,7 @@ pub fn get_attachment(
     })?;
     for row in rows {
         let (media_ref, content_key, nonce, media_type) = row?;
-        if let Some(att) = to_attachment(media_ref, content_key, nonce, media_type) {
+        if let Some(att) = to_attachment(media_ref, content_key, nonce, media_type, 3)? {
             return Ok(Some(att));
         }
     }
@@ -595,19 +595,33 @@ fn to_attachment(
     content_key: Option<Vec<u8>>,
     nonce: Option<Vec<u8>>,
     media_type: Option<String>,
-) -> Option<StoredAttachment> {
-    let id = media_ref?;
+    media_type_col: usize,
+) -> rusqlite::Result<Option<StoredAttachment>> {
+    let Some(id) = media_ref else {
+        return Ok(None);
+    };
     if id.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
-    let content_key = content_key?;
-    let nonce = nonce?;
-    Some(StoredAttachment {
+    let (Some(content_key), Some(nonce)) = (content_key, nonce) else {
+        return Ok(None);
+    };
+    let media_type = MediaType::from_wire(media_type.as_deref().unwrap_or("")).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            media_type_col,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                e.to_string(),
+            )),
+        )
+    })?;
+    Ok(Some(StoredAttachment {
         id,
         content_key,
         nonce,
-        media_type: MediaType::from_wire(media_type.as_deref().unwrap_or("")),
-    })
+        media_type,
+    }))
 }
 
 fn row_to_conversation(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationItem> {
@@ -629,7 +643,7 @@ fn row_to_conversation_with_attachment(
         )
     })?;
     let text: String = r.get(6)?;
-    let attachment = to_attachment(r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?);
+    let attachment = to_attachment(r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, 10)?;
     let caption: Option<String> = r.get(11)?;
     let caption_meta: Option<String> = r.get(12)?;
     let display_duration: i64 = r.get(13)?;
@@ -690,7 +704,7 @@ fn row_to_story(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoryItem> {
 fn row_to_story_with_attachment(
     r: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<(StoryItem, Option<StoredAttachment>)> {
-    let attachment = to_attachment(r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?);
+    let attachment = to_attachment(r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, 7)?;
     Ok((
         StoryItem {
             id: r.get(0)?,

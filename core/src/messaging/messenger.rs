@@ -486,100 +486,70 @@ impl Messenger {
         let sender_uid = sender_user_id.to_owned();
         let sender_dev = sender_device_id.to_owned();
 
-        let (tx_res, effects) = self
-            .db
-            .raw(move |conn| {
-                conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| {
-                    ObscuraError::storage(format!("Failed to begin receive transaction: {e}"))
-                })?;
-                let mut ctx = DbContext::new(conn);
-                let outcome: Result<T, DecryptCommitError> = (|| {
-                    if let Err(e) = device_store::add(ctx.conn, &sender_uid, &sender_dev) {
-                        return Err(match e {
-                            ObscuraError::ProtocolViolation { reason } => {
-                                DecryptCommitError::DecryptFailed(reason)
-                            }
-                            other => {
-                                DecryptCommitError::DatabaseError("directory", other.to_string())
-                            }
-                        });
-                    }
-
-                    let msg_type = encrypted_message::Type::try_from(encrypted.r#type)
-                        .unwrap_or(encrypted_message::Type::Unspecified);
-                    let ciphertext = match msg_type {
-                        encrypted_message::Type::PrekeyMessage => {
-                            let pk = PreKeySignalMessage::try_from(&encrypted.content[..])
-                                .map_err(|e| DecryptCommitError::DecryptFailed(e.to_string()))?;
-                            CiphertextMessage::PreKeySignalMessage(pk)
+        self.db
+            .write_tx_with(move |ctx| {
+                if let Err(e) = device_store::add(ctx.conn, &sender_uid, &sender_dev) {
+                    return Err(match e {
+                        ObscuraError::ProtocolViolation { reason } => {
+                            DecryptCommitError::DecryptFailed(reason)
                         }
-                        encrypted_message::Type::EncryptedMessage => {
-                            let sm = SignalMessage::try_from(&encrypted.content[..])
-                                .map_err(|e| DecryptCommitError::DecryptFailed(e.to_string()))?;
-                            CiphertextMessage::SignalMessage(sm)
-                        }
-                        encrypted_message::Type::Unspecified => {
-                            return Err(DecryptCommitError::DecryptFailed(
-                                "Unspecified encrypted message type".to_owned(),
-                            ));
-                        }
-                    };
-
-                    let remote_addr = address_for(&sender_dev);
-                    let local_addr = address_for(&local_dev);
-                    let mut sessions = ctx.signal_store();
-                    let mut identities = ctx.signal_store();
-                    let mut pre_keys = ctx.signal_store();
-                    let signed_pre_keys = ctx.signal_store();
-                    let mut kyber_pre_keys = ctx.signal_store();
-
-                    let plaintext = block_on(message_decrypt(
-                        &ciphertext,
-                        &remote_addr,
-                        &local_addr,
-                        &mut sessions,
-                        &mut identities,
-                        &mut pre_keys,
-                        &signed_pre_keys,
-                        &mut kyber_pre_keys,
-                        &mut rand::rng(),
-                    ))
-                    .map_err(|e| match e {
-                        SignalProtocolError::DuplicatedMessage(_, _) => {
-                            DecryptCommitError::DuplicatedMessage
-                        }
-                        SignalProtocolError::ApplicationCallbackError(_, inner) => {
-                            DecryptCommitError::DatabaseError("decrypt", inner.to_string())
-                        }
-                        other => DecryptCommitError::DecryptFailed(other.to_string()),
-                    })?;
-
-                    persist(&mut ctx, plaintext)
-                        .map_err(|e| DecryptCommitError::DatabaseError("persist", e.to_string()))
-                })();
-
-                match outcome {
-                    Ok(val) => {
-                        let effects = ctx.into_effects();
-                        if let Err(e) = conn.execute_batch("COMMIT") {
-                            let _ = conn.execute_batch("ROLLBACK");
-                            return Ok((
-                                Err(DecryptCommitError::DatabaseError("persist", e.to_string())),
-                                Vec::new(),
-                            ));
-                        }
-                        Ok((Ok(val), effects))
-                    }
-                    Err(err) => {
-                        let _ = conn.execute_batch("ROLLBACK");
-                        Ok((Err(err), Vec::new()))
-                    }
+                        other => DecryptCommitError::DatabaseError("directory", other.to_string()),
+                    });
                 }
+
+                let msg_type = encrypted_message::Type::try_from(encrypted.r#type)
+                    .unwrap_or(encrypted_message::Type::Unspecified);
+                let ciphertext = match msg_type {
+                    encrypted_message::Type::PrekeyMessage => {
+                        let pk = PreKeySignalMessage::try_from(&encrypted.content[..])
+                            .map_err(|e| DecryptCommitError::DecryptFailed(e.to_string()))?;
+                        CiphertextMessage::PreKeySignalMessage(pk)
+                    }
+                    encrypted_message::Type::EncryptedMessage => {
+                        let sm = SignalMessage::try_from(&encrypted.content[..])
+                            .map_err(|e| DecryptCommitError::DecryptFailed(e.to_string()))?;
+                        CiphertextMessage::SignalMessage(sm)
+                    }
+                    encrypted_message::Type::Unspecified => {
+                        return Err(DecryptCommitError::DecryptFailed(
+                            "Unspecified encrypted message type".to_owned(),
+                        ));
+                    }
+                };
+
+                let remote_addr = address_for(&sender_dev);
+                let local_addr = address_for(&local_dev);
+                let mut sessions = ctx.signal_store();
+                let mut identities = ctx.signal_store();
+                let mut pre_keys = ctx.signal_store();
+                let signed_pre_keys = ctx.signal_store();
+                let mut kyber_pre_keys = ctx.signal_store();
+
+                let plaintext = block_on(message_decrypt(
+                    &ciphertext,
+                    &remote_addr,
+                    &local_addr,
+                    &mut sessions,
+                    &mut identities,
+                    &mut pre_keys,
+                    &signed_pre_keys,
+                    &mut kyber_pre_keys,
+                    &mut rand::rng(),
+                ))
+                .map_err(|e| match e {
+                    SignalProtocolError::DuplicatedMessage(_, _) => {
+                        DecryptCommitError::DuplicatedMessage
+                    }
+                    SignalProtocolError::ApplicationCallbackError(_, inner) => {
+                        DecryptCommitError::DatabaseError("decrypt", inner.to_string())
+                    }
+                    other => DecryptCommitError::DecryptFailed(other.to_string()),
+                })?;
+
+                persist(ctx, plaintext)
+                    .map_err(|e| DecryptCommitError::DatabaseError("persist", e.to_string()))
             })
             .await
-            .map_err(|e| DecryptCommitError::DatabaseError("directory", e.to_string()))?;
-
-        self.db.dispatch_effects(effects);
-        tx_res
+            .map_err(|e| DecryptCommitError::DatabaseError("persist", e.to_string()))?
     }
 }
