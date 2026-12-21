@@ -80,9 +80,11 @@ final class ObscuraSession: ClientEventListener {
             forwardPresence(to: restored)
             client = restored
             clientUsername = storageName
-            onClientReplaced?(restored)
             if !(await restored.restorePersistedSession()) {
                 logger.log("No usable stored session")
+            }
+            if !Task.isCancelled && self.client === restored {
+                onClientReplaced?(restored)
             }
         } catch {
             logger.log("Session restore failed: \(error)")
