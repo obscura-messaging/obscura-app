@@ -121,9 +121,11 @@ enum ActorMsg {
     Shutdown,
 }
 
+const DB_QUEUE_CAPACITY: usize = 1024;
+
 #[derive(Clone)]
 pub struct DbHandle {
-    tx: mpsc::UnboundedSender<ActorMsg>,
+    tx: mpsc::Sender<ActorMsg>,
     join_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     dispatcher: Option<EffectDispatcher>,
 }
@@ -143,7 +145,7 @@ impl DbHandle {
         let guard = OpenPathGuard::register(database_path)?;
         let path_owned = database_path.map(str::to_owned);
         let key_owned = database_key.to_vec();
-        let (tx, mut rx) = mpsc::unbounded_channel::<ActorMsg>();
+        let (tx, mut rx) = mpsc::channel::<ActorMsg>(DB_QUEUE_CAPACITY);
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), ObscuraError>>(1);
 
         let join_handle = std::thread::Builder::new()
@@ -198,13 +200,14 @@ impl DbHandle {
             .send(ActorMsg::Task(Box::new(move |conn| {
                 let _ = reply_tx.send(f(conn));
             })))
+            .await
             .map_err(|_| ObscuraError::storage("Database actor is shut down"))?;
         reply_rx
             .await
             .map_err(|_| ObscuraError::storage("Database actor dropped read response"))?
     }
 
-    pub async fn raw<T, F>(&self, f: F) -> Result<T, ObscuraError>
+    async fn raw<T, F>(&self, f: F) -> Result<T, ObscuraError>
     where
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, ObscuraError> + Send + 'static,
@@ -214,6 +217,7 @@ impl DbHandle {
             .send(ActorMsg::Task(Box::new(move |conn| {
                 let _ = reply_tx.send(f(conn));
             })))
+            .await
             .map_err(|_| ObscuraError::storage("Database actor is shut down"))?;
         reply_rx
             .await
@@ -225,21 +229,36 @@ impl DbHandle {
         T: Send + 'static,
         F: FnOnce(&mut DbContext<'_>) -> Result<T, ObscuraError> + Send + 'static,
     {
+        self.write_tx_with(f).await?
+    }
+
+    pub async fn write_tx_with<T, E, F>(&self, f: F) -> Result<Result<T, E>, ObscuraError>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: FnOnce(&mut DbContext<'_>) -> Result<T, E> + Send + 'static,
+    {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorMsg::Task(Box::new(move |conn| {
-                let res = run_transaction(conn, f);
+                let res = run_transaction_with(conn, f);
                 let _ = reply_tx.send(res);
             })))
-            .map_err(|_| ObscuraError::storage("Database actor is shut down"))?;
-        let (val, effects) = reply_rx
             .await
-            .map_err(|_| ObscuraError::storage("Database actor dropped write response"))??;
-        self.dispatch_effects(effects);
-        Ok(val)
+            .map_err(|_| ObscuraError::storage("Database actor is shut down"))?;
+        match reply_rx
+            .await
+            .map_err(|_| ObscuraError::storage("Database actor dropped write response"))??
+        {
+            Ok((val, effects)) => {
+                self.dispatch_effects(effects);
+                Ok(Ok(val))
+            }
+            Err(err) => Ok(Err(err)),
+        }
     }
 
-    pub fn dispatch_effects(&self, effects: Vec<PostCommitEffect>) {
+    fn dispatch_effects(&self, effects: Vec<PostCommitEffect>) {
         if effects.is_empty() {
             return;
         }
@@ -293,11 +312,11 @@ impl DbHandle {
     }
 
     pub fn signal_shutdown(&self) {
-        let _ = self.tx.send(ActorMsg::Shutdown);
+        let _ = self.tx.try_send(ActorMsg::Shutdown);
     }
 
     pub async fn shutdown(&self) {
-        self.signal_shutdown();
+        let _ = self.tx.send(ActorMsg::Shutdown).await;
         let handle = self
             .join_handle
             .lock()
@@ -312,12 +331,11 @@ impl DbHandle {
     }
 }
 
-fn run_transaction<T, F>(
-    conn: &mut Connection,
-    f: F,
-) -> Result<(T, Vec<PostCommitEffect>), ObscuraError>
+type TxWithResult<T, E> = Result<Result<(T, Vec<PostCommitEffect>), E>, ObscuraError>;
+
+fn run_transaction_with<T, E, F>(conn: &mut Connection, f: F) -> TxWithResult<T, E>
 where
-    F: FnOnce(&mut DbContext<'_>) -> Result<T, ObscuraError>,
+    F: FnOnce(&mut DbContext<'_>) -> Result<T, E>,
 {
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(ObscuraError::from)?;
@@ -329,11 +347,11 @@ where
                 let _ = conn.execute_batch("ROLLBACK");
                 return Err(ObscuraError::from(e));
             }
-            Ok((val, effects))
+            Ok(Ok((val, effects)))
         }
-        Err(e) => {
+        Err(err) => {
             let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
+            Ok(Err(err))
         }
     }
 }

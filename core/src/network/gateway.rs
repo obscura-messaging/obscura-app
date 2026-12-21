@@ -15,6 +15,8 @@ use crate::network::transport::{Transport, WebSocketHandle, WebSocketSink};
 use crate::proto::server::{AckMessage, Envelope, WebSocketFrame, web_socket_frame};
 use crate::types::ConnectionState;
 
+pub const MAX_QUEUED_ENVELOPES: usize = 1024;
+
 pub type BeforeConnectFn =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), ObscuraError>> + Send>> + Send + Sync>;
 pub type StateChangedFn = Arc<dyn Fn(ConnectionState) + Send + Sync>;
@@ -414,16 +416,29 @@ impl GatewayInner {
             return;
         };
 
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.generation != generation {
-            return;
+        let (pushed_any, dropped) = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.generation != generation {
+                return;
+            }
+            let mut pushed = 0usize;
+            let mut dropped = 0usize;
+            for env in batch.envelopes {
+                if st.envelopes.len() < MAX_QUEUED_ENVELOPES {
+                    st.envelopes.push_back(env);
+                    pushed += 1;
+                } else {
+                    dropped += 1;
+                }
+            }
+            (pushed > 0, dropped)
+        };
+        if dropped > 0 {
+            (self.log)(format!(
+                "GATEWAY envelope queue full ({MAX_QUEUED_ENVELOPES}); dropped {dropped} unacked envelope(s)"
+            ));
         }
-        let has_envelopes = !batch.envelopes.is_empty();
-        for env in batch.envelopes {
-            st.envelopes.push_back(env);
-        }
-        drop(st);
-        if has_envelopes {
+        if pushed_any {
             self.envelope_notify.notify_waiters();
         }
     }
@@ -630,6 +645,7 @@ mod tests {
     use super::*;
     use crate::auth::TokenStatus;
     use crate::network::transport::{HttpRequest, HttpResponse};
+    use crate::proto::server::EnvelopeBatch;
 
     struct TestSocket {
         sink: Arc<WebSocketSink>,
@@ -839,5 +855,92 @@ mod tests {
         sock.sink.on_open();
         sock.sink.on_closed("late close".to_owned());
         assert_eq!(gw.state(), ConnectionState::Disconnected);
+    }
+
+    struct DummyTransport;
+
+    #[async_trait::async_trait]
+    impl Transport for DummyTransport {
+        async fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, ObscuraError> {
+            Err(ObscuraError::connection("unused"))
+        }
+
+        fn open_websocket(
+            &self,
+            _url: String,
+            _sink: Arc<WebSocketSink>,
+        ) -> Result<Arc<dyn WebSocketHandle>, ObscuraError> {
+            Err(ObscuraError::connection("unused"))
+        }
+    }
+
+    fn make_envelope(id: usize) -> Envelope {
+        Envelope {
+            id: id.to_be_bytes().to_vec(),
+            ..Default::default()
+        }
+    }
+
+    fn make_batch_frame(envelopes: Vec<Envelope>) -> Vec<u8> {
+        WebSocketFrame {
+            payload: Some(web_socket_frame::Payload::EnvelopeBatch(EnvelopeBatch {
+                envelopes,
+            })),
+        }
+        .encode_to_vec()
+    }
+
+    #[tokio::test]
+    async fn envelope_queue_caps_at_limit_and_drops_overflow_without_acking() {
+        let transport: Arc<dyn Transport> = Arc::new(DummyTransport);
+        let api = APIClient::new(
+            "https://example.test",
+            Arc::clone(&transport),
+            Arc::new(|| Box::pin(async { Ok(TokenStatus::Rejected) })),
+            Arc::new(|| None),
+        );
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logs_for_cb = Arc::clone(&logs);
+        let gateway = Gateway::new(
+            api,
+            transport,
+            Arc::new(|| Box::pin(async { Ok(()) })),
+            Arc::new(|_| {}),
+            Arc::new(move |msg| {
+                logs_for_cb.lock().unwrap().push(msg);
+            }),
+        );
+
+        let generation = gateway.inner.state.lock().unwrap().generation;
+        let overflow = 5;
+        let batch: Vec<Envelope> = (0..(MAX_QUEUED_ENVELOPES + overflow))
+            .map(make_envelope)
+            .collect();
+        gateway.inner.on_binary(generation, make_batch_frame(batch));
+
+        {
+            let st = gateway.inner.state.lock().unwrap();
+            assert_eq!(st.envelopes.len(), MAX_QUEUED_ENVELOPES);
+        }
+        {
+            let recorded = logs.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert!(recorded[0].contains("dropped 5 unacked envelope(s)"));
+        }
+
+        // First MAX_QUEUED_ENVELOPES are preserved in FIFO order.
+        for i in 0..MAX_QUEUED_ENVELOPES {
+            let env = gateway.next_envelope().await;
+            assert_eq!(env.id, i.to_be_bytes().to_vec());
+        }
+
+        // Once drained, new envelopes are accepted again.
+        let extra = make_envelope(99_999);
+        gateway
+            .inner
+            .on_binary(generation, make_batch_frame(vec![extra.clone()]));
+        let received = gateway.next_envelope().await;
+        assert_eq!(received.id, extra.id);
+>>>>>>> a7daa82 (Decompose client.rs and harden core invariants)
     }
 }

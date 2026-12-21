@@ -69,9 +69,12 @@ fn wire_conformance_vectors() {
     for item in v["mediaTypes"].as_array().unwrap() {
         let wire_str = item["wire"].as_str().unwrap();
         let app_str = item["app"].as_str().unwrap();
-        let decoded = MediaType::from_wire(wire_str);
+        let decoded = MediaType::from_wire(wire_str).unwrap();
         assert_eq!(decoded.as_str(), app_str);
     }
+    assert!(MediaType::from_wire("").is_err());
+    assert!(MediaType::from_wire("image/jpeg").is_err());
+    assert!(MediaType::from_wire("invalid").is_err());
 
     for item in v["conversationKinds"].as_array().unwrap() {
         let wire_str = item["wire"].as_str().unwrap();

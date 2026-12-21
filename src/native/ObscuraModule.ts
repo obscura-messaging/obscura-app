@@ -193,7 +193,10 @@ export interface ObscuraClient extends Omit<ObscuraBridge, 'getMessages' | 'getS
 }
 
 function normalizeMediaType(mediaType: string | null | undefined): MediaType {
-  return mediaType === 'video' ? 'video' : 'photo';
+  if (mediaType === 'photo' || mediaType === 'video') {
+    return mediaType;
+  }
+  throw new Error(`Invalid media type: ${String(mediaType)}`);
 }
 
 function normalizeAttachment(raw: RawAttachment): MediaAttachment {
