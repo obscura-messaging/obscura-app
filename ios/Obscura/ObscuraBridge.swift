@@ -125,8 +125,9 @@ final class ObscuraBridge: RCTEventEmitter {
         bindEvents(ObscuraSession.shared.client)
         if !ObscuraBridge.didSweepProcessedCache {
             ObscuraBridge.didSweepProcessedCache = true
+            let processedDir = ObscuraBridge.processedCacheDirectory().path
             Task.detached(priority: .utility) {
-                ObscuraBridge.sweepOrphanedProcessedImages()
+                ObscuraCore.sweepProcessedCache(processedDir: processedDir, maxAgeSecs: 3600)
             }
         }
     }
@@ -864,31 +865,6 @@ extension ObscuraBridge {
         let dir = processedCacheDirectory()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("\(UUID().uuidString).jpg")
-    }
-
-    /// Best-effort cleanup of orphaned resized/test images left in `Caches/processed`
-    /// after crashes or interrupted sends. Only removes files older than `maxAge`
-    /// so active captures are never deleted across bridge reloads.
-    nonisolated private static func sweepOrphanedProcessedImages(maxAge: TimeInterval = 3600) {
-        let fm = FileManager.default
-        let dir = processedCacheDirectory()
-        guard let entries = try? fm.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
-        let cutoff = Date().addingTimeInterval(-maxAge)
-        for url in entries {
-            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true,
-                  let modified = values.contentModificationDate,
-                  modified < cutoff else {
-                continue
-            }
-            try? fm.removeItem(at: url)
-        }
     }
 
     /// Re-encode the image at `srcPath` as JPEG so its largest side is ≤ `maxDim`.

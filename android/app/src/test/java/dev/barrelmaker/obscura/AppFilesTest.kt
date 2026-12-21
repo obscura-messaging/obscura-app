@@ -2,8 +2,6 @@ package dev.barrelmaker.obscura
 
 import java.io.File
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -55,42 +53,5 @@ class AppFilesTest {
         } catch (_: SecurityException) {
             // expected
         }
-    }
-
-    @Test
-    fun sweepOrphanedFilesRemovesOnlyStaleRegularFiles() {
-        val resizedDir = tempFolder.newFolder("resized")
-        val cutoffMs = 1_700_000_000_000L
-
-        val stale = File(resizedDir, "stale.jpg").apply {
-            writeText("old")
-            assertTrue(setLastModified(cutoffMs - 60_000L))
-        }
-        val boundary = File(resizedDir, "boundary.jpg").apply {
-            writeText("at-cutoff")
-            assertTrue(setLastModified(cutoffMs))
-        }
-        val fresh = File(resizedDir, "fresh.jpg").apply {
-            writeText("new")
-            assertTrue(setLastModified(cutoffMs + 60_000L))
-        }
-        val hiddenStale = File(resizedDir, ".hidden").apply {
-            writeText("hidden")
-            assertTrue(setLastModified(cutoffMs - 60_000L))
-        }
-        val nestedDir = File(resizedDir, "subdir").apply {
-            assertTrue(mkdir())
-            setLastModified(cutoffMs - 60_000L)
-        }
-
-        val deleted = AppFiles.sweepOrphanedFiles(resizedDir, cutoffMs)
-
-        assertEquals(1, deleted)
-        assertFalse(stale.exists())
-        assertTrue(boundary.exists())
-        assertTrue(fresh.exists())
-        assertTrue(hiddenStale.exists())
-        assertTrue(nestedDir.exists())
-        assertEquals(0, AppFiles.sweepOrphanedFiles(File(tempFolder.root, "missing"), cutoffMs))
     }
 }

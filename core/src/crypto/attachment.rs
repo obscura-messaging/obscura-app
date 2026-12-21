@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use aes_gcm::{
     Aes256Gcm, Key, Nonce,
@@ -258,5 +259,90 @@ pub fn purge_all_cached(cache_dir: &Path) -> Result<(), ObscuraError> {
     match first_err {
         Some(e) => Err(e),
         None => Ok(()),
+    }
+}
+
+/// Best-effort removal of orphaned regular files in `processed_dir` whose
+/// modification time is older than `max_age_secs`. Skips directories and
+/// symlinks, and treats a missing `processed_dir` as a clean no-op.
+pub fn sweep_processed_cache(processed_dir: &Path, max_age_secs: u64) {
+    let Some(cutoff) = SystemTime::now().checked_sub(Duration::from_secs(max_age_secs)) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(processed_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified < cutoff {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use tempfile::tempdir;
+
+    #[test]
+    fn sweep_processed_cache_removes_only_old_regular_files() {
+        let dir = tempdir().unwrap();
+        let old_file = dir.path().join("old.jpg");
+        let recent_file = dir.path().join("recent.jpg");
+        let subdir = dir.path().join("subdir");
+        let nested_old = subdir.join("nested_old.jpg");
+
+        let old_time = SystemTime::now() - Duration::from_secs(7200);
+        File::create(&old_file)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+        File::create(&recent_file).unwrap();
+        fs::create_dir(&subdir).unwrap();
+        File::create(&nested_old)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+
+        #[cfg(unix)]
+        let symlink_path = {
+            let link = dir.path().join("link_to_recent.jpg");
+            std::os::unix::fs::symlink(&recent_file, &link).unwrap();
+            link
+        };
+
+        sweep_processed_cache(dir.path(), 3600);
+
+        assert!(!old_file.exists(), "old regular file should be deleted");
+        assert!(recent_file.exists(), "recent regular file should be kept");
+        assert!(subdir.exists(), "subdirectory should be untouched");
+        assert!(
+            nested_old.exists(),
+            "files inside subdirectories should be untouched"
+        );
+        #[cfg(unix)]
+        assert!(
+            fs::symlink_metadata(&symlink_path).is_ok(),
+            "symlinks should be untouched"
+        );
+    }
+
+    #[test]
+    fn sweep_processed_cache_missing_dir_is_noop() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        sweep_processed_cache(&missing, 3600);
+        assert!(!missing.exists());
     }
 }
