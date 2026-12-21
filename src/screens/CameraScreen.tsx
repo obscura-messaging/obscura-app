@@ -19,7 +19,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCameraActive } from '../navigation/CameraActiveContext';
-import { createTestCapture, discardCapture, prewarmAudio } from '../state/sendMedia';
+import { createTestCapture, discardCapture, prewarmAudio } from '../state/media';
 import { logError } from '../utils/log';
 import { toPath } from '../utils/files';
 import { clamp, touchDist } from '../utils/gesture';
@@ -98,7 +98,7 @@ export function CameraScreen() {
     if (!camera.current) return;
     try {
       const photo = await camera.current.takePhoto({ flash });
-      nav.navigate('PhotoPreview', { path: toPath(photo.path), mediaType: 'photo' });
+      nav.navigate('MediaPreview', { path: toPath(photo.path), mediaType: 'photo' });
     } catch (e) {
       logError('takePhoto', e);
     }
@@ -156,7 +156,7 @@ export function CameraScreen() {
           return;
         }
         setRecording(false);
-        nav.navigate('PhotoPreview', { path: toPath(video.path), mediaType: 'video' });
+        nav.navigate('MediaPreview', { path: toPath(video.path), mediaType: 'video' });
       },
       onRecordingError: e => {
         recordingCamera.current = null;
@@ -205,7 +205,7 @@ export function CameraScreen() {
   const takeTestPhoto = useCallback(async () => {
     try {
       const path = await createTestCapture();
-      nav.navigate('PhotoPreview', { path, mediaType: 'photo' });
+      nav.navigate('MediaPreview', { path, mediaType: 'photo' });
     } catch (e) {
       logError('takeTestPhoto', e);
     }

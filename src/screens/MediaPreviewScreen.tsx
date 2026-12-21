@@ -33,7 +33,7 @@ import {
   type CaptionStyle,
 } from '../components/Caption';
 import { DEFAULT_DISPLAY_SECONDS } from '../domain/viewer';
-import { discardCapture } from '../state/sendMedia';
+import { discardCapture } from '../state/media';
 import { fileUri } from '../utils/files';
 
 const TIMER_OPTIONS = [
@@ -47,7 +47,7 @@ const TIMER_OPTIONS = [
 const DELETE_Y = 130;
 const CAPTION_MAX_LENGTH = 100;
 
-export function PhotoPreviewScreen({ route }: RootStackScreenProps<'PhotoPreview'>) {
+export function MediaPreviewScreen({ route }: RootStackScreenProps<'MediaPreview'>) {
   const { path, mediaType } = route.params;
   const isVideo = mediaType === 'video';
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();

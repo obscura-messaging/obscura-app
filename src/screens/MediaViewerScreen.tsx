@@ -29,11 +29,11 @@ import {
   type PauseReason,
   type SlidePlaybackEvent,
   type SlidePlaybackState,
-  type StoryGroup,
   type ViewerCursor,
+  type ViewerGroup,
   type ViewerSlide,
 } from '../domain/viewer';
-import { loadAttachmentUri } from '../state/sendMedia';
+import { loadAttachmentUri } from '../state/media';
 import { useIdentity, useMessages, useStories, markSeen } from '../state/store';
 import { timeAgo } from '../utils/format';
 import { logError } from '../utils/log';
@@ -62,9 +62,9 @@ function cubeFace(width: number, angle: Animated.AnimatedInterpolation<string>) 
   ];
 }
 
-/** A group's story as it was when the cube started turning. */
+/** A group's slide as it was when the cube started turning. */
 interface Face {
-  group: StoryGroup<ViewerSlide>;
+  group: ViewerGroup<ViewerSlide>;
   storyIdx: number;
   mediaUri: string | null;
 }
@@ -94,8 +94,8 @@ function playbackReducer(
   return transitionSlidePlayback(state, action.event);
 }
 
-interface StoryFaceProps {
-  group: StoryGroup<ViewerSlide>;
+interface ViewerFaceProps {
+  group: ViewerGroup<ViewerSlide>;
   storyIdx: number;
   mediaUri: string | null;
   mediaLoading: boolean;
@@ -110,7 +110,7 @@ interface StoryFaceProps {
   style?: React.ComponentProps<typeof Animated.View>['style'];
 }
 
-function StoryFace({
+function ViewerFace({
   group,
   storyIdx,
   mediaUri,
@@ -123,7 +123,7 @@ function StoryFace({
   onVideoError,
   onClose,
   style,
-}: StoryFaceProps) {
+}: ViewerFaceProps) {
   const { width: W, height: H } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const slide = group.stories[storyIdx];
@@ -203,7 +203,7 @@ function StoryFace({
 }
 
 /** Full-screen viewer for live stories (`mode: 'stories'`) and view-once pix (`mode: 'pix'`). */
-export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'StoryViewer'>) {
+export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'MediaViewer'>) {
   const params = route.params;
   const markViewed = params.mode === 'pix';
   const identity = useIdentity();
@@ -534,7 +534,7 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
   return (
     <View style={styles.container}>
       {transition && (
-        <StoryFace
+        <ViewerFace
           group={transition.outgoing.group}
           storyIdx={transition.outgoing.storyIdx}
           mediaUri={transition.outgoing.mediaUri}
@@ -545,7 +545,7 @@ export function StoryViewerScreen({ route, navigation }: RootStackScreenProps<'S
           style={outgoingTransform}
         />
       )}
-      <StoryFace
+      <ViewerFace
         group={group}
         storyIdx={storyIdx}
         mediaUri={playback.mediaUri}
