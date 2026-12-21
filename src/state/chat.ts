@@ -18,7 +18,7 @@ export async function notifyTyping(
 }
 
 export async function sendChatMessage(friendUserId: string, content: string): Promise<void> {
-  await Obscura.stopTyping(friendUserId);
+  await Obscura.stopTyping(friendUserId).catch(e => logError('typing.stop', e));
   try {
     await Obscura.sendMessage(friendUserId, content);
   } finally {

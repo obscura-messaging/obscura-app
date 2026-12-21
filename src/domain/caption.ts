@@ -1,5 +1,3 @@
-import { clamp } from '../utils/gesture';
-
 /**
  * Pure domain types and parser for styled media captions.
  *
@@ -45,7 +43,7 @@ export type CaptionMeta = BarCaptionMeta | BoldCaptionMeta;
 
 export const DEFAULT_BAR: BarCaptionMeta = { style: 'bar', y: 0.72 };
 
-export const clamp01 = (v: number): number => clamp(v, 0, 1);
+export const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 
 /**
  * Parse a serialized `CaptionMeta` JSON string into a normalized `BarCaptionMeta | BoldCaptionMeta`,

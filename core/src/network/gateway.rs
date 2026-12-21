@@ -622,3 +622,222 @@ async fn await_attempt(attempt: &PendingAttempt) -> Result<(), ObscuraError> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::auth::TokenStatus;
+    use crate::network::transport::{HttpRequest, HttpResponse};
+
+    struct TestSocket {
+        sink: Arc<WebSocketSink>,
+        close_calls: AtomicUsize,
+        notify_on_close: bool,
+    }
+
+    impl WebSocketHandle for TestSocket {
+        fn send(&self, _bytes: Vec<u8>) -> Result<(), ObscuraError> {
+            Ok(())
+        }
+
+        fn close_socket(&self) {
+            self.close_calls.fetch_add(1, Ordering::SeqCst);
+            if self.notify_on_close {
+                self.sink
+                    .on_closed("client close echoed by transport".to_owned());
+            }
+        }
+    }
+
+    struct TestTransport {
+        auto_open: AtomicBool,
+        notify_on_close: AtomicBool,
+        sockets: Mutex<Vec<Arc<TestSocket>>>,
+    }
+
+    impl TestTransport {
+        fn new(auto_open: bool, notify_on_close: bool) -> Self {
+            Self {
+                auto_open: AtomicBool::new(auto_open),
+                notify_on_close: AtomicBool::new(notify_on_close),
+                sockets: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn sockets(&self) -> Vec<Arc<TestSocket>> {
+            self.sockets.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for TestTransport {
+        async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ObscuraError> {
+            if request.url.ends_with("/v1/gateway/ticket") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: br#"{"ticket":"tkt_test"}"#.to_vec(),
+                    retry_after: None,
+                });
+            }
+            Ok(HttpResponse {
+                status: 404,
+                body: Vec::new(),
+                retry_after: None,
+            })
+        }
+
+        fn open_websocket(
+            &self,
+            _url: String,
+            sink: Arc<WebSocketSink>,
+        ) -> Result<Arc<dyn WebSocketHandle>, ObscuraError> {
+            let socket = Arc::new(TestSocket {
+                sink: Arc::clone(&sink),
+                close_calls: AtomicUsize::new(0),
+                notify_on_close: self.notify_on_close.load(Ordering::SeqCst),
+            });
+            self.sockets.lock().unwrap().push(Arc::clone(&socket));
+            if self.auto_open.load(Ordering::SeqCst) {
+                sink.on_open();
+            }
+            Ok(socket)
+        }
+    }
+
+    fn make_gateway(transport: Arc<TestTransport>) -> (Gateway, Arc<Mutex<Vec<ConnectionState>>>) {
+        let api = APIClient::new(
+            "https://obscura.test",
+            transport.clone(),
+            Arc::new(|| Box::pin(async { Ok(TokenStatus::Fresh) })),
+            Arc::new(|| Some("tok_test".to_owned())),
+        );
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let states_cb = Arc::clone(&states);
+        let gw = Gateway::new(
+            api,
+            transport,
+            Arc::new(|| Box::pin(async { Ok(()) })),
+            Arc::new(move |s| states_cb.lock().unwrap().push(s)),
+            Arc::new(|_| {}),
+        );
+        (gw, states)
+    }
+
+    #[tokio::test]
+    async fn disconnect_closes_socket_and_ignores_late_on_closed_without_reconnecting() {
+        for notify_on_close in [false, true] {
+            let transport = Arc::new(TestTransport::new(true, notify_on_close));
+            let (gw, states) = make_gateway(Arc::clone(&transport));
+
+            gw.connect().await.expect("connect should succeed");
+            assert_eq!(gw.state(), ConnectionState::Connected);
+
+            let sock = transport.sockets().pop().expect("socket opened");
+            gw.disconnect();
+
+            assert_eq!(gw.state(), ConnectionState::Disconnected);
+            assert_eq!(sock.close_calls.load(Ordering::SeqCst), 1);
+
+            // Even if a transport fires a late on_closed after disconnect, generation checks
+            // must ignore it and never schedule a spurious reconnect.
+            sock.sink.on_closed("late close callback".to_owned());
+            assert_eq!(gw.state(), ConnectionState::Disconnected);
+            assert_eq!(transport.sockets().len(), 1);
+            assert_eq!(
+                *states.lock().unwrap(),
+                vec![
+                    ConnectionState::Connecting,
+                    ConnectionState::Connected,
+                    ConnectionState::Disconnected,
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_callbacks_from_previous_generation_do_not_affect_new_connection() {
+        let transport = Arc::new(TestTransport::new(true, false));
+        let (gw, _states) = make_gateway(Arc::clone(&transport));
+
+        gw.connect().await.expect("first connect");
+        gw.disconnect();
+        gw.connect().await.expect("second connect");
+        assert_eq!(gw.state(), ConnectionState::Connected);
+
+        let sockets = transport.sockets();
+        assert_eq!(sockets.len(), 2);
+        let first = &sockets[0];
+        let second = &sockets[1];
+
+        first.sink.on_closed("stale close".to_owned());
+        first.sink.on_text("stale text".to_owned());
+        first.sink.on_binary(vec![0xff, 0xfe]);
+
+        assert_eq!(gw.state(), ConnectionState::Connected);
+        assert_eq!(second.close_calls.load(Ordering::SeqCst), 0);
+        gw.disconnect();
+    }
+
+    #[tokio::test]
+    async fn unexpected_server_close_schedules_reconnect_once_even_on_duplicate_on_closed() {
+        let transport = Arc::new(TestTransport::new(true, false));
+        let (gw, states) = make_gateway(Arc::clone(&transport));
+
+        gw.connect().await.expect("connect");
+        let sock = transport.sockets().pop().expect("socket opened");
+
+        sock.sink.on_closed("server closed".to_owned());
+        sock.sink.on_closed("duplicate close".to_owned());
+
+        assert_eq!(gw.state(), ConnectionState::Reconnecting);
+        assert_eq!(
+            *states.lock().unwrap(),
+            vec![
+                ConnectionState::Connecting,
+                ConnectionState::Connected,
+                ConnectionState::Reconnecting,
+            ]
+        );
+        // Server-initiated close must not call close_socket() back on the already-closed handle.
+        assert_eq!(sock.close_calls.load(Ordering::SeqCst), 0);
+
+        gw.disconnect();
+        assert_eq!(gw.state(), ConnectionState::Disconnected);
+    }
+
+    #[tokio::test]
+    async fn disconnect_during_opening_closes_socket_and_fails_connect() {
+        let transport = Arc::new(TestTransport::new(false, false));
+        let (gw, _states) = make_gateway(Arc::clone(&transport));
+
+        let gw_connect = gw.clone();
+        let connect_task = tokio::spawn(async move { gw_connect.connect().await });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while transport.sockets().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for open_websocket"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let sock = transport.sockets().pop().expect("opening socket");
+
+        gw.disconnect();
+
+        let err = connect_task
+            .await
+            .expect("join")
+            .expect_err("connect should fail after disconnect");
+        assert!(matches!(err, ObscuraError::ConnectionFailed { .. }));
+        assert_eq!(gw.state(), ConnectionState::Disconnected);
+        assert_eq!(sock.close_calls.load(Ordering::SeqCst), 1);
+
+        // Late on_open or on_closed on the cancelled attempt must be ignored.
+        sock.sink.on_open();
+        sock.sink.on_closed("late close".to_owned());
+        assert_eq!(gw.state(), ConnectionState::Disconnected);
+    }
+}

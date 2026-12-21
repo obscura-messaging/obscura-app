@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback, useEffect } from 'react';
+import React, { useRef, useState, useCallback, useEffect, useLayoutEffect } from 'react';
 import {
   View,
   Text,
@@ -19,7 +19,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCameraActive } from '../navigation/CameraActiveContext';
-import { createTestCapture, prewarmAudio } from '../state/sendMedia';
+import { createTestCapture, discardCapture, prewarmAudio } from '../state/sendMedia';
 import { logError } from '../utils/log';
 import { toPath } from '../utils/files';
 import { clamp, touchDist } from '../utils/gesture';
@@ -106,6 +106,25 @@ export function CameraScreen() {
 
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didRecord = useRef(false);
+  const recordingCamera = useRef<Camera | null>(null);
+  const mounted = useRef(true);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (holdTimer.current) {
+        clearTimeout(holdTimer.current);
+        holdTimer.current = null;
+      }
+      const activeCamera = recordingCamera.current;
+      if (activeCamera) {
+        recordingCamera.current = null;
+        didRecord.current = false;
+        activeCamera.stopRecording().catch(e => logError('stopRecording.unmount', e));
+      }
+    };
+  }, []);
 
   // Native-driven so the press shows while the capture is still running.
   const shutterScale = useRef(new Animated.Value(1)).current;
@@ -122,19 +141,27 @@ export function CameraScreen() {
   );
 
   const startRecording = useCallback(() => {
-    if (!camera.current) return;
+    const activeCamera = camera.current;
+    if (!activeCamera || !mounted.current) return;
+    recordingCamera.current = activeCamera;
     setRecording(true);
-    camera.current.startRecording({
+    activeCamera.startRecording({
       // iOS defaults to HEVC, which Android does not reliably decode.
       videoCodec: 'h264',
       onRecordingFinished: video => {
-        setRecording(false);
+        recordingCamera.current = null;
         prewarmAudio();
+        if (!mounted.current) {
+          discardCapture(toPath(video.path));
+          return;
+        }
+        setRecording(false);
         nav.navigate('PhotoPreview', { path: toPath(video.path), mediaType: 'video' });
       },
       onRecordingError: e => {
-        setRecording(false);
+        recordingCamera.current = null;
         prewarmAudio();
+        if (mounted.current) setRecording(false);
         logError('record', e);
       },
     });
@@ -142,7 +169,7 @@ export function CameraScreen() {
 
   const stopRecording = useCallback(async () => {
     try {
-      await camera.current?.stopRecording();
+      await (recordingCamera.current ?? camera.current)?.stopRecording();
     } catch (e) {
       logError('stopRecording', e);
     }
@@ -151,7 +178,9 @@ export function CameraScreen() {
   const onShutterPressIn = () => {
     animateShutter(0.88);
     didRecord.current = false;
+    if (holdTimer.current) clearTimeout(holdTimer.current);
     holdTimer.current = setTimeout(() => {
+      holdTimer.current = null;
       didRecord.current = true;
       startRecording();
     }, HOLD_TO_RECORD_MS);
