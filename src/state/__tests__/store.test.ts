@@ -72,6 +72,57 @@ describe('refreshFriends', () => {
 
     expect(useStore.getState().friends.map(f => f.username)).toEqual(['bob', 'carol']);
   });
+
+  it('ignores an out-of-order earlier getFriends response when a newer refresh finishes first', async () => {
+    const bob = {
+      userId: BOB,
+      username: 'bob',
+      status: 'accepted' as const,
+      identity: UNVERIFIED_IDENTITY,
+    };
+    const carol = {
+      userId: 'carol',
+      username: 'carol',
+      status: 'accepted' as const,
+      identity: UNVERIFIED_IDENTITY,
+    };
+    let resolveFirst!: (value: (typeof bob)[]) => void;
+    let resolveSecond!: (value: (typeof bob)[]) => void;
+    const spy = jest
+      .spyOn(bridge, 'getFriends')
+      .mockImplementationOnce(
+        () =>
+          new Promise(r => {
+            resolveFirst = r;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(r => {
+            resolveSecond = r;
+          }),
+      );
+
+    try {
+      const first = refreshFriends();
+      const second = refreshFriends();
+      resolveSecond([bob, carol]);
+      await second;
+      expect(useStore.getState().friends.map(f => f.username)).toEqual(['bob', 'carol']);
+
+      resolveFirst([bob]);
+      await first;
+      expect(useStore.getState().friends.map(f => f.username)).toEqual(['bob', 'carol']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('propagates getFriends failures to callers', async () => {
+    bridge.__failNext('getFriends', 'STORAGE_ERROR', 'db locked');
+
+    await expect(refreshFriends()).rejects.toThrow('db locked');
+  });
 });
 
 describe('logout & sessionEpoch race protection', () => {
@@ -180,6 +231,21 @@ describe('logout & sessionEpoch race protection', () => {
     await inflight;
 
     expect(sessionStatus()).toBe('signedOut');
+  });
+
+  it('bails out of bootstrapAuthState when resetSession runs while getAuthState is in flight', async () => {
+    useStore.setState({ session: { status: 'booting' } });
+    const release = bridge.__deferNext('getAuthState');
+    bridge.__calls.length = 0;
+
+    const inflight = bootstrapAuthState();
+    resetSession();
+    useStore.setState({ session: { status: 'booting' } });
+    release();
+    await inflight;
+
+    expect(bridge.__calls).toEqual(['getAuthState']);
+    expect(sessionStatus()).toBe('booting');
   });
 });
 
