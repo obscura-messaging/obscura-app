@@ -18,7 +18,7 @@ final class BridgeLogger: ObscuraLogger, @unchecked Sendable {
 @MainActor
 final class ObscuraSession: ClientEventListener {
     static let shared = ObscuraSession()
-    private static let apiURL: String = {
+    private nonisolated static let apiURL: String = {
         guard let url = Bundle.main.object(forInfoDictionaryKey: "ObscuraAPIURL") as? String, !url.isEmpty else {
             fatalError("ObscuraAPIURL missing from Info.plist")
         }
@@ -45,55 +45,124 @@ final class ObscuraSession: ClientEventListener {
 
     private init() {
         SharedContainer.logStatus { NSLog("%@", $0) }
+        observeAppLifecycle()
+        restoreTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.restoreTask = nil }
+            await self.restorePersistedClient()
+        }
+    }
+
+    private func restorePersistedClient() async {
+        let storage = self.storage
+        let transport = self.transport
+        let logger = self.logger
+        let deviceName = self.deviceName
         do {
-            if let username = try storage.load()?.username {
-                let restored = try makeUserClient(username: username)
-                client = restored
-                clientUsername = username.lowercased()
-                restoreTask = Task { [weak self] in
-                    defer { self?.restoreTask = nil }
-                    if !(await restored.restorePersistedSession()) {
-                        self?.logger.log("No usable stored session")
-                    }
-                }
+            let loaded: (ObscuraClient, String)? = try await Task.detached(priority: .userInitiated) {
+                guard let username = try storage.load()?.username else { return nil }
+                guard !Task.isCancelled else { return nil }
+                let opened = try Self.openUserClient(
+                    username: username,
+                    storage: storage,
+                    transport: transport,
+                    logger: logger,
+                    listener: self,
+                    deviceName: deviceName
+                )
+                return (opened, username.lowercased())
+            }.value
+            guard let (restored, storageName) = loaded else { return }
+            if Task.isCancelled || client != nil {
+                await restored.shutdown()
+                return
+            }
+            forwardPresence(to: restored)
+            client = restored
+            clientUsername = storageName
+            if !(await restored.restorePersistedSession()) {
+                logger.log("No usable stored session")
+            }
+            if !Task.isCancelled && self.client === restored {
+                onClientReplaced?(restored)
             }
         } catch {
             logger.log("Session restore failed: \(error)")
         }
-        observeAppLifecycle()
     }
 
-    private static var baseDir: URL {
+    private nonisolated static var baseDir: URL {
         let root = SharedContainer.containerURL
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return root.appendingPathComponent("ObscuraData")
     }
 
-    private static var attachmentCacheDir: URL? {
+    private nonisolated static var attachmentCacheDir: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("attachments")
     }
 
     func makeUserClient(username: String) throws -> ObscuraClient {
+        let opened = try Self.openUserClient(
+            username: username,
+            storage: storage,
+            transport: transport,
+            logger: logger,
+            listener: self,
+            deviceName: deviceName
+        )
+        forwardPresence(to: opened)
+        return opened
+    }
+
+    private nonisolated static func openUserClient(
+        username: String,
+        storage: KeychainSession,
+        transport: UrlSessionTransport,
+        logger: BridgeLogger,
+        listener: ClientEventListener,
+        deviceName: String
+    ) throws -> ObscuraClient {
         try validateUsername(username: username)
         // The server normalizes usernames; case variants must open the same database.
         let storageName = username.lowercased()
         do {
-            return try openClient(storageName: storageName)
+            return try openClient(
+                storageName: storageName,
+                storage: storage,
+                transport: transport,
+                logger: logger,
+                listener: listener,
+                deviceName: deviceName
+            )
         } catch ObscuraError.DatabaseUndecryptable {
             logger.log("Database cannot be decrypted; discarding it")
-            let userDir = Self.baseDir.appendingPathComponent(storageName)
+            let userDir = baseDir.appendingPathComponent(storageName)
             try? FileManager.default.removeItem(at: userDir)
-            if let cacheDir = Self.attachmentCacheDir {
+            if let cacheDir = attachmentCacheDir {
                 try? FileManager.default.removeItem(at: cacheDir)
             }
             try? storage.clear()
-            return try openClient(storageName: storageName)
+            return try openClient(
+                storageName: storageName,
+                storage: storage,
+                transport: transport,
+                logger: logger,
+                listener: listener,
+                deviceName: deviceName
+            )
         }
     }
 
-    private func openClient(storageName: String) throws -> ObscuraClient {
-        let dataDirectory = Self.baseDir.appendingPathComponent(storageName).path
+    private nonisolated static func openClient(
+        storageName: String,
+        storage: KeychainSession,
+        transport: UrlSessionTransport,
+        logger: BridgeLogger,
+        listener: ClientEventListener,
+        deviceName: String
+    ) throws -> ObscuraClient {
+        let dataDirectory = baseDir.appendingPathComponent(storageName).path
         let protection = [FileAttributeKey.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         try FileManager.default.createDirectory(
             atPath: dataDirectory,
@@ -106,21 +175,20 @@ final class ObscuraSession: ClientEventListener {
             accessGroup: SharedContainer.keychainAccessGroup
         )
         let config = ObscuraClientConfig(
-            apiUrl: Self.apiURL,
+            apiUrl: apiURL,
             databasePath: dbPath,
             databaseKey: key,
             deviceName: deviceName,
-            attachmentCacheDir: Self.attachmentCacheDir?.path
+            attachmentCacheDir: attachmentCacheDir?.path
         )
         let opened = try ObscuraClient.open(
             config: config,
             sessionStorage: storage,
             transport: transport,
             logger: logger,
-            listener: self
+            listener: listener
         )
         try FileManager.default.setAttributes(protection, ofItemAtPath: dbPath)
-        forwardPresence(to: opened)
         return opened
     }
 

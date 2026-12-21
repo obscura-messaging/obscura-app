@@ -1,5 +1,5 @@
 import { timeAgo } from '../format';
-import { isBackSwipeGesture, shouldCompleteBackSwipe, touchDist } from '../gesture';
+import { clamp, isBackSwipeGesture, shouldCompleteBackSwipe, touchDist } from '../gesture';
 import { getJsLog, logError } from '../log';
 
 describe('timeAgo', () => {
@@ -16,6 +16,12 @@ describe('timeAgo', () => {
 });
 
 describe('back swipe & touch gesture helpers', () => {
+  it('clamps values to [lo, hi]', () => {
+    expect(clamp(5, 1, 10)).toBe(5);
+    expect(clamp(-2, 1, 10)).toBe(1);
+    expect(clamp(20, 1, 10)).toBe(10);
+  });
+
   it('computes Euclidean distance between two touches', () => {
     expect(
       touchDist([

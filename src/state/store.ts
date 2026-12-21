@@ -257,10 +257,13 @@ export function setDeviceRole(role: DeviceRole): void {
   if (session.status === 'signedIn') useStore.setState({ session: { ...session, role } });
 }
 
+let friendsSeq = 0;
+
 export async function refreshFriends(): Promise<void> {
   const epoch = sessionEpoch;
+  const seq = ++friendsSeq;
   const friends = await Obscura.getFriends();
-  if (epoch === sessionEpoch) useStore.setState({ friends });
+  if (epoch === sessionEpoch && seq === friendsSeq) useStore.setState({ friends });
 }
 
 export async function addFriend(rawCode: string): Promise<void> {
@@ -384,12 +387,15 @@ export async function startSession(): Promise<void> {
 
 /** The cold-start auth check: leaves `booting` for `signedIn` or `signedOut`, whatever happens. */
 export async function bootstrapAuthState(): Promise<void> {
+  const epoch = sessionEpoch;
   try {
-    if ((await Obscura.getAuthState()) === 'authenticated') await loadSession();
+    const authState = await Obscura.getAuthState();
+    if (epoch !== sessionEpoch) return;
+    if (authState === 'authenticated') await loadSession();
   } catch (e) {
     logError('bootstrap.authState', e);
   } finally {
-    if (useStore.getState().session.status === 'booting') {
+    if (epoch === sessionEpoch && useStore.getState().session.status === 'booting') {
       useStore.setState({ session: { status: 'signedOut' } });
     }
   }
