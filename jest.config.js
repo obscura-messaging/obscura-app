@@ -31,6 +31,7 @@ module.exports = {
     'src/domain/**/*.ts',
     'src/native/ObscuraModule.ts',
     'src/state/**/*.ts',
+    '!src/state/appState.ts',
     'src/utils/**/*.ts',
     'src/navigation/openPixViewer.ts',
     'src/components/confirm.ts',

@@ -13,7 +13,7 @@ import type {
 } from '@react-navigation/native-stack';
 
 import { useSessionStatus, subscribeToLaunchScreen } from '../state/store';
-import { useAppActive } from '../hooks/useAppActive';
+import { useAppActive } from '../state/appState';
 import { colors } from '../styles';
 import { CameraActiveContext } from './CameraActiveContext';
 
@@ -21,10 +21,10 @@ import { AuthScreen } from '../screens/AuthScreen';
 import { CameraScreen } from '../screens/CameraScreen';
 import { ChatListScreen } from '../screens/ChatListScreen';
 import { ChatScreen } from '../screens/ChatScreen';
-import { PhotoPreviewScreen } from '../screens/PhotoPreviewScreen';
+import { MediaPreviewScreen } from '../screens/MediaPreviewScreen';
 import { SafetyNumberScreen } from '../screens/SafetyNumberScreen';
 import { RecipientPickerScreen } from '../screens/RecipientPickerScreen';
-import { StoryViewerScreen } from '../screens/StoryViewerScreen';
+import { MediaViewerScreen } from '../screens/MediaViewerScreen';
 import { ProfileScreen } from '../screens/ProfileScreen';
 import { AddFriendScreen } from '../screens/AddFriendScreen';
 import { ScanFriendScreen } from '../screens/ScanFriendScreen';
@@ -147,8 +147,8 @@ export function RootNavigator() {
             options={headerOptions('Safety number')}
           />
           <RootStack.Screen
-            name="PhotoPreview"
-            component={PhotoPreviewScreen}
+            name="MediaPreview"
+            component={MediaPreviewScreen}
             // No animation, so the captured frame seems to freeze in place.
             options={{ presentation: 'fullScreenModal', animation: 'none' }}
           />
@@ -158,8 +158,8 @@ export function RootNavigator() {
             options={{ presentation: 'fullScreenModal' }}
           />
           <RootStack.Screen
-            name="StoryViewer"
-            component={StoryViewerScreen}
+            name="MediaViewer"
+            component={MediaViewerScreen}
             options={{ presentation: 'fullScreenModal', animation: 'fade' }}
           />
           <RootStack.Screen

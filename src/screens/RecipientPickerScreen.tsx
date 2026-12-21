@@ -9,7 +9,7 @@ import { toast } from '../components/Toast';
 import { CheckIcon } from '../components/icons';
 import { Avatar } from '../components/Avatar';
 import { useAcceptedFriends } from '../state/store';
-import { sendCapture } from '../state/sendMedia';
+import { sendCapture } from '../state/media';
 import type { RootStackScreenProps, RootStackParamList } from '../navigation/types';
 import { s, colors } from '../styles';
 

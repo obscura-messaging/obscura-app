@@ -539,7 +539,7 @@ describe('launch intent, debug log, clipboard & friend code helpers', () => {
       { id: 'p2', sentAt: 200 },
       { id: 'p1', sentAt: 100 },
     ]);
-    expect(navigate).toHaveBeenCalledWith('StoryViewer', {
+    expect(navigate).toHaveBeenCalledWith('MediaViewer', {
       mode: 'pix',
       userId: BOB,
       username: 'bob',

@@ -27,7 +27,7 @@ import { useSignedIn, useMessages, useAcceptedFriends, markSeen } from '../state
 import { usePeerTyping, notifyTyping, sendChatMessage } from '../state/chat';
 import { acknowledgeIdentityChange } from '../state/verification';
 import { identityChangeNotice } from '../domain/verification';
-import { useAppActive } from '../hooks/useAppActive';
+import { useAppActive } from '../state/appState';
 import { isBackSwipeGesture, shouldCompleteBackSwipe } from '../utils/gesture';
 import { errorMessage } from '../domain/errors';
 import { logError } from '../utils/log';

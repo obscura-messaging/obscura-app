@@ -1,15 +1,15 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { NavigatorScreenParams } from '@react-navigation/native';
 import type { MediaType } from '../domain/viewer';
-import type { Capture } from '../state/sendMedia';
+import type { Capture } from '../state/media';
 
 export type MainTabParamList = {
   Camera: undefined;
   Chats: undefined;
 };
 
-/** Normalized navigation target for `StoryViewer`: either live stories starting at a user, or specific view-once pix IDs. */
-export type StoryViewerParams =
+/** Normalized navigation target for `MediaViewer`: either live stories starting at a user, or specific view-once pix IDs. */
+export type MediaViewerParams =
   | { readonly mode: 'stories'; readonly initialUserId: string }
   | {
       readonly mode: 'pix';
@@ -25,9 +25,9 @@ export type RootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabParamList>;
   Chat: { userId: string; username: string };
   SafetyNumber: { userId: string; username: string };
-  PhotoPreview: { path: string; mediaType: MediaType };
+  MediaPreview: { path: string; mediaType: MediaType };
   RecipientPicker: Capture;
-  StoryViewer: StoryViewerParams;
+  MediaViewer: MediaViewerParams;
   Profile: undefined;
   AddFriend: undefined;
   ScanFriend: undefined;
