@@ -165,6 +165,10 @@ check-env env:
 android-run env="dev": (check-env env) android-config ensure-node-modules
     npm run android -- --mode {{env}}Debug {{ if env == "dev" { "--appIdSuffix dev" } else { "" } }}
 
+# Run Android JVM unit tests.
+android-test architectures="arm64-v8a": android-config ensure-node-modules
+    ./android/gradlew -p android :app:testDevDebugUnitTest --parallel {{ if architectures != "" { "-PreactNativeArchitectures=" + quote(architectures) } else { "" } }}
+
 # Assemble a compile-only Android release APK (env: dev or prod). Pass an
 # architecture list and false to skip R8 for a faster build:
 # just android-build arm64-v8a false
