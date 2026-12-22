@@ -89,10 +89,6 @@ final class ObscuraBridge: RCTEventEmitter {
     private var pendingLink: PendingLink?
     private var linkTask: Task<Void, Never>?
 
-    /// Consume-once cold-start deep-link target. Notification callbacks do not
-    /// populate it until iOS push delivery is implemented.
-    static var pendingLaunchScreen: String?
-
     override init() {
         super.init()
         ObscuraBridge.shared = self
@@ -118,6 +114,14 @@ final class ObscuraBridge: RCTEventEmitter {
         ObscuraSession.shared.onPeerTypingChangedCallback = { [weak self] peerUserId, isTyping in
             self?.emit(.typingChanged, ["peerUserId": peerUserId, "typing": isTyping])
         }
+        ObscuraSession.shared.onPushTokenReceived = { [weak self] token in
+            self?.emit(.pushTokenReceived, ["token": token])
+        }
+        ObscuraSession.shared.onLaunchedFrom = { [weak self] screen in
+            guard let self, self.hasListeners else { return }
+            _ = ObscuraSession.shared.consumeLaunchIntent()
+            self.emit(.launchedFrom, ["screen": screen])
+        }
         // Re-subscribe when the live client is swapped (login/register/restore).
         ObscuraSession.shared.onClientReplaced = { [weak self] client in
             self?.bindEvents(client)
@@ -138,7 +142,12 @@ final class ObscuraBridge: RCTEventEmitter {
     /// Single named stream; payloads are discriminated by `type`.
     override func supportedEvents() -> [String]! { ["ObscuraEvent"] }
 
-    override func startObserving() { hasListeners = true }
+    override func startObserving() {
+        hasListeners = true
+        if let token = ObscuraSession.shared.pendingPushToken {
+            emit(.pushTokenReceived, ["token": token])
+        }
+    }
     override func stopObserving() { hasListeners = false }
 
     // MARK: - Emission
@@ -1001,9 +1010,6 @@ extension ObscuraBridge {
 }
 
 // MARK: - Push permission + core token registration
-//
-// Permission requests and core token registration are implemented. APNs/FCM
-// token delivery is not wired to `pushTokenReceived`, so iOS push is not active.
 
 extension ObscuraBridge {
 
@@ -1037,16 +1043,14 @@ extension ObscuraBridge {
 //
 // appStateChanged is already wired in init() via ObscuraSession.onAppStateChanged.
 // Cold-start deep links arrive via getLaunchIntent (consume-once); warm-start taps
-// via the launchedFrom event. Notification callbacks are not wired, so
-// getLaunchIntent currently returns nil.
+// via the launchedFrom event.
 
 extension ObscuraBridge {
 
     /// Returns the cold-start deep-link target once, then nil. Called once on mount.
     @objc(getLaunchIntent:rejecter:)
     func getLaunchIntent(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        if let screen = ObscuraBridge.pendingLaunchScreen {
-            ObscuraBridge.pendingLaunchScreen = nil
+        if let screen = ObscuraSession.shared.consumeLaunchIntent() {
             resolve(["screen": screen])
         } else {
             resolve(nil)
@@ -1056,11 +1060,5 @@ extension ObscuraBridge {
     @objc(getDebugLog:rejecter:)
     func getDebugLog(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         resolve(ObscuraSession.shared.client?.getDebugLog() ?? [])
-    }
-
-    /// Called from AppDelegate when a warm-start deep link arrives (notification
-    /// tapped while running). Cold starts use `getLaunchIntent` instead.
-    static func deliverLaunchedFrom(_ screen: String) {
-        shared?.emit(.launchedFrom, ["screen": screen])
     }
 }

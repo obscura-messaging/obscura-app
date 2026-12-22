@@ -12,13 +12,14 @@ use crate::error::ObscuraError;
 use crate::lifecycle::PushDrainOutcome;
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
 use crate::redact::RedactingLogger;
-use crate::types::{AuthState, ObscuraClientConfig};
+use crate::types::{AuthState, ObscuraClientConfig, PushPlatform};
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct SessionManagerConfig {
     pub api_url: String,
     pub device_name: String,
     pub attachment_cache_dir: Option<String>,
+    pub push_platform: PushPlatform,
 }
 
 /// Platform-specific account database path, key material, and file-protection hooks.
@@ -159,6 +160,7 @@ impl SessionManagerInner {
             database_key: db_key,
             device_name: self.config.device_name.clone(),
             attachment_cache_dir: self.config.attachment_cache_dir.clone(),
+            push_platform: self.config.push_platform,
         };
         let client = ObscuraClient::open_with_clock(
             config,
@@ -719,6 +721,7 @@ mod tests {
                 api_url: "https://api.example.test".to_owned(),
                 device_name: "TestDevice".to_owned(),
                 attachment_cache_dir: Some(cache_dir.to_string_lossy().into_owned()),
+                push_platform: PushPlatform::Fcm,
             },
             host,
             storage,

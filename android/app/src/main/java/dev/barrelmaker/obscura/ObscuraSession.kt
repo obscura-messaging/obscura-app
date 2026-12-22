@@ -16,6 +16,7 @@ import uniffi.obscura_core.EntryModel
 import uniffi.obscura_core.ObscuraClient
 import uniffi.obscura_core.ObscuraException
 import uniffi.obscura_core.ObscuraLogger
+import uniffi.obscura_core.PushPlatform
 import uniffi.obscura_core.SessionManager
 import uniffi.obscura_core.SessionManagerConfig
 import uniffi.obscura_core.SessionManagerListener
@@ -135,6 +136,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
                 apiUrl = API_URL,
                 deviceName = deviceName,
                 attachmentCacheDir = File(appContext.cacheDir, "attachments").absolutePath,
+                pushPlatform = PushPlatform.FCM,
             ),
             AndroidAccountStorageHost(appContext),
             sessionStorage,

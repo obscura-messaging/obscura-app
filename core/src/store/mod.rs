@@ -408,7 +408,8 @@ fn init_connection(path: Option<&str>, key: &[u8]) -> Result<Connection, Obscura
             conn.execute_batch(&format!(
                 "PRAGMA key = \"x'{hex}'\";
                  PRAGMA kdf_iter = 1;
-                 PRAGMA cipher_page_size = 4096;"
+                 PRAGMA cipher_page_size = 4096;
+                 PRAGMA busy_timeout = 5000;"
             ))
             .map_err(map_open_err)?;
 

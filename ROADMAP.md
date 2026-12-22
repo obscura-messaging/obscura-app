@@ -14,15 +14,12 @@
 - Disappearing messages and pix. They are erased on every device 15 minutes
   after the recipient sees them, or 30 days after sending if never seen.
 - Screen capture blocked on Android and iOS.
-- Android push: silent FCM wakes, generic local notifications, and a chat-list
-  destination on tap.
+- Android and iOS push: silent FCM wakes on Android, direct APNs +
+  Notification Service Extension on iOS, generic local notifications, and a
+  chat-list destination on tap.
 - In-app debug log on the Profile tab.
 - Device linking: the primary approves a new device by QR code and sends it
   the account identity, friends and message history.
-
-## Gaps
-
-- iOS push ([`IOS_PARITY.md`](docs/IOS_PARITY.md)).
 
 ## Next
 

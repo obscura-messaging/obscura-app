@@ -151,7 +151,8 @@ final class ObscuraCoreTests: XCTestCase {
                 databasePath: dbPath,
                 databaseKey: keyA,
                 deviceName: "iPhone",
-                attachmentCacheDir: tempDir.appendingPathComponent("cache").path
+                attachmentCacheDir: tempDir.appendingPathComponent("cache").path,
+                pushPlatform: .apns
             ),
             sessionStorage: storage,
             transport: transport,
@@ -181,7 +182,8 @@ final class ObscuraCoreTests: XCTestCase {
                     databasePath: dbPath,
                     databaseKey: keyB,
                     deviceName: "iPhone",
-                    attachmentCacheDir: nil
+                    attachmentCacheDir: nil,
+                    pushPlatform: .apns
                 ),
                 sessionStorage: storage,
                 transport: transport,
@@ -201,7 +203,8 @@ final class ObscuraCoreTests: XCTestCase {
                 databasePath: dbPath,
                 databaseKey: keyA,
                 deviceName: "iPhone",
-                attachmentCacheDir: nil
+                attachmentCacheDir: nil,
+                pushPlatform: .apns
             ),
             sessionStorage: storage,
             transport: transport,

@@ -107,14 +107,22 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
     var onMessageReceivedCallback: ((EntryModel) -> Void)?
     var onPeerTypingChangedCallback: ((String, Bool) -> Void)?
     var onAppStateChanged: ((Bool) -> Void)?
+    private(set) var pendingPushToken: String?
+    var onPushTokenReceived: ((String) -> Void)?
+    private(set) var pendingLaunchScreen: String?
+    var onLaunchedFrom: ((String) -> Void)?
 
     private init() {
         SharedContainer.logStatus { NSLog("%@", $0) }
+        if appInForeground {
+            SharedContainer.ForegroundLock.acquire()
+        }
         manager = SessionManager(
             config: SessionManagerConfig(
                 apiUrl: Self.apiURL,
                 deviceName: deviceName,
-                attachmentCacheDir: Self.attachmentCacheDir?.path
+                attachmentCacheDir: Self.attachmentCacheDir?.path,
+                pushPlatform: .apns
             ),
             storageHost: IosAccountStorageHost(),
             sessionStorage: storage,
@@ -149,6 +157,22 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
 
     func discardClient() async {
         await manager.discardClient()
+    }
+
+    func deliverPushToken(_ hex: String) {
+        pendingPushToken = hex
+        onPushTokenReceived?(hex)
+    }
+
+    func deliverLaunchIntent(screen: String) {
+        pendingLaunchScreen = screen
+        onLaunchedFrom?(screen)
+    }
+
+    func consumeLaunchIntent() -> String? {
+        let screen = pendingLaunchScreen
+        pendingLaunchScreen = nil
+        return screen
     }
 
     // MARK: - SessionManagerListener
@@ -188,10 +212,10 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
 
     // MARK: - App lifecycle
     //
-    // The core decides when to connect, disconnect and notify; this only
-    // forwards OS presence. When APNs token delivery lands (docs/IOS_PARITY.md),
-    // the silent-push handler awaits `manager.drainForPush(budgetMs:)` and
-    // posts the returned `notice`, mapped to generic copy, in one notification slot.
+    // The core decides when to connect, disconnect and notify; this forwards OS
+    // presence and coordinates `SharedContainer.ForegroundLock` with the
+    // Notification Service Extension so background push drains skip when the
+    // main app is active in the foreground.
 
     private func observeAppLifecycle() {
         let center = NotificationCenter.default
@@ -205,7 +229,13 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
 
     private func setForeground(_ foreground: Bool) {
         appInForeground = foreground
-        if foreground { manager.appForegrounded() } else { manager.appBackgrounded() }
+        if foreground {
+            SharedContainer.ForegroundLock.acquire()
+            manager.appForegrounded()
+        } else {
+            manager.appBackgrounded()
+            SharedContainer.ForegroundLock.release()
+        }
         onAppStateChanged?(foreground)
     }
 }

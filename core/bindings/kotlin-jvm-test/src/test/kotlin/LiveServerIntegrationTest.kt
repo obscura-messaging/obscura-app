@@ -34,6 +34,7 @@ import uniffi.obscura_core.ObscuraClientConfig
 import uniffi.obscura_core.ObscuraException
 import uniffi.obscura_core.ObscuraLogger
 import uniffi.obscura_core.PersistedSession
+import uniffi.obscura_core.PushPlatform
 import uniffi.obscura_core.SessionStorage
 import uniffi.obscura_core.Transport
 import uniffi.obscura_core.WebSocketHandle
@@ -197,6 +198,7 @@ class LiveServerIntegrationTest {
                 databaseKey = ByteArray(32) { 0x11 },
                 deviceName = "Alice Primary",
                 attachmentCacheDir = dir.resolve("alice_cache").toString(),
+                pushPlatform = PushPlatform.FCM,
             ),
             LiveMemoryStorage(),
             transport,
@@ -210,6 +212,7 @@ class LiveServerIntegrationTest {
                 databaseKey = ByteArray(32) { 0x22 },
                 deviceName = "Bob Primary",
                 attachmentCacheDir = dir.resolve("bob_cache").toString(),
+                pushPlatform = PushPlatform.FCM,
             ),
             LiveMemoryStorage(),
             transport,
@@ -282,6 +285,7 @@ class LiveServerIntegrationTest {
                     databaseKey = ByteArray(32) { 0x33 },
                     deviceName = "Alice Tablet",
                     attachmentCacheDir = dir.resolve("alice_tablet_cache").toString(),
+                    pushPlatform = PushPlatform.FCM,
                 ),
                 LiveMemoryStorage(),
                 transport,

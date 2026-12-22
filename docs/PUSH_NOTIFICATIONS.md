@@ -14,20 +14,29 @@ every push payload in transit.
   `New message`, `New friend request`) and a generic destination (`screen=chat`).
   Usernames, captions, message previews, thumbnails, and user/message IDs are
   never placed into OS notification payloads or tap intents.
-- **Single notification slot:** Reusing one notification ID replaces the prior
-  banner rather than accumulating a visible count or history of received items on
-  the lock screen.
+- **Single notification slot:** Reusing one notification ID (on Android) or
+  `threadIdentifier` (`obscura_notice` on iOS) avoids leaking a per-conversation
+  history or sender grouping on the lock screen.
 - **Process-scoped background drain:** On Android, an FCM data message wakes the
-  process without mounting React Native. `ObscuraSession` restores the core
+  process without mounting React Native; `ObscuraSession` restores the core
   session and asks the core to drain envelopes ([`CORE.md`](CORE.md)) within
-  the service execution budget.
+  the service execution budget. On iOS, a direct APNs `mutable-content` push
+  wakes the `NotificationService` app extension, which shares the App Group
+  SQLCipher database (with `PRAGMA busy_timeout = 5000`) and Keychain session,
+  skips draining when the main app holds `foreground.lock`, and otherwise drains
+  within its extension budget before rewriting the alert body to generic copy.
 - **The core picks the notice:** The drain reports at most one generic notice,
   and none if the app came to the foreground meanwhile. Deciding this once in
   the core keeps the privacy rule from depending on each host re-implementing
-  it; hosts can only map a fixed enum to fixed copy, so iOS push inherits it.
+  it; hosts can only map a fixed enum to fixed copy, so Android and iOS share
+  the same guarantee.
 
 ## Server contract
 
 ```text
 PUT /v1/push-token
 Authorization: Bearer <device-scoped JWT>
+Content-Type: application/json
+
+{ "token": "<fcm-or-apns-token>", "platform": "fcm" | "apns" }
+```

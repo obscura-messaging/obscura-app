@@ -23,6 +23,7 @@ import uniffi.obscura_core.ObscuraClientConfig
 import uniffi.obscura_core.ObscuraException
 import uniffi.obscura_core.ObscuraLogger
 import uniffi.obscura_core.PersistedSession
+import uniffi.obscura_core.PushPlatform
 import uniffi.obscura_core.SessionStorage
 import uniffi.obscura_core.Transport
 import uniffi.obscura_core.WebSocketHandle
@@ -163,6 +164,7 @@ class BindingsTest {
                 databaseKey = keyA,
                 deviceName = "Pixel 9",
                 attachmentCacheDir = dir.resolve("cache").toString(),
+                pushPlatform = PushPlatform.FCM,
             ),
             storage,
             transport,
@@ -189,6 +191,7 @@ class BindingsTest {
                 databaseKey = ByteArray(0),
                 deviceName = "Alice Tablet",
                 attachmentCacheDir = null,
+                pushPlatform = PushPlatform.FCM,
             ),
             MemorySessionStorage(),
             transport,
@@ -214,6 +217,7 @@ class BindingsTest {
                     databaseKey = keyB,
                     deviceName = "Pixel 9",
                     attachmentCacheDir = null,
+                    pushPlatform = PushPlatform.FCM,
                 ),
                 storage,
                 transport,
@@ -232,6 +236,7 @@ class BindingsTest {
                 databaseKey = keyA,
                 deviceName = "Pixel 9",
                 attachmentCacheDir = null,
+                pushPlatform = PushPlatform.FCM,
             ),
             storage,
             transport,
