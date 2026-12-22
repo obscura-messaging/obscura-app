@@ -7,7 +7,7 @@ import { useSignedIn } from '../state/store';
 import type { RootStackParamList } from '../navigation/types';
 import { AddFriendIcon } from './icons';
 import { Avatar } from './Avatar';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 export const MAIN_HEADER_CONTENT_HEIGHT = 56;
 

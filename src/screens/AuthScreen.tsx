@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, Image, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { View, Text, Image, StyleSheet } from 'react-native';
 import { MIN_PASSWORD_LENGTH, credentialsProblem, logIn, register } from '../state/login';
 import { KeyboardScreen } from '../components/KeyboardScreen';
 import { LinkThisDevice } from '../components/LinkThisDevice';
+import { Button, Input, Screen } from '../components/ui';
 import { errorMessage } from '../domain/errors';
-import { s, colors } from '../styles';
+import { colors } from '../theme';
 
 type Phase =
   | { kind: 'idle' }
@@ -52,62 +52,46 @@ export function AuthScreen() {
 
   if (phase.kind === 'linking') {
     return (
-      <SafeAreaView style={s.container}>
+      <Screen safeArea>
         <LinkThisDevice
           username={username}
           password={password}
           onBack={() => setPhase({ kind: 'idle' })}
         />
-      </SafeAreaView>
+      </Screen>
     );
   }
 
   return (
-    <SafeAreaView style={s.container}>
+    <Screen safeArea>
       <KeyboardScreen>
         <View style={a.box}>
           <Image source={require('../assets/logo.png')} style={a.logo} resizeMode="contain" />
           <Text style={a.subtitle}>Encrypted everything</Text>
           {phase.kind === 'error' && <Text style={a.error}>{phase.message}</Text>}
           {phase.kind === 'submitting' && <Text style={a.progress}>{phase.label}</Text>}
-          <TextInput
-            style={s.input}
+          <Input
             placeholder="Username"
-            placeholderTextColor={colors.textDim}
             value={username}
             onChangeText={setUsername}
             autoCapitalize="none"
             autoCorrect={false}
             editable={!busy}
           />
-          <TextInput
-            style={s.input}
+          <Input
             placeholder={`Password (${MIN_PASSWORD_LENGTH}+ chars)`}
-            placeholderTextColor={colors.textDim}
             value={password}
             onChangeText={setPassword}
             secureTextEntry
             editable={!busy}
           />
           <View style={a.buttons}>
-            <TouchableOpacity
-              style={[s.primaryBtn, busy && s.btnDisabled]}
-              onPress={onLogIn}
-              disabled={busy}
-            >
-              <Text style={s.primaryBtnText}>Log in</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[s.secondaryBtn, busy && s.btnDisabled]}
-              onPress={onRegister}
-              disabled={busy}
-            >
-              <Text style={s.secondaryBtnText}>Sign up</Text>
-            </TouchableOpacity>
+            <Button label="Log in" onPress={onLogIn} disabled={busy} />
+            <Button label="Sign up" variant="secondary" onPress={onRegister} disabled={busy} />
           </View>
         </View>
       </KeyboardScreen>
-    </SafeAreaView>
+    </Screen>
   );
 }
 

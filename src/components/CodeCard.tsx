@@ -1,11 +1,12 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { copyToClipboard } from '../state/store';
 import { toast } from './Toast';
+import { Card } from './ui';
 import { encodeQR, type QRKind } from '../domain/qr';
 import { errorMessage } from '../domain/errors';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 interface CodeCardProps {
   kind: QRKind;
@@ -29,7 +30,7 @@ export function CodeCard({ kind, code, caption, copiedMessage }: CodeCardProps) 
 
   return (
     <>
-      <View style={cc.qrCard}>
+      <Card style={cc.qrCard}>
         {code !== null ? (
           <QRCode
             value={encodeQR(kind, code)}
@@ -40,7 +41,7 @@ export function CodeCard({ kind, code, caption, copiedMessage }: CodeCardProps) 
         ) : (
           <Text style={cc.dim}>Loading…</Text>
         )}
-      </View>
+      </Card>
       <Text style={cc.caption}>{caption}</Text>
       {code !== null && (
         <TouchableOpacity style={cc.codePill} onPress={copy}>
@@ -59,12 +60,10 @@ const cc = StyleSheet.create({
     width: 256,
     height: 256,
     borderRadius: 20,
-    backgroundColor: colors.surface,
+    padding: 0,
     justifyContent: 'center',
     alignItems: 'center',
     marginTop: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
   },
   dim: { color: colors.textDim, fontSize: 14 },
   caption: { color: colors.textDim, fontSize: 13, marginTop: 12, textAlign: 'center' },

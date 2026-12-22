@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, FlatList, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { errorMessage } from '../domain/errors';
@@ -8,10 +7,11 @@ import { sendButtonLabel, sendOutcomeToast } from '../domain/friends';
 import { toast } from '../components/Toast';
 import { CheckIcon } from '../components/icons';
 import { Avatar } from '../components/Avatar';
+import { Button, Screen, SectionHeader } from '../components/ui';
 import { useAcceptedFriends } from '../state/store';
 import { sendCapture } from '../state/media';
 import type { RootStackScreenProps, RootStackParamList } from '../navigation/types';
-import { s, colors } from '../styles';
+import { colors } from '../theme';
 
 export function RecipientPickerScreen({ route }: RootStackScreenProps<'RecipientPicker'>) {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -48,7 +48,7 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
   const count = selected.size + (includeStory ? 1 : 0);
 
   return (
-    <SafeAreaView style={s.container} edges={['top', 'bottom']}>
+    <Screen safeArea edges={['top', 'bottom']}>
       <View style={styles.header}>
         <TouchableOpacity onPress={() => nav.goBack()} disabled={sending}>
           <Text style={styles.cancelText}>Cancel</Text>
@@ -69,7 +69,7 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
         <Text style={styles.rowHint}>Visible to all friends</Text>
       </TouchableOpacity>
 
-      <Text style={[s.sectionTitle, styles.sectionTitle]}>friends</Text>
+      <SectionHeader title="friends" style={styles.sectionTitle} />
 
       <FlatList
         data={friends}
@@ -98,16 +98,13 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
         ListEmptyComponent={<Text style={styles.empty}>No friends yet</Text>}
       />
 
-      <TouchableOpacity
-        style={[s.primaryBtn, styles.sendBtn, (count === 0 || sending) && styles.sendBtnDisabled]}
+      <Button
+        label={sendButtonLabel(selected.size, includeStory, sending)}
         onPress={send}
         disabled={count === 0 || sending}
-      >
-        <Text style={s.primaryBtnText}>
-          {sendButtonLabel(selected.size, includeStory, sending)}
-        </Text>
-      </TouchableOpacity>
-    </SafeAreaView>
+        style={[styles.sendBtn, (count === 0 || sending) && styles.sendBtnDisabled]}
+      />
+    </Screen>
   );
 }
 

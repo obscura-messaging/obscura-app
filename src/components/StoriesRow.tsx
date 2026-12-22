@@ -6,7 +6,7 @@ import { Avatar } from './Avatar';
 import { storyGroups } from '../domain/viewer';
 import { useIdentity, useStories } from '../state/store';
 import type { RootStackParamList } from '../navigation/types';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 function StoryCircle({
   label,

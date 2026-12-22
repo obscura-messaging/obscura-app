@@ -35,7 +35,7 @@ import { toast } from '../components/Toast';
 import { SendIcon, ShieldIcon } from '../components/icons';
 import type { RootStackScreenProps, RootStackParamList } from '../navigation/types';
 import { openPixViewer } from '../navigation/openPixViewer';
-import { s, colors } from '../styles';
+import { colors } from '../theme';
 
 const DOT_STEP_MS = 200;
 
@@ -225,9 +225,9 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
   };
 
   return (
-    <SafeAreaView style={s.container} edges={['bottom']} {...backSwipe.panHandlers}>
+    <SafeAreaView style={cs.container} edges={['bottom']} {...backSwipe.panHandlers}>
       <KeyboardAvoidingView
-        style={s.container}
+        style={cs.container}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={headerHeight}
       >
@@ -289,7 +289,7 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
             onChangeText={onChangeText}
           />
           <TouchableOpacity
-            style={[cs.sendBtn, !text.trim() && s.btnDisabled]}
+            style={[cs.sendBtn, !text.trim() && cs.sendBtnDisabled]}
             onPress={send}
             disabled={!text.trim()}
           >
@@ -302,6 +302,7 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
 }
 
 const cs = StyleSheet.create({
+  container: { flex: 1, backgroundColor: colors.bg },
   messageList: { flex: 1, paddingHorizontal: 12 },
   // In an inverted FlatList, flex-end aligns short conversations to the visual top of the screen.
   listContent: { flexGrow: 1, justifyContent: 'flex-end', paddingVertical: 8 },
@@ -361,6 +362,7 @@ const cs = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  sendBtnDisabled: { opacity: 0.5 },
   pixBarFilled: {
     backgroundColor: colors.accent,
     borderRadius: 16,
