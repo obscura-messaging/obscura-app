@@ -19,8 +19,9 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackScreenProps, RootStackParamList } from '../navigation/types';
-import { colors } from '../styles';
+import { colors } from '../theme';
 import { CloseIcon } from '../components/icons';
+import { Button } from '../components/ui';
 import { clamp, touchDist } from '../utils/gesture';
 import {
   CAPTION_FONTS,
@@ -443,9 +444,7 @@ export function MediaPreviewScreen({ route }: RootStackScreenProps<'MediaPreview
               </TouchableOpacity>
             ))}
           </View>
-          <TouchableOpacity style={ps.sendBtn} onPress={onChoose}>
-            <Text style={ps.sendBtnText}>choose recipients</Text>
-          </TouchableOpacity>
+          <Button label="choose recipients" onPress={onChoose} />
         </View>
       )}
     </View>
@@ -555,6 +554,4 @@ const ps = StyleSheet.create({
   timerBtnActive: { backgroundColor: colors.accent },
   timerText: { color: '#fff', fontSize: 13, fontWeight: '600' },
   timerTextActive: { color: colors.onAccent },
-  sendBtn: { backgroundColor: colors.accent, borderRadius: 12, padding: 14, alignItems: 'center' },
-  sendBtnText: { color: colors.onAccent, fontWeight: '700', fontSize: 16 },
 });

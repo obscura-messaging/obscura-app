@@ -14,7 +14,7 @@ import type {
 
 import { useSessionStatus, subscribeToLaunchScreen } from '../state/store';
 import { useAppActive } from '../state/appState';
-import { colors } from '../styles';
+import { colors } from '../theme';
 import { CameraActiveContext } from './CameraActiveContext';
 
 import { AuthScreen } from '../screens/AuthScreen';

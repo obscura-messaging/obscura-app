@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 /** A disc with the first letter of `name`. */
 export function Avatar({

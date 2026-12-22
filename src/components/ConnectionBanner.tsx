@@ -3,7 +3,7 @@ import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useConnState, useSessionStatus } from '../state/store';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 /**
  * A "Reconnecting…" pill while signed in but not connected for longer than `GRACE_MS`, so launch and

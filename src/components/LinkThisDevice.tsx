@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Text, TouchableOpacity, ScrollView, StyleSheet } from 'react-native';
+import { Text, ScrollView, StyleSheet } from 'react-native';
 import { CodeCard } from './CodeCard';
 import { confirm } from './confirm';
+import { Button } from './ui';
 import { linkProblem, type LinkProblem } from '../domain/devices';
 import {
   cancelLink,
@@ -11,7 +12,7 @@ import {
 } from '../state/login';
 import { errorMessage } from '../domain/errors';
 import { logError } from '../utils/log';
-import { s, colors } from '../styles';
+import { colors } from '../theme';
 
 type Phase =
   { kind: 'starting' } | { kind: 'waiting'; code: string } | { kind: 'resetting' } | LinkProblem;
@@ -83,21 +84,24 @@ export function LinkThisDevice({ username, password, onBack }: LinkThisDevicePro
       {phase.kind === 'failed' && <Text style={styles.error}>{phase.message}</Text>}
 
       {(phase.kind === 'expired' || phase.kind === 'failed') && (
-        <TouchableOpacity style={[s.primaryBtn, styles.stretch]} onPress={start}>
-          <Text style={s.primaryBtnText}>Try again</Text>
-        </TouchableOpacity>
+        <Button label="Try again" onPress={start} style={styles.stretch} />
       )}
 
-      <TouchableOpacity style={[s.secondaryBtn, styles.stretch, styles.backBtn]} onPress={onBack}>
-        <Text style={s.secondaryBtnText}>Back</Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        style={styles.resetBtn}
+      <Button
+        label="Back"
+        variant="secondary"
+        onPress={onBack}
+        style={[styles.stretch, styles.backBtn]}
+      />
+      <Button
+        label="Lost your primary device? Reset account"
+        variant="ghost"
+        size="sm"
         onPress={reset}
         disabled={phase.kind === 'starting' || phase.kind === 'resetting'}
-      >
-        <Text style={styles.resetText}>Lost your primary device? Reset account</Text>
-      </TouchableOpacity>
+        style={styles.resetBtn}
+        textStyle={styles.resetText}
+      />
     </ScrollView>
   );
 }
@@ -110,6 +114,6 @@ const styles = StyleSheet.create({
   error: { color: colors.error, fontSize: 14, textAlign: 'center', marginVertical: 24 },
   stretch: { alignSelf: 'stretch' },
   backBtn: { marginTop: 24 },
-  resetBtn: { marginTop: 20, padding: 8 },
-  resetText: { color: colors.error, fontSize: 13, fontWeight: '600' },
+  resetBtn: { marginTop: 20, paddingHorizontal: 8, paddingVertical: 8 },
+  resetText: { color: colors.error },
 });

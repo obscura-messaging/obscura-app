@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { subscribeToast, toast, type ToastItem, type ToastType } from '../state/toast';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 export { subscribeToast, toast, type ToastItem, type ToastType };
 

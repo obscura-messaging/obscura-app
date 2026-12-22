@@ -19,12 +19,13 @@ import { StoriesRow } from '../components/StoriesRow';
 import { Avatar } from '../components/Avatar';
 import { confirm } from '../components/confirm';
 import { toast } from '../components/Toast';
+import { Button } from '../components/ui';
 import { MAIN_HEADER_CONTENT_HEIGHT, MainHeaderOverlay } from '../components/MainHeaderOverlay';
 import type { RootStackParamList } from '../navigation/types';
 import { openPixViewer } from '../navigation/openPixViewer';
 import { timeAgo } from '../utils/format';
 import { errorMessage } from '../domain/errors';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 function PixAvatar({ badge, friend }: { badge: PixBadge; friend: Friend }) {
   const hasNew = badge?.kind === 'new';
@@ -204,9 +205,13 @@ export function ChatListScreen() {
             <View style={cl.emptyWrap}>
               <Text style={cl.emptyTitle}>No friends yet</Text>
               <Text style={cl.emptySub}>Share your QR or friend code to start messaging.</Text>
-              <TouchableOpacity style={cl.emptyBtn} onPress={() => nav.navigate('AddFriend')}>
-                <Text style={cl.emptyBtnText}>Add a friend</Text>
-              </TouchableOpacity>
+              <Button
+                label="Add a friend"
+                variant="secondary"
+                onPress={() => nav.navigate('AddFriend')}
+                style={cl.emptyBtn}
+                textStyle={cl.emptyBtnText}
+              />
             </View>
           ) : undefined
         }
@@ -267,13 +272,6 @@ const cl = StyleSheet.create({
   emptyWrap: { alignItems: 'center', paddingHorizontal: 32, paddingTop: 56 },
   emptyTitle: { color: colors.text, fontSize: 18, fontWeight: '700', marginBottom: 6 },
   emptySub: { color: colors.textDim, fontSize: 14, textAlign: 'center', marginBottom: 20 },
-  emptyBtn: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 12,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-  },
+  emptyBtn: { paddingVertical: 12 },
   emptyBtnText: { color: colors.accent, fontWeight: '700', fontSize: 14 },
 });

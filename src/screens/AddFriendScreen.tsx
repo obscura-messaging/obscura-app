@@ -1,19 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { View, Text, StyleSheet } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { toast } from '../components/Toast';
 import { CodeCard } from '../components/CodeCard';
+import { Button, Input, Screen, SectionHeader } from '../components/ui';
 import { useSignedIn, addFriend, getFriendCode } from '../state/store';
 import { errorMessage } from '../domain/errors';
 import { logError } from '../utils/log';
 import type { RootStackParamList } from '../navigation/types';
-import { s, colors } from '../styles';
+import { colors } from '../theme';
 
 export function AddFriendScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const insets = useSafeAreaInsets();
   const { role } = useSignedIn();
   const [myCode, setMyCode] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState('');
@@ -40,7 +39,7 @@ export function AddFriendScreen() {
   };
 
   return (
-    <View style={[afs.container, { paddingBottom: insets.bottom + 24 }]}>
+    <Screen style={afs.container}>
       <CodeCard
         kind="friend"
         code={myCode}
@@ -55,40 +54,33 @@ export function AddFriendScreen() {
       )}
       {role === 'primary' && (
         <>
-          <Text style={[s.sectionTitle, afs.sectionLabel]}>add by code</Text>
+          <SectionHeader title="add by code" style={afs.sectionLabel} />
           <View style={afs.enterRow}>
-            <TextInput
-              style={[s.input, afs.input]}
+            <Input
+              style={afs.input}
               placeholder="Paste friend code"
-              placeholderTextColor={colors.textDim}
               value={codeInput}
               onChangeText={setCodeInput}
               autoCapitalize="none"
               autoCorrect={false}
             />
-            <TouchableOpacity
-              style={[s.primaryBtn, adding && s.btnDisabled]}
-              onPress={addByCode}
-              disabled={adding}
-            >
-              <Text style={s.primaryBtnText}>{adding ? '…' : 'Add'}</Text>
-            </TouchableOpacity>
+            <Button label={adding ? '…' : 'Add'} onPress={addByCode} disabled={adding} />
           </View>
 
-          <TouchableOpacity
-            style={[s.secondaryBtn, afs.scanBtn]}
+          <Button
+            label="Scan a friend's QR"
+            variant="secondary"
             onPress={() => nav.navigate('ScanFriend')}
-          >
-            <Text style={s.secondaryBtnText}>Scan a friend's QR</Text>
-          </TouchableOpacity>
+            style={afs.scanBtn}
+          />
         </>
       )}
-    </View>
+    </Screen>
   );
 }
 
 const afs = StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.bg, padding: 24, alignItems: 'center' },
+  container: { paddingHorizontal: 24, paddingTop: 24, alignItems: 'center' },
   divider: { height: 1, backgroundColor: colors.border, alignSelf: 'stretch', marginVertical: 24 },
   note: { color: colors.textDim, fontSize: 14, textAlign: 'center' },
   sectionLabel: { alignSelf: 'flex-start', marginTop: 0 },

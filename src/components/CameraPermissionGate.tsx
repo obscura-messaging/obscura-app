@@ -1,12 +1,13 @@
 import React, { type ReactNode, useCallback, useEffect, useState } from 'react';
-import { AppState, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, Linking, StyleSheet, Text, View } from 'react-native';
 import {
   Camera,
   type CameraPermissionStatus,
   useCameraPermission,
 } from 'react-native-vision-camera';
 import { canPromptFor } from '../state/permissions';
-import { colors } from '../styles';
+import { colors } from '../theme';
+import { Button } from './ui';
 
 interface CameraPermissionGateProps {
   children: ReactNode;
@@ -40,15 +41,12 @@ export function CameraPermissionGate({ children, message }: CameraPermissionGate
   return (
     <View style={s.container}>
       <Text style={s.message}>{message}</Text>
-      <TouchableOpacity
-        style={s.button}
+      <Button
+        label={status === null ? 'Checking access…' : canRequest ? 'Grant access' : 'Open settings'}
         onPress={canRequest ? request : () => Linking.openSettings()}
         disabled={status === null}
-      >
-        <Text style={s.buttonText}>
-          {status === null ? 'Checking access…' : canRequest ? 'Grant access' : 'Open settings'}
-        </Text>
-      </TouchableOpacity>
+        style={s.button}
+      />
       {!canRequest && status !== null && (
         <Text style={s.hint}>Enable camera access in Settings.</Text>
       )}
@@ -59,24 +57,21 @@ export function CameraPermissionGate({ children, message }: CameraPermissionGate
 const s = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#000',
+    backgroundColor: colors.bg,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 32,
   },
   message: {
-    color: '#fff',
+    color: colors.text,
     fontSize: 18,
     fontWeight: '600',
     marginBottom: 16,
     textAlign: 'center',
   },
   button: {
-    backgroundColor: colors.accent,
-    borderRadius: 12,
     paddingHorizontal: 24,
     paddingVertical: 12,
   },
-  buttonText: { color: colors.onAccent, fontWeight: '700', fontSize: 16 },
   hint: { color: '#aaa', fontSize: 14, marginTop: 12, textAlign: 'center' },
 });
