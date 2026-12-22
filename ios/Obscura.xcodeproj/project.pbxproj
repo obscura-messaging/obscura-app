@@ -22,7 +22,38 @@
 		C1A7F30D5E4B8A9612340001 /* SharedContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A7F30D5E4B8A9612340002 /* SharedContainer.swift */; };
 		DED0713712B8F3517F7CA49C /* ScreenSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A752FEB31FD6E940225BE227 /* ScreenSecurity.swift */; };
 		EA12D49AABB929C53CDEC027 /* ObscuraCore in Frameworks */ = {isa = PBXBuildFile; productRef = 341F78DAE53D40FF1D97FDFB /* ObscuraCore */; };
+		D2A8B4011E7C40000000000E /* ObscuraCore in Frameworks */ = {isa = PBXBuildFile; productRef = D2A8B4011E7C40000000000D /* ObscuraCore */; };
+		D2A8B4011E7C400000000010 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2A8B4011E7C400000000003 /* NotificationService.swift */; };
+		D2A8B4011E7C400000000011 /* SharedContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A7F30D5E4B8A9612340002 /* SharedContainer.swift */; };
+		D2A8B4011E7C400000000012 /* DatabaseSecret.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E91C7014D8A2109A51B0002 /* DatabaseSecret.swift */; };
+		D2A8B4011E7C400000000013 /* KeychainSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B389CC240177117C3ED0446C /* KeychainSession.swift */; };
+		D2A8B4011E7C400000000014 /* UrlSessionTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E91C7014D8A2109A51B0004 /* UrlSessionTransport.swift */; };
+		D2A8B4011E7C400000000015 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D2A8B4011E7C400000000002 /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D2A8B4011E7C400000000017 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 83CBB9F71A601CBA00E9B192 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D2A8B4011E7C400000000001;
+			remoteInfo = NotificationService;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		D2A8B4011E7C400000000016 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				D2A8B4011E7C400000000015 /* NotificationService.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		04DA4A9CC1A1B5B2D06BCF3F /* ObscuraSession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Obscura/ObscuraSession.swift; sourceTree = "<group>"; };
@@ -47,6 +78,10 @@
 		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 		0B5E1C0F2A9D4E7300C0F1A1 /* Dev.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Dev.xcconfig; path = Config/Dev.xcconfig; sourceTree = "<group>"; };
 		0B5E1C0F2A9D4E7300C0F1A2 /* Prod.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Prod.xcconfig; path = Config/Prod.xcconfig; sourceTree = "<group>"; };
+		D2A8B4011E7C400000000002 /* NotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D2A8B4011E7C400000000003 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService/NotificationService.swift; sourceTree = "<group>"; };
+		D2A8B4011E7C400000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = NotificationService/Info.plist; sourceTree = "<group>"; };
+		D2A8B4011E7C400000000005 /* NotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NotificationService/NotificationService.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -56,6 +91,14 @@
 			files = (
 				0C80B921A6F3F58F76C31292 /* libPods-Obscura.a in Frameworks */,
 				EA12D49AABB929C53CDEC027 /* ObscuraCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D2A8B4011E7C400000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D2A8B4011E7C40000000000E /* ObscuraCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -113,6 +156,7 @@
 			isa = PBXGroup;
 			children = (
 				13B07FAE1A68108700A75B9A /* Obscura */,
+				D2A8B4011E7C400000000006 /* NotificationService */,
 				0B5E1C0F2A9D4E7300C0F1A0 /* Config */,
 				832341AE1AAA6A7D00B99B32 /* Libraries */,
 				83CBBA001A601CBA00E9B192 /* Products */,
@@ -128,8 +172,19 @@
 			isa = PBXGroup;
 			children = (
 				13B07F961A680F5B00A75B9A /* Obscura.app */,
+				D2A8B4011E7C400000000002 /* NotificationService.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		D2A8B4011E7C400000000006 /* NotificationService */ = {
+			isa = PBXGroup;
+			children = (
+				D2A8B4011E7C400000000003 /* NotificationService.swift */,
+				D2A8B4011E7C400000000004 /* Info.plist */,
+				D2A8B4011E7C400000000005 /* NotificationService.entitlements */,
+			);
+			name = NotificationService;
 			sourceTree = "<group>";
 		};
 		BBD78D7AC51CEA395F1C20DB /* Pods */ = {
@@ -155,10 +210,12 @@
 				00DD1BFF1BD5951E006B06BC /* Bundle React Native code and images */,
 				00EEFC60759A1932668264C0 /* [CP] Embed Pods Frameworks */,
 				E235C05ADACE081382539298 /* [CP] Copy Pods Resources */,
+				D2A8B4011E7C400000000016 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				D2A8B4011E7C400000000018 /* PBXTargetDependency */,
 			);
 			name = Obscura;
 			packageProductDependencies = (
@@ -167,6 +224,26 @@
 			productName = Obscura;
 			productReference = 13B07F961A680F5B00A75B9A /* Obscura.app */;
 			productType = "com.apple.product-type.application";
+		};
+		D2A8B4011E7C400000000001 /* NotificationService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D2A8B4011E7C40000000000A /* Build configuration list for PBXNativeTarget "NotificationService" */;
+			buildPhases = (
+				D2A8B4011E7C400000000007 /* Sources */,
+				D2A8B4011E7C400000000008 /* Frameworks */,
+				D2A8B4011E7C400000000009 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NotificationService;
+			packageProductDependencies = (
+				D2A8B4011E7C40000000000D /* ObscuraCore */,
+			);
+			productName = NotificationService;
+			productReference = D2A8B4011E7C400000000002 /* NotificationService.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -179,6 +256,9 @@
 				TargetAttributes = {
 					13B07F861A680F5B00A75B9A = {
 						LastSwiftMigration = 1120;
+					};
+					D2A8B4011E7C400000000001 = {
+						CreatedOnToolsVersion = 16.0;
 					};
 				};
 			};
@@ -199,6 +279,7 @@
 			projectRoot = "";
 			targets = (
 				13B07F861A680F5B00A75B9A /* Obscura */,
+				D2A8B4011E7C400000000001 /* NotificationService */,
 			);
 		};
 /* End PBXProject section */
@@ -211,6 +292,13 @@
 				81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */,
 				13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
 				66334826ACC6590D28987E84 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D2A8B4011E7C400000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -309,7 +397,27 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D2A8B4011E7C400000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D2A8B4011E7C400000000010 /* NotificationService.swift in Sources */,
+				D2A8B4011E7C400000000011 /* SharedContainer.swift in Sources */,
+				D2A8B4011E7C400000000012 /* DatabaseSecret.swift in Sources */,
+				D2A8B4011E7C400000000013 /* KeychainSession.swift in Sources */,
+				D2A8B4011E7C400000000014 /* UrlSessionTransport.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D2A8B4011E7C400000000018 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D2A8B4011E7C400000000001 /* NotificationService */;
+			targetProxy = D2A8B4011E7C400000000017 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		13B07F941A680F5B00A75B9A /* Debug */ = {
@@ -337,6 +445,7 @@
 					"-ObjC",
 					"-lc++",
 				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OBSCURA_APP_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = Obscura;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -371,7 +480,72 @@
 					"-ObjC",
 					"-lc++",
 				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OBSCURA_APP_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = Obscura;
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "$(OBSCURA_APP_PROVISIONING_PROFILE)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Release;
+		};
+		D2A8B4011E7C40000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = NotificationService/NotificationService.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = KY4LCG34B8;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NotificationService/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OBSCURA_APP_BUNDLE_IDENTIFIER).NotificationService";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Debug;
+		};
+		D2A8B4011E7C40000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = NotificationService/NotificationService.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = KY4LCG34B8;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NotificationService/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OBSCURA_APP_BUNDLE_IDENTIFIER).NotificationService";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "$(OBSCURA_NSE_PROVISIONING_PROFILE)";
+				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -565,6 +739,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		D2A8B4011E7C40000000000A /* Build configuration list for PBXNativeTarget "NotificationService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D2A8B4011E7C40000000000B /* Debug */,
+				D2A8B4011E7C40000000000C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -576,6 +759,11 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		341F78DAE53D40FF1D97FDFB /* ObscuraCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1C243CB3AF1E9160BE44811C /* XCLocalSwiftPackageReference "ObscuraCore" */;
+			productName = ObscuraCore;
+		};
+		D2A8B4011E7C40000000000D /* ObscuraCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 1C243CB3AF1E9160BE44811C /* XCLocalSwiftPackageReference "ObscuraCore" */;
 			productName = ObscuraCore;

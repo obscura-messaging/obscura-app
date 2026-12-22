@@ -12,6 +12,7 @@ use crate::auth::TokenStatus;
 use crate::crypto::prekeys::{DeviceKeysJson, PreKeyBundleJson, PreKeyCounts, PreKeyUploadJson};
 use crate::error::ObscuraError;
 use crate::network::transport::{HttpRequest, Transport};
+use crate::types::PushPlatform;
 use crate::wire::uuid_codec::is_uuid;
 
 pub const MAX_RETRIES: u32 = 2;
@@ -260,8 +261,15 @@ impl APIClient {
         Ok(())
     }
 
-    pub async fn register_push_token(&self, push_token: &str) -> Result<(), ObscuraError> {
-        let body = json!({ "token": push_token });
+    pub async fn register_push_token(
+        &self,
+        push_token: &str,
+        platform: PushPlatform,
+    ) -> Result<(), ObscuraError> {
+        let body = json!({
+            "token": push_token,
+            "platform": platform.as_str(),
+        });
         self.send_json("PUT", "/v1/push-token", &body, Auth::Session)
             .await?;
         Ok(())

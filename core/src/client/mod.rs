@@ -27,7 +27,7 @@ use crate::store::{DbHandle, EffectDispatcher, PostCommitEffect, identity_store}
 use crate::types::{
     AuthState, CaptureResult, ConnectionState, ConversationItem, DeviceInfo, EntryModel, Friend,
     FriendStatus, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
-    StoryItem, SubmissionResult, TypingState,
+    PushPlatform, StoryItem, SubmissionResult, TypingState,
 };
 use crate::wire::friend_code;
 use crate::wire::typing::{TypingTracker, typing_conv_id};
@@ -58,6 +58,7 @@ pub struct ObscuraClient {
     pub(crate) typing: TypingTracker,
     logger: Arc<dyn ObscuraLogger>,
     attachment_cache_dir: Option<PathBuf>,
+    push_platform: PushPlatform,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     debug_log: Arc<Mutex<VecDeque<String>>>,
     entry_dispatcher_job: Mutex<Option<JoinHandle<()>>>,
@@ -237,7 +238,9 @@ impl ObscuraClient {
 
     pub async fn register_push_token(&self, token: String) -> Result<(), ObscuraError> {
         self.require_fresh_token().await?;
-        self.api.register_push_token(&token).await
+        self.api
+            .register_push_token(&token, self.push_platform)
+            .await
     }
 
     pub async fn get_friends(&self) -> Result<Vec<Friend>, ObscuraError> {
@@ -591,6 +594,7 @@ impl ObscuraClient {
             typing,
             logger: Arc::clone(&logger),
             attachment_cache_dir: config.attachment_cache_dir.map(PathBuf::from),
+            push_platform: config.push_platform,
             clock: Arc::clone(&clock),
             debug_log: Arc::clone(&debug_log),
             entry_dispatcher_job: Mutex::new(None),

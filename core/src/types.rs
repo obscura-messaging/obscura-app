@@ -559,6 +559,21 @@ pub struct SubmissionResult {
     pub error: Option<String>,
 }
 
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushPlatform {
+    Fcm,
+    Apns,
+}
+
+impl PushPlatform {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PushPlatform::Fcm => "fcm",
+            PushPlatform::Apns => "apns",
+        }
+    }
+}
+
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct ObscuraClientConfig {
     pub api_url: String,
@@ -566,6 +581,7 @@ pub struct ObscuraClientConfig {
     pub database_key: Vec<u8>,
     pub device_name: String,
     pub attachment_cache_dir: Option<String>,
+    pub push_platform: PushPlatform,
 }
 
 impl ObscuraClientConfig {

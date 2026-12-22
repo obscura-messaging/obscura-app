@@ -46,7 +46,7 @@ pub use types::{
     AttachmentRef, AuthState, CaptureResult, ConnectionState, ConversationContent,
     ConversationItem, DeviceInfo, EntryModel, Friend, FriendIdentity, FriendStatus,
     IdentityVerification, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
-    StoryItem, SubmissionResult, SubmissionStatus, TypingState,
+    PushPlatform, StoryItem, SubmissionResult, SubmissionStatus, TypingState,
 };
 
 /// Best-effort removal of orphaned regular files in `processed_dir` older than `max_age_secs`.

@@ -11,7 +11,7 @@ use obscura_core::proto::client::{
 };
 use obscura_core::types::{
     ConversationKind, Friend, FriendIdentity, FriendStatus, MAX_DISPLAY_DURATION_SECS, MediaType,
-    ObscuraClientConfig, TypingState, display_duration_from_wire,
+    ObscuraClientConfig, PushPlatform, TypingState, display_duration_from_wire,
 };
 use obscura_core::wire::{codec, friend_code, typing::TypingTracker, uuid_codec};
 use prost::Message as _;
@@ -475,6 +475,7 @@ fn friend_code_uuid_attachment_typing_and_config_validation() {
             database_key: vec![],
             device_name: "Pixel".to_owned(),
             attachment_cache_dir: None,
+            push_platform: PushPlatform::Fcm,
         };
         assert!(cfg.validate().is_ok(), "should accept {valid_url}");
     }
@@ -493,6 +494,7 @@ fn friend_code_uuid_attachment_typing_and_config_validation() {
             database_key: vec![],
             device_name: "Pixel".to_owned(),
             attachment_cache_dir: None,
+            push_platform: PushPlatform::Fcm,
         };
         assert!(cfg.validate().is_err(), "should reject {invalid_url}");
     }

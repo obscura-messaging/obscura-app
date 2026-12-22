@@ -12,6 +12,7 @@ const environments = {
     name: 'Obscura Dev',
     host: 'devscura.barrelmaker.dev',
     profile: 'Obscura Dev App Store',
+    nseProfile: 'Obscura Dev NotificationService App Store',
     internalTestingOnly: true,
   },
   prod: {
@@ -19,6 +20,7 @@ const environments = {
     name: 'Obscura',
     host: 'obscura.barrelmaker.dev',
     profile: 'Obscura App Store',
+    nseProfile: 'Obscura NotificationService App Store',
     internalTestingOnly: false,
   },
 };
@@ -76,17 +78,18 @@ describe('dev and prod environments', () => {
           .map(line => [line.slice(0, line.indexOf(' = ')), line.slice(line.indexOf(' = ') + 3)]),
       );
 
-    it.each(envs)('%s.xcconfig has the expected bundle id, name, server and profile', env => {
+    it.each(envs)('%s.xcconfig has the expected bundle id, name, server and profiles', env => {
       expect(xcconfig(env)).toEqual({
-        PRODUCT_BUNDLE_IDENTIFIER: environments[env].appId,
+        OBSCURA_APP_BUNDLE_IDENTIFIER: environments[env].appId,
         OBSCURA_DISPLAY_NAME: environments[env].name,
         OBSCURA_API_HOST: environments[env].host,
-        'PROVISIONING_PROFILE_SPECIFIER[config=Release][sdk=iphoneos*]': environments[env].profile,
+        OBSCURA_APP_PROVISIONING_PROFILE: environments[env].profile,
+        OBSCURA_NSE_PROVISIONING_PROFILE: environments[env].nseProfile,
       });
     });
 
     it.each(envs)(
-      '%s export options sign with its profile and restrict TestFlight as expected',
+      '%s export options sign with its profiles and restrict TestFlight as expected',
       env => {
         const plist = source(`ios/Config/${fileName(env)}-ExportOptions.plist`);
         const profiles = match(
@@ -99,7 +102,10 @@ describe('dev and prod environments', () => {
             m[1],
             m[2],
           ]),
-        ).toEqual([[environments[env].appId, environments[env].profile]]);
+        ).toEqual([
+          [environments[env].appId, environments[env].profile],
+          [`${environments[env].appId}.NotificationService`, environments[env].nseProfile],
+        ]);
         expect(
           match(
             plist,
@@ -111,15 +117,21 @@ describe('dev and prod environments', () => {
     );
 
     it('leaves environment settings to the xcconfig files', () => {
-      // A target-level value would silently override the xcconfig for every build.
+      // A target-level literal would silently override the xcconfig for every build.
       const project = source('ios/Obscura.xcodeproj/project.pbxproj');
       for (const key of [
-        'PRODUCT_BUNDLE_IDENTIFIER',
+        'OBSCURA_APP_BUNDLE_IDENTIFIER',
         'OBSCURA_DISPLAY_NAME',
         'OBSCURA_API_HOST',
-        'PROVISIONING_PROFILE_SPECIFIER',
+        'OBSCURA_APP_PROVISIONING_PROFILE',
+        'OBSCURA_NSE_PROVISIONING_PROFILE',
       ]) {
         expect(project).not.toContain(`${key} =`);
+      }
+      for (const [, value] of project.matchAll(
+        /(?:PRODUCT_BUNDLE_IDENTIFIER|"PROVISIONING_PROFILE_SPECIFIER[^"]*")\s*=\s*"([^"]+)";/g,
+      )) {
+        expect(value).toMatch(/^\$\(OBSCURA_/);
       }
     });
   });

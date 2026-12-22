@@ -33,7 +33,7 @@ private struct CodableSession: Codable {
 
 final class KeychainSession: SessionStorage, @unchecked Sendable {
     private func query(accessGroup: String?) -> [String: Any] {
-        let bundleId = Bundle.main.bundleIdentifier ?? "dev.barrelmaker.obscura.dev"
+        let bundleId = SharedContainer.appBundleId
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "\(bundleId).session",

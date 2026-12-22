@@ -20,6 +20,7 @@ use obscura_core::redact::redact_ids;
 use obscura_core::types::{
     AttachmentRef, AuthState, ConnectionState, ConversationContent, EntryModel, FriendIdentity,
     FriendStatus, IdentityVerification, LoginScenario, MediaType, ObscuraClientConfig,
+    PushPlatform,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
 use obscura_core::{
@@ -747,6 +748,15 @@ impl Transport for FakeServerTransport {
                     if bearer_dev.is_none() {
                         return Ok(json_resp(401, json!({"error": "unauthorized"})));
                     }
+                    let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+                    let token = body["token"].as_str().unwrap_or_default();
+                    let platform = body["platform"].as_str().unwrap_or_default();
+                    if token.is_empty() || !matches!(platform, "fcm" | "apns") {
+                        return Ok(json_resp(
+                            400,
+                            json!({"error": "token and valid platform required"}),
+                        ));
+                    }
                     json_resp(204, json!({}))
                 }
                 ("POST", "/v1/gateway/ticket") => {
@@ -945,6 +955,7 @@ fn open_client(
             database_key,
             device_name: device_name.to_owned(),
             attachment_cache_dir: cache_dir,
+            push_platform: PushPlatform::Fcm,
         },
         Arc::clone(&storage) as Arc<dyn SessionStorage>,
         Arc::new(server.clone()) as Arc<dyn Transport>,
