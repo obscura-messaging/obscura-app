@@ -171,12 +171,16 @@ final class ObscuraBridge: RCTEventEmitter {
     /// Reject a promise, preferring an `ObscuraError`'s stable `errorCode` over the
     /// per-method `fallbackCode` so JS can branch on *what* failed (e.g. "NOT_PRIMARY")
     /// rather than parse a message. Mirrors Android's `Promise.rejectKit`.
-    nonisolated func rejectKit(_ reject: @escaping RCTPromiseRejectBlock, _ fallbackCode: String, _ error: Error) {
+    nonisolated static func rejectKit(_ reject: @escaping RCTPromiseRejectBlock, _ fallbackCode: String, _ error: Error) {
         if let err = error as? ObscuraError {
             reject(errorCode(err: err), errorMessage(err: err), err)
         } else {
             reject(fallbackCode, error.localizedDescription, error)
         }
+    }
+
+    nonisolated func rejectKit(_ reject: @escaping RCTPromiseRejectBlock, _ fallbackCode: String, _ error: Error) {
+        Self.rejectKit(reject, fallbackCode, error)
     }
 
     // MARK: - Core event stream -> JS
@@ -999,11 +1003,11 @@ extension ObscuraBridge {
             do {
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playAndRecord, mode: .videoRecording,
-                                         options: [.defaultToSpeaker, .allowBluetooth])
+                                         options: [.defaultToSpeaker, .allowBluetoothHFP])
                 try session.setActive(true)
                 resolve(nil)
             } catch {
-                self.rejectKit(reject, "PREWARM_ERROR", error)
+                ObscuraBridge.rejectKit(reject, "PREWARM_ERROR", error)
             }
         }
     }
@@ -1018,7 +1022,7 @@ extension ObscuraBridge {
                                rejecter reject: @escaping RCTPromiseRejectBlock) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, error in
             if let error = error {
-                self.rejectKit(reject, "PUSH_PERMISSION_ERROR", error); return
+                ObscuraBridge.rejectKit(reject, "PUSH_PERMISSION_ERROR", error); return
             }
             // Only request an APNs token after notification permission is granted.
             if granted {
