@@ -720,13 +720,27 @@ impl ObscuraClient {
         peers: &[String],
         message: &ClientMessage,
     ) -> SendReport {
-        let mut targets = dedup_peers(peers, self_user_id);
-        targets.push(self_user_id.to_owned());
-        let results = self.sender.send(&targets, message).await;
-        let (self_sync, recipients) = results.into_iter().partition(|r| r.user_id == self_user_id);
-        SendReport {
-            recipients,
-            self_sync,
+        let peers = dedup_peers(peers, self_user_id);
+        if crate::messaging::sender::is_silent(message) {
+            let mut targets = peers;
+            targets.push(self_user_id.to_owned());
+            let results = self.sender.send(&targets, message).await;
+            let (self_sync, recipients) =
+                results.into_iter().partition(|r| r.user_id == self_user_id);
+            SendReport {
+                recipients,
+                self_sync,
+            }
+        } else {
+            let recipients = self.sender.send(&peers, message).await;
+            let self_sync = self
+                .sender
+                .send_silent(&[self_user_id.to_owned()], message)
+                .await;
+            SendReport {
+                recipients,
+                self_sync,
+            }
         }
     }
 

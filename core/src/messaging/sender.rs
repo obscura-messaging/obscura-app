@@ -11,12 +11,23 @@ use crate::messaging::messenger::{
 };
 use crate::network::api::APIClient;
 use crate::network::transport::ObscuraLogger;
-use crate::proto::client::ClientMessage;
+use crate::proto::client::{ClientMessage, client_message::Payload};
 use crate::store::{DbHandle, device_store};
 use crate::types::{SubmissionResult, SubmissionStatus};
 use crate::wire::uuid_codec::is_uuid;
 
 pub const MAX_ROUNDS: usize = 3;
+
+/// Single source of truth for whether a `ClientMessage` should skip server-side
+/// push wakeups (`SendMessageRequest.silent = true`). Only direct messages, pix,
+/// and friend requests trigger alerting pushes; everything else delivers over
+/// WebSocket and queues silently.
+pub fn is_silent(msg: &ClientMessage) -> bool {
+    !matches!(
+        msg.payload,
+        Some(Payload::DirectMessage(_) | Payload::Pix(_) | Payload::FriendRequest(_))
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct SendReport {
@@ -97,6 +108,24 @@ impl MessageSender {
         &self,
         user_ids: &[String],
         message: &ClientMessage,
+    ) -> Vec<SubmissionResult> {
+        self.send_with_silent(user_ids, message, is_silent(message))
+            .await
+    }
+
+    pub async fn send_silent(
+        &self,
+        user_ids: &[String],
+        message: &ClientMessage,
+    ) -> Vec<SubmissionResult> {
+        self.send_with_silent(user_ids, message, true).await
+    }
+
+    async fn send_with_silent(
+        &self,
+        user_ids: &[String],
+        message: &ClientMessage,
+        silent: bool,
     ) -> Vec<SubmissionResult> {
         let mut seen = HashSet::new();
         let users: Vec<String> = user_ids
@@ -196,7 +225,7 @@ impl MessageSender {
                     target_users.iter().map(|(u, _)| u.clone()).collect();
                 let outcome = self
                     .messenger
-                    .submit(&target_user_ids, &batch_submissions)
+                    .submit(&target_user_ids, &batch_submissions, silent)
                     .await;
 
                 let mut invalid_by_user: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -396,5 +425,50 @@ fn rejected(user_id: &str, error: impl Into<String>) -> SubmissionResult {
         device_id: None,
         status: SubmissionStatus::Rejected,
         error: Some(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::client::{
+        DirectMessage, FriendAccept, FriendListSync, FriendRequest, PixMessage, ProfileUpdate,
+        SeenReceipt, StoryPost, TypingSignal,
+    };
+
+    fn msg(payload: Option<Payload>) -> ClientMessage {
+        ClientMessage {
+            timestamp: 1,
+            payload,
+        }
+    }
+
+    #[test]
+    fn is_silent_alerts_only_for_dm_pix_and_friend_request() {
+        assert!(!is_silent(&msg(Some(Payload::DirectMessage(
+            DirectMessage::default()
+        )))));
+        assert!(!is_silent(&msg(Some(Payload::Pix(PixMessage::default())))));
+        assert!(!is_silent(&msg(Some(Payload::FriendRequest(
+            FriendRequest::default()
+        )))));
+
+        assert!(is_silent(&msg(Some(Payload::TypingSignal(
+            TypingSignal::default()
+        )))));
+        assert!(is_silent(&msg(Some(Payload::SeenReceipt(
+            SeenReceipt::default()
+        )))));
+        assert!(is_silent(&msg(Some(Payload::Story(StoryPost::default())))));
+        assert!(is_silent(&msg(Some(Payload::Profile(
+            ProfileUpdate::default()
+        )))));
+        assert!(is_silent(&msg(Some(Payload::FriendAccept(
+            FriendAccept::default()
+        )))));
+        assert!(is_silent(&msg(Some(Payload::FriendListSync(
+            FriendListSync::default()
+        )))));
+        assert!(is_silent(&msg(None)));
     }
 }

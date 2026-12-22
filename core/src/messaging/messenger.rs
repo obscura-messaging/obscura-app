@@ -407,6 +407,7 @@ impl Messenger {
         &self,
         user_ids: &[String],
         submissions: &[UserSubmission],
+        silent: bool,
     ) -> SubmitOutcome {
         let res: Result<SubmitOutcome, ObscuraError> = async {
             let mut by_user: HashMap<&str, Vec<send_message_request::Submission>> = HashMap::new();
@@ -427,7 +428,7 @@ impl Messenger {
                     })
                 })
                 .collect::<Result<Vec<_>, ObscuraError>>()?;
-            let req = SendMessageRequest { recipients };
+            let req = SendMessageRequest { recipients, silent };
             let resp_bytes = self.api.send_message(req.encode_to_vec()).await?;
             let resp = SendMessageResponse::decode(&resp_bytes[..])
                 .map_err(|e| ObscuraError::protocol(format!("Invalid SendMessageResponse: {e}")))?;

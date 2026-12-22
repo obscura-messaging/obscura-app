@@ -167,6 +167,12 @@ struct ServerLinkSession {
     approved_envelope: Option<Vec<u8>>,
 }
 
+struct RecordedSendRequest {
+    sender_user_id: String,
+    recipient_user_ids: Vec<String>,
+    silent: bool,
+}
+
 #[derive(Default)]
 struct FakeServerState {
     accounts: HashMap<String, ServerAccount>, // username_lower -> account
@@ -177,6 +183,7 @@ struct FakeServerState {
     link_sessions: HashMap<String, ServerLinkSession>,
     attachments: HashMap<String, Vec<u8>>,
     idempotency_keys: Vec<String>,
+    sent_requests: Vec<RecordedSendRequest>,
     next_overrides: VecDeque<(String, HttpResponse)>, // (path_prefix, response)
     fail_send_messages: bool,
     reject_refresh: bool,
@@ -651,6 +658,15 @@ impl Transport for FakeServerTransport {
                     }
                     let sender_user_id = st.devices.get(&sender_dev_id).unwrap().user_id.clone();
                     let req = SendMessageRequest::decode(&body_bytes[..]).unwrap();
+                    st.sent_requests.push(RecordedSendRequest {
+                        sender_user_id: sender_user_id.clone(),
+                        recipient_user_ids: req
+                            .recipients
+                            .iter()
+                            .filter_map(|r| uuid_string(&r.user_id))
+                            .collect(),
+                        silent: req.silent,
+                    });
                     let mut resp = SendMessageResponse::default();
 
                     for recipient in req.recipients {
@@ -2347,4 +2363,234 @@ async fn sweep_retains_pending_media_purge_on_delete_failure_and_retries() {
     );
 
     alice.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn send_message_request_silent_flag_matches_payload_and_self_sync() {
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+    let alice = make_client(&server, "Alice", None);
+    let alice_ipad = make_client(&server, "Alice iPad", None);
+    let bob = make_client(&server, "Bob", None);
+
+    alice
+        .client
+        .register("alice".to_owned(), "pass123".to_owned())
+        .await
+        .unwrap();
+    bob.client
+        .register("bob".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    alice.client.connect().await.unwrap();
+    bob.client.connect().await.unwrap();
+
+    // Link a second device for Alice so self-sync actually delivers envelopes.
+    let link_req = alice_ipad
+        .client
+        .begin_link(
+            "alice".to_owned(),
+            "pass123".to_owned(),
+            "Alice iPad".to_owned(),
+        )
+        .await
+        .unwrap();
+    alice.client.approve_link(link_req.code()).await.unwrap();
+    alice_ipad.client.complete_link(link_req).await.unwrap();
+
+    let alice_uid = alice.client.user_id().unwrap();
+    let bob_uid = bob.client.user_id().unwrap();
+
+    let take_requests = || std::mem::take(&mut server.state.lock().unwrap().sent_requests);
+
+    // 1. FriendRequest to Bob -> silent: false; FriendListSync self-sync -> silent: true.
+    take_requests();
+    alice
+        .client
+        .add_friend_by_code(bob.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    assert!(
+        reqs.iter().any(|r| r.sender_user_id == alice_uid
+            && r.recipient_user_ids == vec![bob_uid.clone()]
+            && !r.silent),
+        "FriendRequest to peer must have silent=false"
+    );
+    assert!(
+        reqs.iter()
+            .filter(|r| r.sender_user_id == alice_uid
+                && r.recipient_user_ids == vec![alice_uid.clone()])
+            .all(|r| r.silent),
+        "FriendListSync self-sync must have silent=true"
+    );
+
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_friends())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+
+    // 2. FriendAccept to Alice -> silent: true.
+    take_requests();
+    bob.client.accept_friend(alice_uid.clone()).await.unwrap();
+    let reqs = take_requests();
+    assert!(!reqs.is_empty());
+    assert!(
+        reqs.iter().all(|r| r.silent),
+        "FriendAccept and its FriendListSync must have silent=true"
+    );
+
+    wait_until(|| {
+        futures::executor::block_on(alice.client.get_friends())
+            .unwrap()
+            .first()
+            .is_some_and(|f| f.status == FriendStatus::Accepted)
+    })
+    .await;
+
+    // 3. DirectMessage -> peer request silent: false, self-sync request silent: true.
+    take_requests();
+    alice
+        .client
+        .send_message(bob_uid.clone(), "hello".to_owned())
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    let peer_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.recipient_user_ids.contains(&bob_uid))
+        .collect();
+    let self_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.recipient_user_ids.contains(&alice_uid))
+        .collect();
+    assert!(!peer_reqs.is_empty());
+    assert!(!self_reqs.is_empty());
+    assert!(
+        peer_reqs
+            .iter()
+            .all(|r| !r.silent && !r.recipient_user_ids.contains(&alice_uid)),
+        "DirectMessage to peer must have silent=false and exclude self"
+    );
+    assert!(
+        self_reqs.iter().all(|r| r.silent),
+        "DirectMessage self-sync must have silent=true"
+    );
+
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_messages())
+            .unwrap()
+            .is_empty()
+            && !futures::executor::block_on(alice_ipad.client.get_messages())
+                .unwrap()
+                .is_empty()
+    })
+    .await;
+
+    // 4. Pix -> peer request silent: false, self-sync request silent: true.
+    let photo = temp.path().join("pix.jpg");
+    std::fs::write(
+        &photo,
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
+    take_requests();
+    alice
+        .client
+        .send_capture(
+            photo.to_string_lossy().into_owned(),
+            MediaType::Photo,
+            String::new(),
+            None,
+            5,
+            vec![bob_uid.clone()],
+            false,
+        )
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    let peer_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.recipient_user_ids.contains(&bob_uid))
+        .collect();
+    let self_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.recipient_user_ids.contains(&alice_uid))
+        .collect();
+    assert!(!peer_reqs.is_empty());
+    assert!(!self_reqs.is_empty());
+    assert!(
+        peer_reqs
+            .iter()
+            .all(|r| !r.silent && !r.recipient_user_ids.contains(&alice_uid)),
+        "Pix to peer must have silent=false and exclude self"
+    );
+    assert!(
+        self_reqs.iter().all(|r| r.silent),
+        "Pix self-sync must have silent=true"
+    );
+
+    // 5. TypingSignal -> silent: true.
+    take_requests();
+    alice
+        .client
+        .send_typing(bob_uid.clone(), obscura_core::TypingState::Started)
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    assert!(!reqs.is_empty());
+    assert!(
+        reqs.iter().all(|r| r.silent),
+        "TypingSignal must have silent=true"
+    );
+
+    // 6. SeenReceipt -> silent: true.
+    let dm_id = bob.client.get_messages().await.unwrap()[0].id.clone();
+    take_requests();
+    bob.client.mark_seen(dm_id).await.unwrap();
+    let reqs = take_requests();
+    assert!(!reqs.is_empty());
+    assert!(
+        reqs.iter().all(|r| r.silent),
+        "SeenReceipt must have silent=true"
+    );
+
+    // 7. Story -> silent: true.
+    take_requests();
+    alice
+        .client
+        .send_capture(
+            photo.to_string_lossy().into_owned(),
+            MediaType::Photo,
+            "story".to_owned(),
+            None,
+            5,
+            vec![],
+            true,
+        )
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    assert!(!reqs.is_empty());
+    assert!(reqs.iter().all(|r| r.silent), "Story must have silent=true");
+
+    // 8. Profile -> silent: true.
+    take_requests();
+    alice
+        .client
+        .update_profile("Alice".to_owned(), "Bio".to_owned())
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    assert!(!reqs.is_empty());
+    assert!(
+        reqs.iter().all(|r| r.silent),
+        "Profile update must have silent=true"
+    );
+
+    alice.client.shutdown().await;
+    alice_ipad.client.shutdown().await;
+    bob.client.shutdown().await;
 }
