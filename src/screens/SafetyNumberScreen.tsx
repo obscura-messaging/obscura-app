@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, StyleSheet, Platform } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Text, StyleSheet, Platform } from 'react-native';
 import { toast } from '../components/Toast';
+import { Button, Card, Screen } from '../components/ui';
 import { errorMessage } from '../domain/errors';
 import { safetyNumberRows, verificationView } from '../domain/verification';
 import { useFriend } from '../state/store';
@@ -12,11 +12,10 @@ import {
   type SafetyNumber,
 } from '../state/verification';
 import type { RootStackScreenProps } from '../navigation/types';
-import { s, colors } from '../styles';
+import { colors } from '../theme';
 
 export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber'>) {
   const { userId } = route.params;
-  const insets = useSafeAreaInsets();
   const friend = useFriend(userId);
   const [number, setNumber] = useState<SafetyNumber | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -43,9 +42,9 @@ export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber
 
   if (friend === null) {
     return (
-      <View style={[s.container, sn.screen]}>
+      <Screen padded>
         <Text style={sn.hint}>{route.params.username} is no longer a friend.</Text>
-      </View>
+      </Screen>
     );
   }
 
@@ -63,12 +62,9 @@ export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber
   };
 
   return (
-    <ScrollView
-      style={s.container}
-      contentContainerStyle={[sn.screen, { paddingBottom: insets.bottom + 24 }]}
-    >
+    <Screen scroll padded>
       <Text style={[sn.status, view.kind === 'verified' && sn.verified]}>{view.title}</Text>
-      <View style={sn.numberCard}>
+      <Card style={sn.numberCard}>
         {number !== null ? (
           safetyNumberRows(number).map((row, i) => (
             <Text key={i} style={sn.numberRow} selectable>
@@ -78,35 +74,24 @@ export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber
         ) : (
           <Text style={sn.hint}>{loadError ?? 'Loading…'}</Text>
         )}
-      </View>
+      </Card>
       <Text style={sn.body}>{view.body}</Text>
       {number !== null && (
-        <TouchableOpacity
-          style={[
-            view.action.kind === 'markVerified' ? s.primaryBtn : s.secondaryBtn,
-            busy && s.btnDisabled,
-          ]}
+        <Button
+          label={view.action.label}
+          variant={view.action.kind === 'markVerified' ? 'primary' : 'secondary'}
           onPress={act}
           disabled={busy}
-        >
-          <Text style={view.action.kind === 'markVerified' ? s.primaryBtnText : s.secondaryBtnText}>
-            {view.action.label}
-          </Text>
-        </TouchableOpacity>
+        />
       )}
-    </ScrollView>
+    </Screen>
   );
 }
 
 const sn = StyleSheet.create({
-  screen: { padding: 16 },
   status: { color: colors.textSecondary, fontSize: 15, fontWeight: '700', marginBottom: 12 },
   verified: { color: colors.success },
   numberCard: {
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
     paddingVertical: 18,
     alignItems: 'center',
     gap: 8,

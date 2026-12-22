@@ -27,7 +27,7 @@ import { FlashIcon, FlipCameraIcon } from '../components/icons';
 import { CameraPermissionGate } from '../components/CameraPermissionGate';
 import { MainHeaderOverlay } from '../components/MainHeaderOverlay';
 import type { RootStackParamList } from '../navigation/types';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 /** Holding the shutter longer than this records video instead of taking a photo. */
 const HOLD_TO_RECORD_MS = 220;

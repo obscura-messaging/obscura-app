@@ -38,7 +38,7 @@ import { useIdentity, useMessages, useStories, markSeen } from '../state/store';
 import { timeAgo } from '../utils/format';
 import { logError } from '../utils/log';
 import type { RootStackScreenProps } from '../navigation/types';
-import { colors } from '../styles';
+import { colors } from '../theme';
 
 /** How long one turn of the 3D cube transition takes. */
 const CUBE_MS = 300;
