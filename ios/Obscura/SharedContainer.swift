@@ -52,6 +52,7 @@ enum SharedContainer {
         private static let stateLock = NSLock()
         private static var fd: Int32 = -1
         private static var wantsLock = false
+        private static var isAcquiring = false
         private static let acquireQueue = DispatchQueue(
             label: "dev.barrelmaker.obscura.foreground-lock",
             qos: .utility
@@ -69,7 +70,7 @@ enum SharedContainer {
             guard let path = lockPath else { return }
             stateLock.lock()
             wantsLock = true
-            if fd >= 0 {
+            if fd >= 0 || isAcquiring {
                 stateLock.unlock()
                 return
             }
@@ -85,17 +86,34 @@ enum SharedContainer {
             }
             let err = errno
             close(newFd)
-            stateLock.unlock()
-
             if err == EWOULDBLOCK {
+                isAcquiring = true
+                stateLock.unlock()
                 acquireQueue.async {
+                    stateLock.lock()
+                    let shouldProceed = wantsLock && fd < 0
+                    if !shouldProceed {
+                        isAcquiring = false
+                    }
+                    stateLock.unlock()
+                    guard shouldProceed else { return }
+
                     let waitFd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-                    guard waitFd >= 0 else { return }
+                    guard waitFd >= 0 else {
+                        stateLock.lock()
+                        isAcquiring = false
+                        stateLock.unlock()
+                        return
+                    }
                     if flock(waitFd, LOCK_EX) != 0 {
                         close(waitFd)
+                        stateLock.lock()
+                        isAcquiring = false
+                        stateLock.unlock()
                         return
                     }
                     stateLock.lock()
+                    isAcquiring = false
                     if wantsLock && fd < 0 {
                         fd = waitFd
                         stateLock.unlock()
@@ -105,6 +123,8 @@ enum SharedContainer {
                         close(waitFd)
                     }
                 }
+            } else {
+                stateLock.unlock()
             }
         }
 
@@ -115,7 +135,7 @@ enum SharedContainer {
             guard let path = lockPath else { return false }
             stateLock.lock()
             defer { stateLock.unlock() }
-            if fd >= 0 { return true }
+            if fd >= 0 { return false }
             let newFd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
             guard newFd >= 0 else { return false }
             if flock(newFd, LOCK_EX | LOCK_NB) == 0 {
