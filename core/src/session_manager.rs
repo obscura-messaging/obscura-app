@@ -80,6 +80,7 @@ struct SessionManagerInner {
     lifecycle_mutex: AsyncMutex<()>,
     live: Mutex<Option<LiveClient>>,
     app_in_foreground: AtomicBool,
+    suspended_authenticated: AtomicBool,
     restore_handle: Mutex<Option<RestoreHandle>>,
 }
 
@@ -118,6 +119,12 @@ impl SessionManagerInner {
     fn notify_client_replaced(&self, client: Option<Arc<ObscuraClient>>) {
         if let Some(ref listener) = self.manager_listener {
             listener.on_client_replaced(client);
+        }
+    }
+
+    fn notify_if_suspended_restore_failed(&self) {
+        if self.suspended_authenticated.swap(false, Ordering::SeqCst) {
+            self.notify_client_replaced(None);
         }
     }
 
@@ -180,6 +187,7 @@ impl SessionManagerInner {
     ) -> Result<Arc<ObscuraClient>, ObscuraError> {
         let previous = self.take_live();
         let had_previous = previous.is_some();
+        let was_suspended = self.suspended_authenticated.swap(false, Ordering::SeqCst);
         if let Some(prev) = previous {
             let logout_res = prev.client.logout().await;
             prev.client.shutdown().await;
@@ -192,7 +200,7 @@ impl SessionManagerInner {
         let next = match self.open_account_client(&storage_name) {
             Ok(client) => client,
             Err(e) => {
-                if had_previous {
+                if had_previous || was_suspended {
                     self.notify_client_replaced(None);
                 }
                 return Err(e);
@@ -211,19 +219,25 @@ impl SessionManagerInner {
             return None;
         }
         if let Some(existing) = self.current_client() {
+            self.suspended_authenticated.store(false, Ordering::SeqCst);
             return Some(existing);
         }
         let saved = match self.session_storage.load() {
             Ok(Some(saved)) => saved,
-            Ok(None) => return None,
+            Ok(None) => {
+                self.notify_if_suspended_restore_failed();
+                return None;
+            }
             Err(e) => {
                 self.logger.log(format!("Session restore failed: {e}"));
+                self.notify_if_suspended_restore_failed();
                 return None;
             }
         };
         if let Err(e) = validate_username(&saved.username) {
             self.logger
                 .log(format!("Session restore failed: invalid username: {e}"));
+            self.notify_if_suspended_restore_failed();
             return None;
         }
         let storage_name = saved.username.to_lowercase();
@@ -231,6 +245,7 @@ impl SessionManagerInner {
             Ok(client) => client,
             Err(e) => {
                 self.logger.log(format!("Session restore failed: {e}"));
+                self.notify_if_suspended_restore_failed();
                 return None;
             }
         };
@@ -262,6 +277,7 @@ impl SessionManagerInner {
         if !restored {
             self.logger.log("No usable stored session".to_owned());
         }
+        self.suspended_authenticated.store(false, Ordering::SeqCst);
         self.notify_client_replaced(Some(Arc::clone(&opened)));
         Some(opened)
     }
@@ -410,6 +426,9 @@ impl SessionManager {
     pub async fn discard_client(&self) {
         self.inner.cancel_and_wait_restore().await;
         let _guard = self.inner.lifecycle_mutex.lock().await;
+        self.inner
+            .suspended_authenticated
+            .store(false, Ordering::SeqCst);
         if let Some(prev) = self.inner.take_live() {
             prev.client.shutdown().await;
         }
@@ -419,9 +438,11 @@ impl SessionManager {
     /// Cancels any in-flight restore and shuts down the current client while backgrounded so
     /// SQLite WAL/SHM file locks are released before iOS suspends the process.
     ///
-    /// Unlike [`SessionManager::discard_client`], this does not notify the manager listener with
-    /// `None` so the UI remains signed in and reopens via [`SessionManager::start_restore`] on
-    /// foreground. No-ops if the app has already returned to the foreground.
+    /// For an authenticated client, this does not notify the manager listener with `None` so the
+    /// UI remains signed in and reopens via [`SessionManager::start_restore`] on foreground (or
+    /// notifies `None` if restore later finds no persisted session). For a logged-out client, it
+    /// notifies `None` immediately so stale UI state is cleared. No-ops if the app has already
+    /// returned to the foreground.
     pub async fn suspend_client(&self) {
         let handle = {
             let mut slot = self
@@ -443,7 +464,18 @@ impl SessionManager {
             return;
         }
         if let Some(prev) = self.inner.take_live() {
+            let auth_state = prev.client.auth_state();
             prev.client.shutdown().await;
+            match auth_state {
+                AuthState::Authenticated => {
+                    self.inner
+                        .suspended_authenticated
+                        .store(true, Ordering::SeqCst);
+                }
+                AuthState::LoggedOut => {
+                    self.inner.notify_client_replaced(None);
+                }
+            }
         }
     }
 
@@ -499,6 +531,7 @@ impl SessionManager {
                 lifecycle_mutex: AsyncMutex::new(()),
                 live: Mutex::new(None),
                 app_in_foreground: AtomicBool::new(initial_foreground),
+                suspended_authenticated: AtomicBool::new(false),
                 restore_handle: Mutex::new(None),
             }),
         })
@@ -1052,5 +1085,95 @@ mod tests {
         assert_eq!(host.opened_paths.lock().unwrap().len(), 2);
 
         mgr.discard_client().await;
+    }
+
+    #[tokio::test]
+    async fn suspend_client_notifies_none_for_logged_out_and_when_session_cleared_in_background() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        seed_local_device(
+            &host.db_path_for("alice"),
+            &key,
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+
+        let now_ms = 1_000_000;
+        let storage = MemorySessionStorage::new(None);
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            Arc::clone(&storage),
+            MockTransport::new(),
+            Arc::clone(&listener),
+            now_ms,
+        );
+
+        // 1) Suspending a LoggedOut client notifies on_client_replaced(None) immediately.
+        mgr.app_foregrounded();
+        let logged_out = mgr.replace_client("bob".to_owned()).await.unwrap();
+        assert_eq!(logged_out.auth_state(), AuthState::LoggedOut);
+        assert_eq!(listener.snapshot(), vec![Some(AuthState::LoggedOut)]);
+
+        mgr.app_backgrounded();
+        mgr.suspend_client().await;
+        assert!(mgr.current_client().is_none());
+        assert_eq!(
+            listener.snapshot(),
+            vec![Some(AuthState::LoggedOut), None],
+            "suspending a LoggedOut client must notify on_client_replaced(None)"
+        );
+
+        // 2) Suspending an Authenticated client, clearing SessionStorage while backgrounded, and
+        //    foregrounding + start_restore() notifies on_client_replaced(None).
+        storage
+            .save(sample_session("Alice", now_ms + 3_600_000))
+            .unwrap();
+        mgr.app_foregrounded();
+        mgr.start_restore();
+        let authed = mgr.ready_client().await.expect("restored client");
+        assert_eq!(authed.auth_state(), AuthState::Authenticated);
+        assert_eq!(
+            listener.snapshot(),
+            vec![
+                Some(AuthState::LoggedOut),
+                None,
+                Some(AuthState::Authenticated),
+            ]
+        );
+
+        mgr.app_backgrounded();
+        mgr.suspend_client().await;
+        assert!(mgr.current_client().is_none());
+        assert_eq!(
+            listener.snapshot(),
+            vec![
+                Some(AuthState::LoggedOut),
+                None,
+                Some(AuthState::Authenticated),
+            ],
+            "suspending an Authenticated client must not notify None yet"
+        );
+
+        // Simulate the NSE invalidating the persisted session while backgrounded.
+        storage.clear().unwrap();
+        mgr.app_foregrounded();
+        mgr.start_restore();
+        mgr.wait_for_restore().await;
+        assert!(mgr.current_client().is_none());
+        assert_eq!(
+            listener.snapshot(),
+            vec![
+                Some(AuthState::LoggedOut),
+                None,
+                Some(AuthState::Authenticated),
+                None,
+            ],
+            "failed restore after authenticated suspend must notify on_client_replaced(None)"
+        );
     }
 }

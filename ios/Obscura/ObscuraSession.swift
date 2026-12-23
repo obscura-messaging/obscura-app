@@ -57,23 +57,6 @@ private final class IosAccountStorageHost: AccountStorageHost, @unchecked Sendab
     }
 }
 
-private final class ClientBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: ObscuraClient?
-
-    func get() -> ObscuraClient? {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
-
-    func set(_ client: ObscuraClient?) {
-        lock.lock()
-        value = client
-        lock.unlock()
-    }
-}
-
 private final class BackgroundTaskToken: @unchecked Sendable {
     private let lock = NSLock()
     private var id: UIBackgroundTaskIdentifier = .invalid
@@ -95,7 +78,7 @@ private final class BackgroundTaskToken: @unchecked Sendable {
                 UIApplication.shared.endBackgroundTask(current)
             }
         } else {
-            DispatchQueue.main.async {
+            Task { @MainActor in
                 UIApplication.shared.endBackgroundTask(current)
             }
         }
@@ -118,8 +101,7 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
             .appendingPathComponent("attachments")
     }
 
-    private let clientBox = ClientBox()
-    var client: ObscuraClient? { clientBox.get() }
+    var client: ObscuraClient? { manager.currentClient() }
     private(set) var appInForeground = true
     let logger = BridgeLogger()
     /// This device's name on the account, shown in device lists and on the primary when linking.
@@ -206,7 +188,6 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
     // MARK: - SessionManagerListener
 
     nonisolated func onClientReplaced(client: ObscuraClient?) {
-        clientBox.set(client)
         Task { @MainActor in self.onClientReplaced?(client) }
     }
 

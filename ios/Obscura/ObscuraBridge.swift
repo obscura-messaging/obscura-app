@@ -504,6 +504,7 @@ extension ObscuraBridge {
     func getFriends(_ resolve: @escaping RCTPromiseResolveBlock,
                     rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "GET_FRIENDS_ERROR") {
+            await ObscuraSession.shared.waitForRestore()
             let all = try await ObscuraSession.shared.client?.getFriends() ?? []
             return all.map { ObscuraBridge.friendDict($0) }
         }
