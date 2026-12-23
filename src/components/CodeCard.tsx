@@ -6,7 +6,7 @@ import { toast } from './Toast';
 import { Card } from './ui';
 import { encodeQR, type QRKind } from '../domain/qr';
 import { errorMessage } from '../domain/errors';
-import { colors } from '../theme';
+import { useTheme, useThemedStyles, type Theme } from '../theme';
 
 interface CodeCardProps {
   kind: QRKind;
@@ -18,6 +18,8 @@ interface CodeCardProps {
 
 /** A code as a QR, with the text in a pill that copies it. */
 export function CodeCard({ kind, code, caption, copiedMessage }: CodeCardProps) {
+  const { colors } = useTheme();
+  const cc = useThemedStyles(createStyles);
   const copy = async () => {
     if (code === null) return;
     try {
@@ -55,31 +57,32 @@ export function CodeCard({ kind, code, caption, copiedMessage }: CodeCardProps) 
   );
 }
 
-const cc = StyleSheet.create({
-  qrCard: {
-    width: 256,
-    height: 256,
-    borderRadius: 20,
-    padding: 0,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginTop: 12,
-  },
-  dim: { color: colors.textDim, fontSize: 14 },
-  caption: { color: colors.textDim, fontSize: 13, marginTop: 12, textAlign: 'center' },
-  codePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginTop: 16,
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    maxWidth: '100%',
-  },
-  codeText: { color: colors.text, fontSize: 15, fontWeight: '600', flexShrink: 1 },
-  copyHint: { color: colors.accent, fontSize: 13, fontWeight: '700' },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    qrCard: {
+      width: 256,
+      height: 256,
+      borderRadius: 20,
+      padding: 0,
+      justifyContent: 'center',
+      alignItems: 'center',
+      marginTop: 12,
+    },
+    dim: { color: colors.textDim, fontSize: 14 },
+    caption: { color: colors.textDim, fontSize: 13, marginTop: 12, textAlign: 'center' },
+    codePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      marginTop: 16,
+      backgroundColor: colors.surface,
+      borderRadius: 12,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      maxWidth: '100%',
+    },
+    codeText: { color: colors.text, fontSize: 15, fontWeight: '600', flexShrink: 1 },
+    copyHint: { color: colors.accent, fontSize: 13, fontWeight: '700' },
+  });

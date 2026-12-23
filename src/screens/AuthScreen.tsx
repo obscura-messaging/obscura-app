@@ -5,7 +5,7 @@ import { KeyboardScreen } from '../components/KeyboardScreen';
 import { LinkThisDevice } from '../components/LinkThisDevice';
 import { Button, Input, Screen } from '../components/ui';
 import { errorMessage } from '../domain/errors';
-import { colors } from '../theme';
+import { useThemedStyles, type Theme } from '../theme';
 
 type Phase =
   | { kind: 'idle' }
@@ -14,6 +14,7 @@ type Phase =
   | { kind: 'linking' };
 
 export function AuthScreen() {
+  const a = useThemedStyles(createStyles);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
@@ -95,11 +96,12 @@ export function AuthScreen() {
   );
 }
 
-const a = StyleSheet.create({
-  box: { flex: 1, justifyContent: 'center', padding: 32 },
-  logo: { width: 260, height: 60, alignSelf: 'center', marginBottom: 8 },
-  subtitle: { fontSize: 14, color: colors.textDim, textAlign: 'center', marginBottom: 32 },
-  error: { color: colors.error, textAlign: 'center', marginBottom: 12, fontSize: 13 },
-  progress: { color: colors.textSecondary, textAlign: 'center', marginBottom: 12, fontSize: 13 },
-  buttons: { flexDirection: 'column', gap: 12, marginTop: 8 },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    box: { flex: 1, justifyContent: 'center', padding: 32 },
+    logo: { width: 260, height: 60, alignSelf: 'center', marginBottom: 8 },
+    subtitle: { fontSize: 14, color: colors.textDim, textAlign: 'center', marginBottom: 32 },
+    error: { color: colors.error, textAlign: 'center', marginBottom: 12, fontSize: 13 },
+    progress: { color: colors.textSecondary, textAlign: 'center', marginBottom: 12, fontSize: 13 },
+    buttons: { flexDirection: 'column', gap: 12, marginTop: 8 },
+  });

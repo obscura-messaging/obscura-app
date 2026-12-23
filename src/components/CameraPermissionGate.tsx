@@ -6,7 +6,7 @@ import {
   useCameraPermission,
 } from 'react-native-vision-camera';
 import { canPromptFor } from '../state/permissions';
-import { colors } from '../theme';
+import { useThemedStyles, type Theme } from '../theme';
 import { Button } from './ui';
 
 interface CameraPermissionGateProps {
@@ -15,6 +15,7 @@ interface CameraPermissionGateProps {
 }
 
 export function CameraPermissionGate({ children, message }: CameraPermissionGateProps) {
+  const s = useThemedStyles(createStyles);
   const { hasPermission, requestPermission } = useCameraPermission();
   const [status, setStatus] = useState<CameraPermissionStatus | null>(null);
 
@@ -54,24 +55,25 @@ export function CameraPermissionGate({ children, message }: CameraPermissionGate
   );
 }
 
-const s = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 32,
-  },
-  message: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: '600',
-    marginBottom: 16,
-    textAlign: 'center',
-  },
-  button: {
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-  },
-  hint: { color: '#aaa', fontSize: 14, marginTop: 12, textAlign: 'center' },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.bg,
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: 32,
+    },
+    message: {
+      color: colors.text,
+      fontSize: 18,
+      fontWeight: '600',
+      marginBottom: 16,
+      textAlign: 'center',
+    },
+    button: {
+      paddingHorizontal: 24,
+      paddingVertical: 12,
+    },
+    hint: { color: '#aaa', fontSize: 14, marginTop: 12, textAlign: 'center' },
+  });

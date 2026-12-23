@@ -12,9 +12,10 @@ import {
   type SafetyNumber,
 } from '../state/verification';
 import type { RootStackScreenProps } from '../navigation/types';
-import { colors } from '../theme';
+import { useThemedStyles, type Theme } from '../theme';
 
 export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber'>) {
+  const sn = useThemedStyles(createStyles);
   const { userId } = route.params;
   const friend = useFriend(userId);
   const [number, setNumber] = useState<SafetyNumber | null>(null);
@@ -88,21 +89,22 @@ export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber
   );
 }
 
-const sn = StyleSheet.create({
-  status: { color: colors.textSecondary, fontSize: 15, fontWeight: '700', marginBottom: 12 },
-  verified: { color: colors.success },
-  numberCard: {
-    paddingVertical: 18,
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 16,
-  },
-  numberRow: {
-    color: colors.text,
-    fontSize: 20,
-    letterSpacing: 1,
-    fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
-  },
-  body: { color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginBottom: 20 },
-  hint: { color: colors.textDim, fontSize: 14 },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    status: { color: colors.textSecondary, fontSize: 15, fontWeight: '700', marginBottom: 12 },
+    verified: { color: colors.success },
+    numberCard: {
+      paddingVertical: 18,
+      alignItems: 'center',
+      gap: 8,
+      marginBottom: 16,
+    },
+    numberRow: {
+      color: colors.text,
+      fontSize: 20,
+      letterSpacing: 1,
+      fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
+    },
+    body: { color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginBottom: 20 },
+    hint: { color: colors.textDim, fontSize: 14 },
+  });

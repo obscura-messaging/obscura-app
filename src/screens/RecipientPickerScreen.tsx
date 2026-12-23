@@ -11,9 +11,11 @@ import { Button, Screen, SectionHeader } from '../components/ui';
 import { useAcceptedFriends } from '../state/store';
 import { sendCapture } from '../state/media';
 import type { RootStackScreenProps, RootStackParamList } from '../navigation/types';
-import { colors } from '../theme';
+import { useTheme, useThemedStyles, type Theme } from '../theme';
 
 export function RecipientPickerScreen({ route }: RootStackScreenProps<'RecipientPicker'>) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const friends = useAcceptedFriends();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -108,37 +110,38 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 16,
-  },
-  headerSpacer: { width: 50 },
-  cancelText: { color: colors.accent, fontSize: 16 },
-  title: { color: colors.text, fontSize: 18, fontWeight: '700' },
-  sectionTitle: { marginLeft: 16 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    gap: 12,
-  },
-  check: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: colors.textMuted,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  checkActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-  rowText: { color: colors.text, fontSize: 16, flex: 1 },
-  rowHint: { color: colors.textDim, fontSize: 13 },
-  empty: { color: colors.textMuted, textAlign: 'center', marginTop: 32, fontSize: 14 },
-  sendBtn: { margin: 16 },
-  sendBtnDisabled: { backgroundColor: colors.surfaceMuted },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      padding: 16,
+    },
+    headerSpacer: { width: 50 },
+    cancelText: { color: colors.accent, fontSize: 16 },
+    title: { color: colors.text, fontSize: 18, fontWeight: '700' },
+    sectionTitle: { marginLeft: 16 },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      gap: 12,
+    },
+    check: {
+      width: 24,
+      height: 24,
+      borderRadius: 12,
+      borderWidth: 2,
+      borderColor: colors.textMuted,
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    checkActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+    rowText: { color: colors.text, fontSize: 16, flex: 1 },
+    rowHint: { color: colors.textDim, fontSize: 13 },
+    empty: { color: colors.textMuted, textAlign: 'center', marginTop: 32, fontSize: 14 },
+    sendBtn: { margin: 16 },
+    sendBtnDisabled: { backgroundColor: colors.surfaceMuted },
+  });
