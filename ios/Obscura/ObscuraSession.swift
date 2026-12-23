@@ -74,6 +74,34 @@ private final class ClientBox: @unchecked Sendable {
     }
 }
 
+private final class BackgroundTaskToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    func set(_ id: UIBackgroundTaskIdentifier) {
+        lock.lock()
+        self.id = id
+        lock.unlock()
+    }
+
+    func end() {
+        lock.lock()
+        let current = id
+        id = .invalid
+        lock.unlock()
+        guard current != .invalid else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                UIApplication.shared.endBackgroundTask(current)
+            }
+        } else {
+            DispatchQueue.main.async {
+                UIApplication.shared.endBackgroundTask(current)
+            }
+        }
+    }
+}
+
 /** Thin iOS adapter over the core's `SessionManager`: wires Keychain keys, App Group paths, and OS lifecycle. */
 @MainActor
 final class ObscuraSession: ClientEventListener, SessionManagerListener {
@@ -220,10 +248,14 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
     private func observeAppLifecycle() {
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.setForeground(true) }
+            MainActor.assumeIsolated {
+                self?.setForeground(true)
+            }
         }
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.setForeground(false) }
+            MainActor.assumeIsolated {
+                self?.setForeground(false)
+            }
         }
     }
 
@@ -232,10 +264,26 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
         if foreground {
             SharedContainer.ForegroundLock.acquire()
             manager.appForegrounded()
+            manager.startRestore()
+            onAppStateChanged?(true)
         } else {
             manager.appBackgrounded()
+            onAppStateChanged?(false)
             SharedContainer.ForegroundLock.release()
+            suspendClientInBackground()
         }
-        onAppStateChanged?(foreground)
+    }
+
+    private func suspendClientInBackground() {
+        let token = BackgroundTaskToken()
+        let taskId = UIApplication.shared.beginBackgroundTask(withName: "obscura.suspend") {
+            token.end()
+        }
+        token.set(taskId)
+        let manager = self.manager!
+        Task {
+            await manager.suspendClient()
+            token.end()
+        }
     }
 }

@@ -416,6 +416,37 @@ impl SessionManager {
         self.inner.notify_client_replaced(None);
     }
 
+    /// Cancels any in-flight restore and shuts down the current client while backgrounded so
+    /// SQLite WAL/SHM file locks are released before iOS suspends the process.
+    ///
+    /// Unlike [`SessionManager::discard_client`], this does not notify the manager listener with
+    /// `None` so the UI remains signed in and reopens via [`SessionManager::start_restore`] on
+    /// foreground. No-ops if the app has already returned to the foreground.
+    pub async fn suspend_client(&self) {
+        let handle = {
+            let mut slot = self
+                .inner
+                .restore_handle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.inner.app_in_foreground.load(Ordering::Acquire) {
+                return;
+            }
+            slot.take()
+        };
+        if let Some(mut handle) = handle {
+            handle.cancel.cancel();
+            let _ = handle.done_rx.wait_for(|&done| done).await;
+        }
+        let _guard = self.inner.lifecycle_mutex.lock().await;
+        if self.inner.app_in_foreground.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(prev) = self.inner.take_live() {
+            prev.client.shutdown().await;
+        }
+    }
+
     /// Ensures the persisted session (if any) is restored and drains queued envelopes within
     /// `budget_ms`. Returns `None` if no session is available.
     pub async fn drain_for_push(&self, budget_ms: i64) -> Option<PushDrainOutcome> {
@@ -932,6 +963,93 @@ mod tests {
         assert!(Arc::ptr_eq(&bob, &current));
         // Restore was cancelled before completion, so the listener only ever saw bob.
         assert_eq!(listener.snapshot(), vec![Some(AuthState::LoggedOut)]);
+
+        mgr.discard_client().await;
+    }
+
+    #[tokio::test]
+    async fn suspend_client_closes_db_without_notifying_logged_out_and_reopens_on_foreground() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        let db_path = host.db_path_for("alice");
+        seed_local_device(
+            &db_path,
+            &key,
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+
+        let now_ms = 1_000_000;
+        let session = sample_session("Alice", now_ms + 3_600_000);
+        let storage = MemorySessionStorage::new(Some(session));
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            storage,
+            MockTransport::new(),
+            Arc::clone(&listener),
+            now_ms,
+        );
+
+        mgr.app_foregrounded();
+        mgr.start_restore();
+        let initial = mgr.ready_client().await.expect("initial restored client");
+        assert_eq!(initial.auth_state(), AuthState::Authenticated);
+        assert_eq!(listener.snapshot(), vec![Some(AuthState::Authenticated)]);
+        assert!(
+            DbHandle::open(Some(&db_path.to_string_lossy()), &key, None).is_err(),
+            "DB path should be locked while client is active"
+        );
+
+        // If the app is already foregrounded when suspend_client runs, it must no-op.
+        mgr.suspend_client().await;
+        let still_active = mgr
+            .current_client()
+            .expect("client should remain active while foregrounded");
+        assert!(Arc::ptr_eq(&initial, &still_active));
+        assert!(
+            DbHandle::open(Some(&db_path.to_string_lossy()), &key, None).is_err(),
+            "DB path should remain locked when suspend_client no-ops"
+        );
+
+        // Backgrounding + suspend_client closes the DB without notifying loggedOut.
+        mgr.app_backgrounded();
+        mgr.suspend_client().await;
+        assert!(
+            mgr.current_client().is_none(),
+            "current_client should be cleared on suspend"
+        );
+        assert_eq!(
+            listener.snapshot(),
+            vec![Some(AuthState::Authenticated)],
+            "suspend_client must not notify on_client_replaced(None)"
+        );
+        let probe_db = DbHandle::open(Some(&db_path.to_string_lossy()), &key, None)
+            .expect("DB path lock should be released after suspend_client");
+        probe_db.shutdown().await;
+
+        // Foregrounding again reopens the persisted session cleanly.
+        mgr.app_foregrounded();
+        mgr.start_restore();
+        let reopened = mgr
+            .ready_client()
+            .await
+            .expect("client should reopen on foreground");
+        assert!(!Arc::ptr_eq(&initial, &reopened));
+        assert_eq!(reopened.auth_state(), AuthState::Authenticated);
+        assert_eq!(reopened.username().as_deref(), Some("Alice"));
+        assert_eq!(
+            listener.snapshot(),
+            vec![
+                Some(AuthState::Authenticated),
+                Some(AuthState::Authenticated)
+            ]
+        );
+        assert_eq!(host.opened_paths.lock().unwrap().len(), 2);
 
         mgr.discard_client().await;
     }
