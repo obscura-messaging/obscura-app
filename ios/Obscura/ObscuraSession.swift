@@ -57,20 +57,31 @@ private final class IosAccountStorageHost: AccountStorageHost, @unchecked Sendab
     }
 }
 
-private final class ClientBox: @unchecked Sendable {
+private final class BackgroundTaskToken: @unchecked Sendable {
     private let lock = NSLock()
-    private var value: ObscuraClient?
+    private var id: UIBackgroundTaskIdentifier = .invalid
 
-    func get() -> ObscuraClient? {
+    func set(_ id: UIBackgroundTaskIdentifier) {
         lock.lock()
-        defer { lock.unlock() }
-        return value
+        self.id = id
+        lock.unlock()
     }
 
-    func set(_ client: ObscuraClient?) {
+    func end() {
         lock.lock()
-        value = client
+        let current = id
+        id = .invalid
         lock.unlock()
+        guard current != .invalid else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                UIApplication.shared.endBackgroundTask(current)
+            }
+        } else {
+            Task { @MainActor in
+                UIApplication.shared.endBackgroundTask(current)
+            }
+        }
     }
 }
 
@@ -90,8 +101,7 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
             .appendingPathComponent("attachments")
     }
 
-    private let clientBox = ClientBox()
-    var client: ObscuraClient? { clientBox.get() }
+    var client: ObscuraClient? { manager.currentClient() }
     private(set) var appInForeground = true
     let logger = BridgeLogger()
     /// This device's name on the account, shown in device lists and on the primary when linking.
@@ -178,7 +188,6 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
     // MARK: - SessionManagerListener
 
     nonisolated func onClientReplaced(client: ObscuraClient?) {
-        clientBox.set(client)
         Task { @MainActor in self.onClientReplaced?(client) }
     }
 
@@ -220,10 +229,14 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
     private func observeAppLifecycle() {
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.setForeground(true) }
+            MainActor.assumeIsolated {
+                self?.setForeground(true)
+            }
         }
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.setForeground(false) }
+            MainActor.assumeIsolated {
+                self?.setForeground(false)
+            }
         }
     }
 
@@ -232,10 +245,26 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
         if foreground {
             SharedContainer.ForegroundLock.acquire()
             manager.appForegrounded()
+            manager.startRestore()
+            onAppStateChanged?(true)
         } else {
             manager.appBackgrounded()
+            onAppStateChanged?(false)
             SharedContainer.ForegroundLock.release()
+            suspendClientInBackground()
         }
-        onAppStateChanged?(foreground)
+    }
+
+    private func suspendClientInBackground() {
+        let token = BackgroundTaskToken()
+        let taskId = UIApplication.shared.beginBackgroundTask(withName: "obscura.suspend") {
+            token.end()
+        }
+        token.set(taskId)
+        let manager = self.manager!
+        Task {
+            await manager.suspendClient()
+            token.end()
+        }
     }
 }
