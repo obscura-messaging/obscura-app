@@ -1,23 +1,38 @@
 import {
-  DARK_OVERLAY,
   DEFAULT_MODE_PREFERENCE,
   DEFAULT_PALETTE,
   PALETTES,
-  SHADE,
   isPaletteName,
   isThemeModePreference,
   mixHex,
   resolveMode,
   resolveTheme,
   withAlpha,
+  type Mode,
   type PaletteName,
 } from '../theme';
+
+function relativeLuminance(hex: string): number {
+  const h = hex.slice(1);
+  const [r, g, b] = [0, 2, 4].map(offset => {
+    const s = parseInt(h.slice(offset, offset + 2), 16) / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const l1 = relativeLuminance(hexA);
+  const l2 = relativeLuminance(hexB);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
 
 describe('theme guards and mode resolution', () => {
   it('validates palette names', () => {
     for (const p of PALETTES) {
       expect(isPaletteName(p.name)).toBe(true);
     }
+    expect(isPaletteName('High contrast')).toBe(false);
     expect(isPaletteName('Unknown')).toBe(false);
     expect(isPaletteName('')).toBe(false);
     expect(isPaletteName(null)).toBe(false);
@@ -41,8 +56,8 @@ describe('theme guards and mode resolution', () => {
     expect(resolveMode('system', undefined)).toBe('dark');
   });
 
-  it('exposes Sunny and system as defaults', () => {
-    expect(DEFAULT_PALETTE).toBe('Sunny');
+  it('exposes Obscura and system as defaults', () => {
+    expect(DEFAULT_PALETTE).toBe('Obscura');
     expect(DEFAULT_MODE_PREFERENCE).toBe('system');
   });
 });
@@ -67,45 +82,50 @@ describe('color helpers', () => {
 });
 
 describe('resolveTheme', () => {
-  it('resolves all 6 palettes in both light and dark modes', () => {
+  const modes: readonly Mode[] = ['light', 'dark'];
+
+  it('resolves all 6 palettes in both light and dark modes with distinct accents', () => {
     expect(PALETTES).toHaveLength(6);
 
-    for (const p of PALETTES) {
-      const light = resolveTheme(p.name, 'light');
-      expect(light.palette).toBe(p.name);
-      expect(light.mode).toBe('light');
-      expect(light.paper).toBe(p.white ?? SHADE.light);
-      expect(light.ink).toBe(p.black);
-      expect(light.yellow).toBe(p.yellow);
-      expect(light.bar).toBe(p.bar);
-      expect(light.outline).toBe(p.bar);
-      expect(light.shadeWhite).toBe(p.white ?? SHADE.light);
-
-      const dark = resolveTheme(p.name, 'dark');
-      expect(dark.palette).toBe(p.name);
-      expect(dark.mode).toBe('dark');
-      expect(dark.paper).toBe(p.darkPanel);
-      expect(dark.ink).toBe(p.white ?? SHADE.light);
-      expect(dark.yellow).toBe(p.darkYellow);
-      expect(dark.bar).toBe(p.darkBar);
-      expect(dark.outline).toBe(p.white ?? SHADE.light);
-      expect(dark.shadeWhite).toBe(p.black);
-      expect(dark.onSecondary.paper).toBe(p.white ?? SHADE.light);
+    for (const mode of modes) {
+      const accents = new Set<string>();
+      for (const p of PALETTES) {
+        const colors = resolveTheme(p.name, mode);
+        expect(colors.bg).toBe(p[mode].bg);
+        expect(colors.text).toBe(p[mode].text);
+        expect(colors.accent).toBe(p[mode].accent);
+        expect(colors.onAccent).toBe(p[mode].onAccent);
+        expect(colors.accentText).toBe(p[mode].accentText);
+        expect(colors.secondary).toBe(p[mode].secondary);
+        expect(colors.surface).not.toBe(colors.bg);
+        expect(colors.surfaceMuted).not.toBe(colors.surface);
+        expect(colors.border).not.toBe(colors.bg);
+        accents.add(colors.accent);
+      }
+      expect(accents.size).toBe(PALETTES.length);
     }
   });
 
-  it('uses distinct darkYellow for Bubblegum', () => {
-    const light = resolveTheme('Bubblegum', 'light');
-    const dark = resolveTheme('Bubblegum', 'dark');
-    expect(light.yellow).toBe('#DBFA75');
-    expect(dark.yellow).toBe('#CDFF80');
+  it('matches each palette swatch to its dark primary accent', () => {
+    for (const p of PALETTES) {
+      expect(p.swatch).toBe(p.dark.accent);
+    }
+  });
+
+  it('meets WCAG contrast requirements for every palette and mode', () => {
+    for (const p of PALETTES) {
+      for (const mode of modes) {
+        const colors = resolveTheme(p.name, mode);
+        expect(contrastRatio(colors.text, colors.bg)).toBeGreaterThanOrEqual(7);
+        expect(contrastRatio(colors.text, colors.surface)).toBeGreaterThanOrEqual(7);
+        expect(contrastRatio(colors.accentText, colors.bg)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(colors.accentText, colors.surface)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(colors.onAccent, colors.accent)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 
   it('throws for unknown palette names', () => {
     expect(() => resolveTheme('Neon' as PaletteName, 'dark')).toThrow('unknown palette Neon');
-  });
-
-  it('exposes dark overlay presets', () => {
-    expect(DARK_OVERLAY.messageBackground).toEqual({ color: '#000000', alpha: 56 });
   });
 });
