@@ -10,9 +10,10 @@ import { errorMessage } from '../domain/errors';
 import { loadDevices, unlinkDevice, type DeviceInfo } from '../state/devices';
 import { useSignedIn } from '../state/store';
 import type { RootStackParamList } from '../navigation/types';
-import { colors } from '../theme';
+import { useThemedStyles, type Theme } from '../theme';
 
 export function DevicesScreen() {
+  const dv = useThemedStyles(createStyles);
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const focused = useIsFocused();
   const { role } = useSignedIn();
@@ -127,17 +128,18 @@ export function DevicesScreen() {
   );
 }
 
-const dv = StyleSheet.create({
-  hint: { color: colors.textDim, fontSize: 14, marginBottom: 12 },
-  error: { color: colors.error, fontSize: 14, marginBottom: 12 },
-  row: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
-  info: { flex: 1 },
-  name: { color: colors.text, fontSize: 16, fontWeight: '600' },
-  badges: { flexDirection: 'row', gap: 6, marginTop: 4 },
-  badge: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
-  primaryBadge: { color: colors.accent },
-  scanBtn: { marginBottom: 12 },
-  enterRow: { flexDirection: 'row', gap: 8 },
-  input: { flex: 1, marginBottom: 0 },
-  dangerMargin: { marginTop: 12 },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    hint: { color: colors.textDim, fontSize: 14, marginBottom: 12 },
+    error: { color: colors.error, fontSize: 14, marginBottom: 12 },
+    row: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+    info: { flex: 1 },
+    name: { color: colors.text, fontSize: 16, fontWeight: '600' },
+    badges: { flexDirection: 'row', gap: 6, marginTop: 4 },
+    badge: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
+    primaryBadge: { color: colors.accent },
+    scanBtn: { marginBottom: 12 },
+    enterRow: { flexDirection: 'row', gap: 8 },
+    input: { flex: 1, marginBottom: 0 },
+    dangerMargin: { marginTop: 12 },
+  });

@@ -6,7 +6,7 @@ import { Avatar } from './Avatar';
 import { storyGroups } from '../domain/viewer';
 import { useIdentity, useStories } from '../state/store';
 import type { RootStackParamList } from '../navigation/types';
-import { colors } from '../theme';
+import { useTheme, useThemedStyles, type Theme } from '../theme';
 
 function StoryCircle({
   label,
@@ -19,6 +19,8 @@ function StoryCircle({
   empty: boolean;
   onPress: () => void;
 }) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return (
     <TouchableOpacity style={styles.circle} onPress={onPress}>
       <View style={styles.ringWrap}>
@@ -40,6 +42,7 @@ function StoryCircle({
 
 /** The horizontal strip of 24h story circles at the top of the chat list. */
 export function StoriesRow() {
+  const styles = useThemedStyles(createStyles);
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const identity = useIdentity();
   const stories = useStories();
@@ -79,32 +82,33 @@ export function StoriesRow() {
   );
 }
 
-const styles = StyleSheet.create({
-  row: { flexGrow: 0, paddingTop: 8, paddingBottom: 8 },
-  rowContent: { paddingHorizontal: 16 },
-  circle: { alignItems: 'center', marginRight: 16, width: 72 },
-  ringWrap: { width: 64, height: 64 },
-  ring: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    borderWidth: 3,
-    borderColor: colors.accent,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  ringEmpty: { borderColor: colors.surfaceMuted, borderStyle: 'dashed' },
-  addBadge: {
-    position: 'absolute',
-    right: 0,
-    bottom: 0,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: colors.accent,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  addBadgeText: { color: colors.onAccent, fontWeight: '700', fontSize: 14, marginTop: -1 },
-  username: { color: '#ccc', fontSize: 11, marginTop: 4, textAlign: 'center' },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    row: { flexGrow: 0, paddingTop: 8, paddingBottom: 8 },
+    rowContent: { paddingHorizontal: 16 },
+    circle: { alignItems: 'center', marginRight: 16, width: 72 },
+    ringWrap: { width: 64, height: 64 },
+    ring: {
+      width: 64,
+      height: 64,
+      borderRadius: 32,
+      borderWidth: 3,
+      borderColor: colors.accent,
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    ringEmpty: { borderColor: colors.surfaceMuted, borderStyle: 'dashed' },
+    addBadge: {
+      position: 'absolute',
+      right: 0,
+      bottom: 0,
+      width: 20,
+      height: 20,
+      borderRadius: 10,
+      backgroundColor: colors.accent,
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    addBadgeText: { color: colors.onAccent, fontWeight: '700', fontSize: 14, marginTop: -1 },
+    username: { color: '#ccc', fontSize: 11, marginTop: 4, textAlign: 'center' },
+  });
