@@ -65,7 +65,9 @@ describe('dev and prod environments', () => {
         (client: { client_info: { android_client_info: { package_name: string } } }) =>
           client.client_info.android_client_info.package_name,
       );
-      expect(packages.sort()).toEqual(envs.map(env => environments[env].appId).sort());
+      expect(packages.sort()).toEqual(
+        envs.flatMap(env => [environments[env].appId, `${environments[env].appId}.debug`]).sort(),
+      );
     });
   });
 

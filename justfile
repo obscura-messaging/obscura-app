@@ -170,7 +170,7 @@ check-env env:
 
 # Run the Android app on a device or emulator (env: dev or prod).
 android-run env="dev": (check-env env) android-config ensure-node-modules
-    npm run android -- --mode {{env}}Debug {{ if env == "dev" { "--appIdSuffix dev" } else { "" } }}
+    npm run android -- --mode {{env}}Debug --appIdSuffix {{ if env == "dev" { "dev.debug" } else { "debug" } }}
 
 # Run Android JVM unit tests.
 android-test architectures="arm64-v8a": android-config ensure-node-modules
