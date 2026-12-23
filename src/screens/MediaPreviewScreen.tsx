@@ -102,14 +102,16 @@ export function MediaPreviewScreen({ route }: RootStackScreenProps<'MediaPreview
           style={[styles.bottom, { paddingBottom: insets.bottom + spacing.xl }]}
           pointerEvents="box-none"
         >
-          <PillSelector
-            options={TIMER_OPTIONS}
-            value={duration}
-            onChange={setDuration}
-            variant="pills"
-            style={styles.pills}
-          />
-          <Button label="choose recipients" onPress={onChoose} />
+          {!isVideo && (
+            <PillSelector
+              options={TIMER_OPTIONS}
+              value={duration}
+              onChange={setDuration}
+              variant="pills"
+              style={styles.pills}
+            />
+          )}
+          <Button label="Choose recipients" onPress={onChoose} />
         </View>
       )}
     </View>

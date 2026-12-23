@@ -1,15 +1,16 @@
-import React from 'react';
+import React, { type ComponentRef, type Ref } from 'react';
 import { StyleSheet, TextInput, type TextInputProps } from 'react-native';
 import { useTheme } from '../../theme';
 
-export type InputProps = TextInputProps;
+export type InputProps = TextInputProps & { ref?: Ref<ComponentRef<typeof TextInput>> };
 
-export function Input({ style, placeholderTextColor, editable, ...props }: InputProps) {
+export function Input({ ref, style, placeholderTextColor, editable, ...props }: InputProps) {
   const { colors, radius, spacing } = useTheme();
   const isDisabled = editable === false;
 
   return (
     <TextInput
+      ref={ref}
       placeholderTextColor={placeholderTextColor ?? colors.textDim}
       editable={editable}
       style={[

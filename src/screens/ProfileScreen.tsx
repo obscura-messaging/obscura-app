@@ -112,8 +112,12 @@ export function ProfileScreen() {
     return () => clearInterval(interval);
   }, [showLog]);
 
+  const savedDisplayName = ownProfile?.displayName || myUsername;
+  const savedBio = ownProfile?.bio ?? '';
+  const hasChanges = displayName !== savedDisplayName || bio !== savedBio;
+
   const save = async () => {
-    if (saving) return;
+    if (saving || !hasChanges) return;
     setSaving(true);
     try {
       await saveOwnProfile(displayName, bio);
@@ -150,7 +154,7 @@ export function ProfileScreen() {
       <Input placeholder="Display name" value={displayName} onChangeText={onChangeDisplayName} />
       <Text style={pf.fieldLabel}>Bio</Text>
       <Input placeholder="Bio" value={bio} onChangeText={onChangeBio} />
-      <Button label={saving ? 'Saving…' : 'Save'} onPress={save} disabled={saving} />
+      <Button label={saving ? 'Saving…' : 'Save'} onPress={save} disabled={saving || !hasChanges} />
 
       {friendProfiles.length > 0 && (
         <>
@@ -210,10 +214,9 @@ export function ProfileScreen() {
 
       <Button
         label={showLog ? 'Hide debug log' : 'Show debug log'}
-        variant="secondary"
+        variant="ghost"
         onPress={() => setShowLog(!showLog)}
         style={pf.debugToggle}
-        textStyle={pf.codeBtnText}
       />
 
       {showLog && debugLog.length > 0 && (

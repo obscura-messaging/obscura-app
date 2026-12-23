@@ -48,6 +48,9 @@ export function ChatComposer({ onSend, onTypingChange }: ChatComposerProps) {
         placeholderTextColor={colors.textDim}
         value={text}
         onChangeText={handleChangeText}
+        returnKeyType="send"
+        submitBehavior="submit"
+        onSubmitEditing={send}
       />
       <TouchableOpacity
         style={[
@@ -57,6 +60,8 @@ export function ChatComposer({ onSend, onTypingChange }: ChatComposerProps) {
         ]}
         onPress={send}
         disabled={!canSend}
+        accessibilityRole="button"
+        accessibilityLabel="Send message"
       >
         <SendIcon size={20} color={colors.onAccent} />
       </TouchableOpacity>

@@ -63,6 +63,8 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
         style={styles.row}
         onPress={() => setIncludeStory(v => !v)}
         disabled={sending}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: includeStory }}
       >
         <View style={[styles.check, includeStory && styles.checkActive]}>
           {includeStory && <CheckIcon size={15} color={colors.onAccent} />}
@@ -83,6 +85,8 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
               style={styles.row}
               onPress={() => toggle(item.userId)}
               disabled={sending}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: isSelected }}
             >
               <View style={[styles.check, isSelected && styles.checkActive]}>
                 {isSelected && <CheckIcon size={15} color={colors.onAccent} />}
@@ -97,7 +101,17 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
             </TouchableOpacity>
           );
         }}
-        ListEmptyComponent={<Text style={styles.empty}>No friends yet</Text>}
+        ListEmptyComponent={
+          <View style={styles.emptyWrap}>
+            <Text style={styles.empty}>No friends yet</Text>
+            <Button
+              label="Add a friend"
+              variant="secondary"
+              onPress={() => nav.navigate('AddFriend')}
+              style={styles.addFriendBtn}
+            />
+          </View>
+        }
       />
 
       <Button
@@ -141,7 +155,9 @@ const createStyles = ({ colors }: Theme) =>
     checkActive: { backgroundColor: colors.accent, borderColor: colors.accent },
     rowText: { color: colors.text, fontSize: 16, flex: 1 },
     rowHint: { color: colors.textDim, fontSize: 13 },
-    empty: { color: colors.textMuted, textAlign: 'center', marginTop: 32, fontSize: 14 },
+    emptyWrap: { alignItems: 'center', marginTop: 32, paddingHorizontal: 16 },
+    empty: { color: colors.textMuted, textAlign: 'center', fontSize: 14 },
+    addFriendBtn: { marginTop: 12 },
     sendBtn: { margin: 16 },
     sendBtnDisabled: { backgroundColor: colors.surfaceMuted },
   });
