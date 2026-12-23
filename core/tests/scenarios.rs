@@ -998,6 +998,76 @@ async fn wait_until(mut cond: impl FnMut() -> bool) {
     assert!(cond(), "condition did not become true within timeout");
 }
 
+async fn setup_accepted_friends(
+    server: &FakeServerTransport,
+    alice_cache: Option<String>,
+    bob_cache: Option<String>,
+) -> (ClientHarness, ClientHarness, String, String) {
+    let alice = make_client(server, "Alice", alice_cache);
+    let bob = make_client(server, "Bob", bob_cache);
+
+    alice
+        .client
+        .register("alice".to_owned(), "pass123".to_owned())
+        .await
+        .unwrap();
+    bob.client
+        .register("bob".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    alice.client.connect().await.unwrap();
+    bob.client.connect().await.unwrap();
+
+    let alice_uid = alice.client.user_id().unwrap();
+    let bob_uid = bob.client.user_id().unwrap();
+
+    alice
+        .client
+        .add_friend_by_code(bob.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_friends())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    bob.client.accept_friend(alice_uid.clone()).await.unwrap();
+    wait_until(|| {
+        futures::executor::block_on(alice.client.get_friends())
+            .unwrap()
+            .first()
+            .is_some_and(|f| f.status == FriendStatus::Accepted)
+    })
+    .await;
+
+    (alice, bob, alice_uid, bob_uid)
+}
+
+async fn link_secondary_device(
+    server: &FakeServerTransport,
+    primary: &ClientHarness,
+    username: &str,
+    password: &str,
+    device_name: &str,
+    cache_dir: Option<String>,
+) -> ClientHarness {
+    let secondary = make_client(server, device_name, cache_dir);
+    let link_req = secondary
+        .client
+        .begin_link(
+            username.to_owned(),
+            password.to_owned(),
+            device_name.to_owned(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(link_code_device_name(link_req.code()).unwrap(), device_name);
+    primary.client.approve_link(link_req.code()).await.unwrap();
+    secondary.client.complete_link(link_req).await.unwrap();
+    secondary
+}
+
 #[tokio::test]
 async fn connect_completes_when_socket_opens_before_open_websocket_returns() {
     let server = FakeServerTransport::default();
@@ -1019,11 +1089,11 @@ async fn connect_completes_when_socket_opens_before_open_websocket_returns() {
 }
 
 #[tokio::test]
-async fn registration_login_linking_history_sync_and_cancel_link() {
+async fn registration_and_login_scenarios() {
     let server = FakeServerTransport::default();
     let temp = tempfile::tempdir().unwrap();
 
-    // 1. Register Alice primary
+    // Register Alice primary
     let alice_primary = make_client(
         &server,
         "Alice Phone",
@@ -1042,7 +1112,87 @@ async fn registration_login_linking_history_sync_and_cancel_link() {
         ConnectionState::Connected
     );
 
-    // 2. Register Bob primary & friend handshake
+    // Login outcomes on unprovisioned client (Alice iPad)
+    let alice_ipad = make_client(
+        &server,
+        "Alice iPad",
+        Some(temp.path().join("alice2").to_string_lossy().into_owned()),
+    );
+    assert_eq!(
+        alice_ipad
+            .client
+            .login("alice".to_owned(), "wrongpass".to_owned())
+            .await
+            .unwrap(),
+        LoginScenario::InvalidCredentials
+    );
+    assert_eq!(
+        alice_ipad
+            .client
+            .login("alice".to_owned(), "secret123".to_owned())
+            .await
+            .unwrap(),
+        LoginScenario::LinkRequired
+    );
+
+    // Link, list devices, unlink, then verify DeviceMismatch on subsequent login
+    let link_req = alice_ipad
+        .client
+        .begin_link(
+            "alice".to_owned(),
+            "secret123".to_owned(),
+            "Alice iPad".to_owned(),
+        )
+        .await
+        .unwrap();
+    alice_primary
+        .client
+        .approve_link(link_req.code())
+        .await
+        .unwrap();
+    alice_ipad.client.complete_link(link_req).await.unwrap();
+
+    let own_devices = alice_primary.client.devices().await.unwrap();
+    assert_eq!(own_devices.len(), 2);
+    let ipad_dev_id = alice_ipad.client.device_id().unwrap();
+    alice_primary
+        .client
+        .unlink_device(ipad_dev_id)
+        .await
+        .unwrap();
+
+    // Now if Alice iPad logs out and tries to log back in, server returns 409 -> DeviceMismatch
+    alice_ipad.client.logout().await.unwrap();
+    assert_eq!(
+        alice_ipad
+            .client
+            .login("alice".to_owned(), "secret123".to_owned())
+            .await
+            .unwrap(),
+        LoginScenario::DeviceMismatch
+    );
+
+    alice_primary.client.shutdown().await;
+    alice_ipad.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn device_linking_transfers_identity_friends_and_history_sync() {
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+
+    let alice_primary = make_client(
+        &server,
+        "Alice Phone",
+        Some(temp.path().join("alice1").to_string_lossy().into_owned()),
+    );
+    alice_primary
+        .client
+        .register("alice".to_owned(), "secret123".to_owned())
+        .await
+        .unwrap();
+    alice_primary.client.connect().await.unwrap();
+
     let bob = make_client(
         &server,
         "Bob Phone",
@@ -1095,30 +1245,65 @@ async fn registration_login_linking_history_sync_and_cancel_link() {
         .await
         .unwrap();
 
-    // 3. Login outcomes on unprovisioned client (Alice iPad)
-    let alice_ipad = make_client(
+    // Link Alice iPad with approval from Alice Phone
+    let alice_ipad = link_secondary_device(
         &server,
+        &alice_primary,
+        "alice",
+        "secret123",
         "Alice iPad",
         Some(temp.path().join("alice2").to_string_lossy().into_owned()),
-    );
-    assert_eq!(
-        alice_ipad
-            .client
-            .login("alice".to_owned(), "wrongpass".to_owned())
-            .await
-            .unwrap(),
-        LoginScenario::InvalidCredentials
-    );
-    assert_eq!(
-        alice_ipad
-            .client
-            .login("alice".to_owned(), "secret123".to_owned())
-            .await
-            .unwrap(),
-        LoginScenario::LinkRequired
-    );
+    )
+    .await;
 
-    // 4. Test cancel_link on an unapproved link request
+    assert_eq!(alice_ipad.client.auth_state(), AuthState::Authenticated);
+    assert!(!alice_ipad.client.is_primary().await.unwrap());
+    assert_eq!(alice_ipad.client.get_friends().await.unwrap().len(), 1);
+    assert_eq!(alice_ipad.client.get_messages().await.unwrap().len(), 1);
+    assert_eq!(
+        alice_ipad.client.get_messages().await.unwrap()[0].content,
+        ConversationContent::Message {
+            text: "Hello before link!".to_owned(),
+        }
+    );
+    assert_eq!(alice_ipad.client.get_profiles().await.unwrap().len(), 1);
+
+    // Bob sends a message to Alice -> fanout discovers Alice iPad via device_mismatches and delivers to both!
+    bob.client
+        .send_message(alice_uid.clone(), "Hi both devices!".to_owned())
+        .await
+        .unwrap();
+
+    wait_until(|| {
+        futures::executor::block_on(alice_primary.client.get_messages())
+            .unwrap()
+            .len()
+            == 2
+            && futures::executor::block_on(alice_ipad.client.get_messages())
+                .unwrap()
+                .len()
+                == 2
+    })
+    .await;
+
+    alice_primary.client.shutdown().await;
+    alice_ipad.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancel_link_aborts_pending_link() {
+    let server = FakeServerTransport::default();
+    let alice_primary = make_client(&server, "Alice Phone", None);
+    alice_primary
+        .client
+        .register("alice".to_owned(), "secret123".to_owned())
+        .await
+        .unwrap();
+
+    let alice_ipad = make_client(&server, "Alice iPad", None);
+
+    // Cancel while complete_link is actively waiting for approval.
     let req_to_cancel = alice_ipad
         .client
         .begin_link(
@@ -1155,81 +1340,8 @@ async fn registration_login_linking_history_sync_and_cancel_link() {
     .expect("complete_link on a cancelled request must not wait for approval");
     assert!(matches!(early_res, Err(ObscuraError::LinkFailed { .. })));
 
-    // 5. Link Alice iPad with approval from Alice Phone
-    let link_req = alice_ipad
-        .client
-        .begin_link(
-            "alice".to_owned(),
-            "secret123".to_owned(),
-            "Alice iPad".to_owned(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        link_code_device_name(link_req.code()).unwrap(),
-        "Alice iPad"
-    );
-    alice_primary
-        .client
-        .approve_link(link_req.code())
-        .await
-        .unwrap();
-    alice_ipad.client.complete_link(link_req).await.unwrap();
-
-    assert_eq!(alice_ipad.client.auth_state(), AuthState::Authenticated);
-    assert!(!alice_ipad.client.is_primary().await.unwrap());
-    assert_eq!(alice_ipad.client.get_friends().await.unwrap().len(), 1);
-    assert_eq!(alice_ipad.client.get_messages().await.unwrap().len(), 1);
-    assert_eq!(
-        alice_ipad.client.get_messages().await.unwrap()[0].content,
-        ConversationContent::Message {
-            text: "Hello before link!".to_owned(),
-        }
-    );
-    assert_eq!(alice_ipad.client.get_profiles().await.unwrap().len(), 1);
-
-    // 6. Bob sends a message to Alice -> fanout discovers Alice iPad via device_mismatches and delivers to both!
-    bob.client
-        .send_message(alice_uid.clone(), "Hi both devices!".to_owned())
-        .await
-        .unwrap();
-
-    wait_until(|| {
-        futures::executor::block_on(alice_primary.client.get_messages())
-            .unwrap()
-            .len()
-            == 2
-            && futures::executor::block_on(alice_ipad.client.get_messages())
-                .unwrap()
-                .len()
-                == 2
-    })
-    .await;
-
-    // 7. Device listing and unlink
-    let own_devices = alice_primary.client.devices().await.unwrap();
-    assert_eq!(own_devices.len(), 2);
-    let ipad_dev_id = alice_ipad.client.device_id().unwrap();
-    alice_primary
-        .client
-        .unlink_device(ipad_dev_id.clone())
-        .await
-        .unwrap();
-
-    // Now if Alice iPad logs out and tries to log back in, server returns 409 -> DeviceMismatch
-    alice_ipad.client.logout().await.unwrap();
-    assert_eq!(
-        alice_ipad
-            .client
-            .login("alice".to_owned(), "secret123".to_owned())
-            .await
-            .unwrap(),
-        LoginScenario::DeviceMismatch
-    );
-
     alice_primary.client.shutdown().await;
     alice_ipad.client.shutdown().await;
-    bob.client.shutdown().await;
 }
 
 #[tokio::test]
@@ -1477,7 +1589,7 @@ async fn safety_numbers_verification_and_identity_change_after_peer_reset() {
 }
 
 #[tokio::test]
-async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
+async fn pix_attachments_encrypt_upload_download_and_cache() {
     let server = FakeServerTransport::default();
     let temp = tempfile::tempdir().unwrap();
     let alice_cache = temp
@@ -1486,46 +1598,10 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
         .to_string_lossy()
         .into_owned();
     let bob_cache = temp.path().join("bob_cache").to_string_lossy().into_owned();
+    let (alice, bob, _alice_uid, bob_uid) =
+        setup_accepted_friends(&server, Some(alice_cache), Some(bob_cache)).await;
 
-    let alice = make_client(&server, "Alice", Some(alice_cache));
-    let bob = make_client(&server, "Bob", Some(bob_cache));
-
-    alice
-        .client
-        .register("alice".to_owned(), "pass123".to_owned())
-        .await
-        .unwrap();
-    bob.client
-        .register("bob".to_owned(), "pass456".to_owned())
-        .await
-        .unwrap();
-    alice.client.connect().await.unwrap();
-    bob.client.connect().await.unwrap();
-
-    let alice_uid = alice.client.user_id().unwrap();
-    let bob_uid = bob.client.user_id().unwrap();
-
-    alice
-        .client
-        .add_friend_by_code(bob.client.friend_code().unwrap())
-        .await
-        .unwrap();
-    wait_until(|| {
-        !futures::executor::block_on(bob.client.get_friends())
-            .unwrap()
-            .is_empty()
-    })
-    .await;
-    bob.client.accept_friend(alice_uid.clone()).await.unwrap();
-    wait_until(|| {
-        futures::executor::block_on(alice.client.get_friends())
-            .unwrap()
-            .first()
-            .is_some_and(|f| f.status == FriendStatus::Accepted)
-    })
-    .await;
-
-    // 1. Capture upload & download_attachment_to_cache
+    // Capture upload & download_attachment_to_cache
     let capture_src = temp.path().join("photo.jpg");
     // SOI, an EXIF APP1 naming a place, one scan, EOI: the EXIF never leaves the device.
     std::fs::write(
@@ -1600,7 +1676,7 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
             String::new(),
             None,
             5,
-            vec![bob_uid.clone()],
+            vec![bob_uid],
             true,
         )
         .await
@@ -1608,7 +1684,28 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
     assert_eq!(refused.code(), "INVALID_ARGUMENT");
     assert_eq!(server.state.lock().unwrap().attachments.len(), 1);
 
-    // 2. mark_seen sends SEEN_RECEIPT back to Alice
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn seen_receipts_mark_sender_message_viewed() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _alice_uid, bob_uid) = setup_accepted_friends(&server, None, None).await;
+
+    alice
+        .client
+        .send_message(bob_uid, "Read me".to_owned())
+        .await
+        .unwrap();
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_messages())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+
+    let bob_msgs = bob.client.get_messages().await.unwrap();
     bob.client.mark_seen(bob_msgs[0].id.clone()).await.unwrap();
     wait_until(|| {
         futures::executor::block_on(alice.client.get_messages())
@@ -1618,11 +1715,19 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
     })
     .await;
 
-    // 3. Outbox & flush_outbox when send fails then recovers
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn outbox_flushes_undelivered_messages_after_failure() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _alice_uid, bob_uid) = setup_accepted_friends(&server, None, None).await;
+
     server.set_fail_send_messages(true);
     let err = alice
         .client
-        .send_message(bob_uid.clone(), "Queued in outbox".to_owned())
+        .send_message(bob_uid, "Queued in outbox".to_owned())
         .await
         .unwrap_err();
     assert_eq!(err.code(), "SEND_FAILED");
@@ -1649,7 +1754,22 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
     })
     .await;
 
-    // 4. 401 transparent token refresh + retry, and 429 Retry-After retry
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn token_refresh_retries_401_handles_429_and_rejects_invalid_refresh() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _alice_uid, bob_uid) = setup_accepted_friends(&server, None, None).await;
+
+    alice
+        .client
+        .send_message(bob_uid, "Before reset".to_owned())
+        .await
+        .unwrap();
+
+    // 401 transparent token refresh + retry, and 429 Retry-After retry
     let alice_dev = alice.client.device_id().unwrap();
     server.invalidate_access_token(&alice_dev);
     server.push_override(
@@ -1682,40 +1802,6 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
         .unwrap_err();
     assert!(matches!(rate_err, ObscuraError::Http { status: 429, .. }));
 
-    // 5. Gateway text frame violation and server drop trigger reconnect, and process_pending_messages drains queued messages
-    let bob_dev = bob.client.device_id().unwrap();
-    server.send_text_frame(&bob_dev, "unexpected text frame");
-    wait_until(|| bob.client.connection_state() == ConnectionState::Reconnecting).await;
-    bob.client.connect().await.unwrap();
-    server.drop_websocket(&bob_dev);
-    wait_until(|| bob.client.connection_state() == ConnectionState::Reconnecting).await;
-
-    bob.client.disconnect();
-    alice
-        .client
-        .send_message(bob_uid.clone(), "While Bob offline".to_owned())
-        .await
-        .unwrap();
-    let drained = bob.client.process_pending_messages(1_500).await.unwrap();
-    assert!(drained >= 1);
-    assert!(bob.client.get_messages().await.unwrap().iter().any(|m| {
-        m.content
-            == ConversationContent::Message {
-                text: "While Bob offline".to_owned(),
-            }
-    }));
-    assert!(validate_username("alice_123").is_ok());
-    assert!(validate_username("ab").is_err());
-    assert!(validate_username("bad-name!").is_err());
-    assert!(
-        bob.listener
-            .models_received
-            .lock()
-            .unwrap()
-            .contains(&EntryModel::DirectMessage)
-    );
-    assert!(bob.storage.load().unwrap().is_some());
-
     // Malformed reset_account response preserves local data
     server.set_malformed_reset(true);
     assert!(
@@ -1742,6 +1828,54 @@ async fn attachments_stories_seen_receipts_outbox_refresh_and_push_drain() {
 
     alice.client.shutdown().await;
     bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn gateway_reconnect_and_push_drain_delivers_offline_messages() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _alice_uid, bob_uid) = setup_accepted_friends(&server, None, None).await;
+
+    // Gateway text frame violation and server drop trigger reconnect
+    let bob_dev = bob.client.device_id().unwrap();
+    server.send_text_frame(&bob_dev, "unexpected text frame");
+    wait_until(|| bob.client.connection_state() == ConnectionState::Reconnecting).await;
+    bob.client.connect().await.unwrap();
+    server.drop_websocket(&bob_dev);
+    wait_until(|| bob.client.connection_state() == ConnectionState::Reconnecting).await;
+
+    // process_pending_messages drains queued messages while offline
+    bob.client.disconnect();
+    alice
+        .client
+        .send_message(bob_uid, "While Bob offline".to_owned())
+        .await
+        .unwrap();
+    let drained = bob.client.process_pending_messages(1_500).await.unwrap();
+    assert!(drained >= 1);
+    assert!(bob.client.get_messages().await.unwrap().iter().any(|m| {
+        m.content
+            == ConversationContent::Message {
+                text: "While Bob offline".to_owned(),
+            }
+    }));
+    assert!(
+        bob.listener
+            .models_received
+            .lock()
+            .unwrap()
+            .contains(&EntryModel::DirectMessage)
+    );
+    assert!(bob.storage.load().unwrap().is_some());
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[test]
+fn validate_username_checks_length_and_characters() {
+    assert!(validate_username("alice_123").is_ok());
+    assert!(validate_username("ab").is_err());
+    assert!(validate_username("bad-name!").is_err());
 }
 
 #[test]
@@ -2366,11 +2500,10 @@ async fn sweep_retains_pending_media_purge_on_delete_failure_and_retries() {
 }
 
 #[tokio::test]
-async fn send_message_request_silent_flag_matches_payload_and_self_sync() {
+async fn peer_messages_set_silent_flag_by_payload() {
     let server = FakeServerTransport::default();
     let temp = tempfile::tempdir().unwrap();
     let alice = make_client(&server, "Alice", None);
-    let alice_ipad = make_client(&server, "Alice iPad", None);
     let bob = make_client(&server, "Bob", None);
 
     alice
@@ -2385,25 +2518,12 @@ async fn send_message_request_silent_flag_matches_payload_and_self_sync() {
     alice.client.connect().await.unwrap();
     bob.client.connect().await.unwrap();
 
-    // Link a second device for Alice so self-sync actually delivers envelopes.
-    let link_req = alice_ipad
-        .client
-        .begin_link(
-            "alice".to_owned(),
-            "pass123".to_owned(),
-            "Alice iPad".to_owned(),
-        )
-        .await
-        .unwrap();
-    alice.client.approve_link(link_req.code()).await.unwrap();
-    alice_ipad.client.complete_link(link_req).await.unwrap();
-
     let alice_uid = alice.client.user_id().unwrap();
     let bob_uid = bob.client.user_id().unwrap();
 
     let take_requests = || std::mem::take(&mut server.state.lock().unwrap().sent_requests);
 
-    // 1. FriendRequest to Bob -> silent: false; FriendListSync self-sync -> silent: true.
+    // 1. FriendRequest to Bob -> silent: false.
     take_requests();
     alice
         .client
@@ -2416,13 +2536,6 @@ async fn send_message_request_silent_flag_matches_payload_and_self_sync() {
             && r.recipient_user_ids == vec![bob_uid.clone()]
             && !r.silent),
         "FriendRequest to peer must have silent=false"
-    );
-    assert!(
-        reqs.iter()
-            .filter(|r| r.sender_user_id == alice_uid
-                && r.recipient_user_ids == vec![alice_uid.clone()])
-            .all(|r| r.silent),
-        "FriendListSync self-sync must have silent=true"
     );
 
     wait_until(|| {
@@ -2450,7 +2563,7 @@ async fn send_message_request_silent_flag_matches_payload_and_self_sync() {
     })
     .await;
 
-    // 3. DirectMessage -> peer request silent: false, self-sync request silent: true.
+    // 3. DirectMessage -> silent: false.
     take_requests();
     alice
         .client
@@ -2462,34 +2575,20 @@ async fn send_message_request_silent_flag_matches_payload_and_self_sync() {
         .iter()
         .filter(|r| r.recipient_user_ids.contains(&bob_uid))
         .collect();
-    let self_reqs: Vec<_> = reqs
-        .iter()
-        .filter(|r| r.recipient_user_ids.contains(&alice_uid))
-        .collect();
     assert!(!peer_reqs.is_empty());
-    assert!(!self_reqs.is_empty());
     assert!(
-        peer_reqs
-            .iter()
-            .all(|r| !r.silent && !r.recipient_user_ids.contains(&alice_uid)),
-        "DirectMessage to peer must have silent=false and exclude self"
-    );
-    assert!(
-        self_reqs.iter().all(|r| r.silent),
-        "DirectMessage self-sync must have silent=true"
+        peer_reqs.iter().all(|r| !r.silent),
+        "DirectMessage to peer must have silent=false"
     );
 
     wait_until(|| {
         !futures::executor::block_on(bob.client.get_messages())
             .unwrap()
             .is_empty()
-            && !futures::executor::block_on(alice_ipad.client.get_messages())
-                .unwrap()
-                .is_empty()
     })
     .await;
 
-    // 4. Pix -> peer request silent: false, self-sync request silent: true.
+    // 4. Pix -> silent: false.
     let photo = temp.path().join("pix.jpg");
     std::fs::write(
         &photo,
@@ -2515,21 +2614,10 @@ async fn send_message_request_silent_flag_matches_payload_and_self_sync() {
         .iter()
         .filter(|r| r.recipient_user_ids.contains(&bob_uid))
         .collect();
-    let self_reqs: Vec<_> = reqs
-        .iter()
-        .filter(|r| r.recipient_user_ids.contains(&alice_uid))
-        .collect();
     assert!(!peer_reqs.is_empty());
-    assert!(!self_reqs.is_empty());
     assert!(
-        peer_reqs
-            .iter()
-            .all(|r| !r.silent && !r.recipient_user_ids.contains(&alice_uid)),
-        "Pix to peer must have silent=false and exclude self"
-    );
-    assert!(
-        self_reqs.iter().all(|r| r.silent),
-        "Pix self-sync must have silent=true"
+        peer_reqs.iter().all(|r| !r.silent),
+        "Pix to peer must have silent=false"
     );
 
     // 5. TypingSignal -> silent: true.
@@ -2588,6 +2676,151 @@ async fn send_message_request_silent_flag_matches_payload_and_self_sync() {
     assert!(
         reqs.iter().all(|r| r.silent),
         "Profile update must have silent=true"
+    );
+
+    alice.client.shutdown().await;
+    bob.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn self_sync_to_linked_device_is_always_silent() {
+    let server = FakeServerTransport::default();
+    let temp = tempfile::tempdir().unwrap();
+    let alice = make_client(&server, "Alice", None);
+    let bob = make_client(&server, "Bob", None);
+
+    alice
+        .client
+        .register("alice".to_owned(), "pass123".to_owned())
+        .await
+        .unwrap();
+    bob.client
+        .register("bob".to_owned(), "pass456".to_owned())
+        .await
+        .unwrap();
+    alice.client.connect().await.unwrap();
+    bob.client.connect().await.unwrap();
+
+    // Link a second device for Alice so self-sync actually delivers envelopes.
+    let alice_ipad =
+        link_secondary_device(&server, &alice, "alice", "pass123", "Alice iPad", None).await;
+
+    let alice_uid = alice.client.user_id().unwrap();
+    let bob_uid = bob.client.user_id().unwrap();
+
+    let take_requests = || std::mem::take(&mut server.state.lock().unwrap().sent_requests);
+
+    // 1. FriendRequest -> FriendListSync self-sync has silent: true.
+    take_requests();
+    alice
+        .client
+        .add_friend_by_code(bob.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    assert!(
+        reqs.iter()
+            .filter(|r| r.sender_user_id == alice_uid
+                && r.recipient_user_ids == vec![alice_uid.clone()])
+            .all(|r| r.silent),
+        "FriendListSync self-sync must have silent=true"
+    );
+
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_friends())
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    bob.client.accept_friend(alice_uid.clone()).await.unwrap();
+    wait_until(|| {
+        futures::executor::block_on(alice.client.get_friends())
+            .unwrap()
+            .first()
+            .is_some_and(|f| f.status == FriendStatus::Accepted)
+    })
+    .await;
+
+    // 2. DirectMessage -> peer request silent: false and excludes self; self-sync silent: true.
+    take_requests();
+    alice
+        .client
+        .send_message(bob_uid.clone(), "hello".to_owned())
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    let peer_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.recipient_user_ids.contains(&bob_uid))
+        .collect();
+    let self_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.recipient_user_ids.contains(&alice_uid))
+        .collect();
+    assert!(!peer_reqs.is_empty());
+    assert!(!self_reqs.is_empty());
+    assert!(
+        peer_reqs
+            .iter()
+            .all(|r| !r.silent && !r.recipient_user_ids.contains(&alice_uid)),
+        "DirectMessage to peer must have silent=false and exclude self"
+    );
+    assert!(
+        self_reqs.iter().all(|r| r.silent),
+        "DirectMessage self-sync must have silent=true"
+    );
+
+    wait_until(|| {
+        !futures::executor::block_on(bob.client.get_messages())
+            .unwrap()
+            .is_empty()
+            && !futures::executor::block_on(alice_ipad.client.get_messages())
+                .unwrap()
+                .is_empty()
+    })
+    .await;
+
+    // 3. Pix -> peer request silent: false and excludes self; self-sync silent: true.
+    let photo = temp.path().join("pix.jpg");
+    std::fs::write(
+        &photo,
+        b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
+    )
+    .unwrap();
+    take_requests();
+    alice
+        .client
+        .send_capture(
+            photo.to_string_lossy().into_owned(),
+            MediaType::Photo,
+            String::new(),
+            None,
+            5,
+            vec![bob_uid.clone()],
+            false,
+        )
+        .await
+        .unwrap();
+    let reqs = take_requests();
+    let peer_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.recipient_user_ids.contains(&bob_uid))
+        .collect();
+    let self_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.recipient_user_ids.contains(&alice_uid))
+        .collect();
+    assert!(!peer_reqs.is_empty());
+    assert!(!self_reqs.is_empty());
+    assert!(
+        peer_reqs
+            .iter()
+            .all(|r| !r.silent && !r.recipient_user_ids.contains(&alice_uid)),
+        "Pix to peer must have silent=false and exclude self"
+    );
+    assert!(
+        self_reqs.iter().all(|r| r.silent),
+        "Pix self-sync must have silent=true"
     );
 
     alice.client.shutdown().await;
