@@ -89,7 +89,7 @@ export function RootNavigator() {
           <RootStack.Screen
             name="RecipientPicker"
             component={RecipientPickerScreen}
-            options={{ presentation: 'fullScreenModal' }}
+            options={{ presentation: 'modal', gestureEnabled: true }}
           />
           <RootStack.Screen
             name="MediaViewer"

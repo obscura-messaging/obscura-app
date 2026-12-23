@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { View, TouchableOpacity, StyleSheet, Animated, Easing } from 'react-native';
+import { View, TouchableOpacity, StyleSheet, Animated, Easing, PanResponder } from 'react-native';
 import { ViewerErrorOverlay, ViewerFace } from '../components/ViewerFace';
 import { useCubeTransition } from '../components/useCubeTransition';
 import { useViewerMedia } from '../components/useViewerMedia';
@@ -183,50 +183,96 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
     };
   }, [slideId, playbackStatus, playbackDurationMs, isVideo, advance, progress]);
 
+  const dismissY = useRef(new Animated.Value(0)).current;
+  const dismissScale = useMemo(
+    () =>
+      dismissY.interpolate({
+        inputRange: [0, 300],
+        outputRange: [1, 0.92],
+        extrapolate: 'clamp',
+      }),
+    [dismissY],
+  );
+
+  const dismissResponder = useMemo(() => {
+    const isDownwardDrag = (_e: unknown, gs: { dx: number; dy: number }) =>
+      gs.dy > 12 && gs.dy > Math.abs(gs.dx) * 1.5;
+    const springBack = () => {
+      Animated.spring(dismissY, {
+        toValue: 0,
+        useNativeDriver: true,
+      }).start();
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: isDownwardDrag,
+      onMoveShouldSetPanResponderCapture: isDownwardDrag,
+      onPanResponderMove: (_e, gs) => {
+        dismissY.setValue(Math.max(0, gs.dy));
+      },
+      onPanResponderRelease: (_e, gs) => {
+        if (gs.dy > 120 || gs.vy > 0.8) {
+          navigation.goBack();
+        } else {
+          springBack();
+        }
+      },
+      onPanResponderTerminate: springBack,
+    });
+  }, [dismissY, navigation]);
+
   const containerStyle = [styles.container, { backgroundColor: colors.bg }];
   if (!group || !slide || !playback) return <View style={containerStyle} />;
 
   return (
-    <View style={containerStyle}>
-      {transition && (
+    <View style={containerStyle} {...dismissResponder.panHandlers}>
+      <Animated.View
+        style={[
+          styles.viewerContent,
+          { transform: [{ translateY: dismissY }, { scale: dismissScale }] },
+        ]}
+      >
+        {transition && (
+          <ViewerFace
+            group={transition.outgoing.group}
+            storyIdx={transition.outgoing.storyIdx}
+            mediaUri={transition.outgoing.mediaUri}
+            mediaLoading={false}
+            mediaFailed={false}
+            progress={null}
+            paused={true}
+            style={outgoingTransform}
+          />
+        )}
         <ViewerFace
-          group={transition.outgoing.group}
-          storyIdx={transition.outgoing.storyIdx}
-          mediaUri={transition.outgoing.mediaUri}
-          mediaLoading={false}
-          mediaFailed={false}
-          progress={null}
-          paused={true}
-          style={outgoingTransform}
+          group={group}
+          storyIdx={storyIdx}
+          mediaUri={playback.mediaUri}
+          mediaLoading={playback.status === 'loading'}
+          mediaFailed={playback.status === 'failed'}
+          progress={progress}
+          paused={playback.status !== 'playing'}
+          onVideoLoad={onVideoLoad}
+          onVideoEnd={advance}
+          onVideoError={onVideoError}
+          onClose={() => navigation.goBack()}
+          style={incomingTransform}
         />
-      )}
-      <ViewerFace
-        group={group}
-        storyIdx={storyIdx}
-        mediaUri={playback.mediaUri}
-        mediaLoading={playback.status === 'loading'}
-        mediaFailed={playback.status === 'failed'}
-        progress={progress}
-        paused={playback.status !== 'playing'}
-        onVideoLoad={onVideoLoad}
-        onVideoEnd={advance}
-        onVideoError={onVideoError}
-        onClose={() => navigation.goBack()}
-        style={incomingTransform}
-      />
 
-      <View style={styles.tapZones}>
-        <TouchableOpacity style={styles.tapLeft} onPress={rewind} activeOpacity={1} />
-        <TouchableOpacity style={styles.tapRight} onPress={advance} activeOpacity={1} />
-      </View>
+        <View style={styles.tapZones}>
+          <TouchableOpacity style={styles.tapLeft} onPress={rewind} activeOpacity={1} />
+          <TouchableOpacity style={styles.tapRight} onPress={advance} activeOpacity={1} />
+        </View>
 
-      {playback.status === 'failed' && <ViewerErrorOverlay onRetry={retryMedia} />}
+        {playback.status === 'failed' && <ViewerErrorOverlay onRetry={retryMedia} />}
+      </Animated.View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, overflow: 'hidden' },
+  viewerContent: { flex: 1 },
   tapZones: { ...StyleSheet.absoluteFill, flexDirection: 'row', top: 100 },
   tapLeft: { flex: 1 },
   tapRight: { flex: 2 },
