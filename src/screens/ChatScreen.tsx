@@ -175,8 +175,8 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
           <View style={cs.emptyContainer}>
             <View style={cs.emptyWrap}>
               <Text style={[cs.emptyText, { color: colors.textDim }]}>
-                Messages and pix with {friend.username} are end-to-end encrypted and disappear after
-                they are seen.
+                Messages and pix with {friend.username} are end-to-end encrypted and disappear 15
+                minutes after they’re seen.
               </Text>
             </View>
             {peerTyping && <TypingIndicatorRow />}

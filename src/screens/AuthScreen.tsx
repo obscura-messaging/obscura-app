@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { View, Text, Image, StyleSheet } from 'react-native';
+import React, { useRef, useState, type ComponentRef } from 'react';
+import { View, Text, Image, StyleSheet, TextInput } from 'react-native';
 import { MIN_PASSWORD_LENGTH, credentialsProblem, logIn, register } from '../state/login';
 import { KeyboardScreen } from '../components/KeyboardScreen';
 import { LinkThisDevice } from '../components/LinkThisDevice';
@@ -15,6 +15,7 @@ type Phase =
 
 export function AuthScreen() {
   const a = useThemedStyles(createStyles);
+  const passwordRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
@@ -79,13 +80,23 @@ export function AuthScreen() {
             onChangeText={setUsername}
             autoCapitalize="none"
             autoCorrect={false}
+            textContentType="username"
+            autoComplete="username"
+            returnKeyType="next"
+            submitBehavior="submit"
+            onSubmitEditing={() => passwordRef.current?.focus()}
             editable={!busy}
           />
           <Input
+            ref={passwordRef}
             placeholder={`Password (${MIN_PASSWORD_LENGTH}+ chars)`}
             value={password}
             onChangeText={setPassword}
             secureTextEntry
+            textContentType="password"
+            autoComplete="password"
+            returnKeyType="go"
+            onSubmitEditing={onLogIn}
             editable={!busy}
           />
           <View style={a.buttons}>
