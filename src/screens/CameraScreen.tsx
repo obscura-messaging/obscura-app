@@ -1,14 +1,5 @@
-import React, { useRef, useState, useCallback, useEffect, useLayoutEffect } from 'react';
-import {
-  View,
-  Text,
-  TouchableOpacity,
-  Pressable,
-  StyleSheet,
-  PanResponder,
-  Animated,
-  Platform,
-} from 'react-native';
+import React, { useRef, useState, useCallback, useEffect } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet, PanResponder, Platform } from 'react-native';
 import {
   Camera,
   useCameraDevice,
@@ -18,31 +9,28 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { MediaType } from '../domain/viewer';
 import { useCameraActive } from '../navigation/CameraActiveContext';
-import { createTestCapture, discardCapture, prewarmAudio } from '../state/media';
-import { logError } from '../utils/log';
-import { toPath } from '../utils/files';
+import { prewarmAudio } from '../state/media';
 import { clamp, touchDist } from '../utils/gesture';
 import { FlashIcon, FlipCameraIcon } from '../components/icons';
 import { CameraPermissionGate } from '../components/CameraPermissionGate';
+import { CaptureButton } from '../components/CaptureButton';
 import { MainHeaderOverlay } from '../components/MainHeaderOverlay';
 import type { RootStackParamList } from '../navigation/types';
-import { colors } from '../theme';
-
-/** Holding the shutter longer than this records video instead of taking a photo. */
-const HOLD_TO_RECORD_MS = 220;
+import { useTheme } from '../theme';
 
 /** Keeps the controls clear of the floating tab bar. */
 const TAB_BAR_CLEARANCE = Platform.OS === 'ios' ? 96 : 80;
 
 export function CameraScreen() {
+  const { colors } = useTheme();
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { hasPermission: hasMic } = useMicrophonePermission();
   const insets = useSafeAreaInsets();
   const [facing, setFacing] = useState<'front' | 'back'>('back');
   const [flash, setFlash] = useState<'off' | 'on'>('off');
   const [zoom, setZoom] = useState(1);
-  const [recording, setRecording] = useState(false);
   const camera = useRef<Camera>(null);
   const device = useCameraDevice(facing);
 
@@ -94,106 +82,12 @@ export function CameraScreen() {
     }),
   ).current;
 
-  const takePhoto = useCallback(async () => {
-    if (!camera.current) return;
-    try {
-      const photo = await camera.current.takePhoto({ flash });
-      nav.navigate('MediaPreview', { path: toPath(photo.path), mediaType: 'photo' });
-    } catch (e) {
-      logError('takePhoto', e);
-    }
-  }, [flash, nav]);
-
-  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const didRecord = useRef(false);
-  const recordingCamera = useRef<Camera | null>(null);
-  const mounted = useRef(true);
-
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      if (holdTimer.current) {
-        clearTimeout(holdTimer.current);
-        holdTimer.current = null;
-      }
-      const activeCamera = recordingCamera.current;
-      if (activeCamera) {
-        recordingCamera.current = null;
-        didRecord.current = false;
-        activeCamera.stopRecording().catch(e => logError('stopRecording.unmount', e));
-      }
-    };
-  }, []);
-
-  // Native-driven so the press shows while the capture is still running.
-  const shutterScale = useRef(new Animated.Value(1)).current;
-  const animateShutter = useCallback(
-    (to: number) => {
-      Animated.spring(shutterScale, {
-        toValue: to,
-        useNativeDriver: true,
-        speed: 40,
-        bounciness: 6,
-      }).start();
+  const onCapture = useCallback(
+    (path: string, mediaType: MediaType) => {
+      nav.navigate('MediaPreview', { path, mediaType });
     },
-    [shutterScale],
+    [nav],
   );
-
-  const startRecording = useCallback(() => {
-    const activeCamera = camera.current;
-    if (!activeCamera || !mounted.current) return;
-    recordingCamera.current = activeCamera;
-    setRecording(true);
-    activeCamera.startRecording({
-      // iOS defaults to HEVC, which Android does not reliably decode.
-      videoCodec: 'h264',
-      onRecordingFinished: video => {
-        recordingCamera.current = null;
-        prewarmAudio();
-        if (!mounted.current) {
-          discardCapture(toPath(video.path));
-          return;
-        }
-        setRecording(false);
-        nav.navigate('MediaPreview', { path: toPath(video.path), mediaType: 'video' });
-      },
-      onRecordingError: e => {
-        recordingCamera.current = null;
-        prewarmAudio();
-        if (mounted.current) setRecording(false);
-        logError('record', e);
-      },
-    });
-  }, [nav]);
-
-  const stopRecording = useCallback(async () => {
-    try {
-      await (recordingCamera.current ?? camera.current)?.stopRecording();
-    } catch (e) {
-      logError('stopRecording', e);
-    }
-  }, []);
-
-  const onShutterPressIn = () => {
-    animateShutter(0.88);
-    didRecord.current = false;
-    if (holdTimer.current) clearTimeout(holdTimer.current);
-    holdTimer.current = setTimeout(() => {
-      holdTimer.current = null;
-      didRecord.current = true;
-      startRecording();
-    }, HOLD_TO_RECORD_MS);
-  };
-  const onShutterPressOut = () => {
-    animateShutter(1);
-    if (holdTimer.current) {
-      clearTimeout(holdTimer.current);
-      holdTimer.current = null;
-    }
-    if (didRecord.current) stopRecording();
-    else takePhoto();
-  };
 
   const flipCamera = () => {
     setFacing(f => (f === 'back' ? 'front' : 'back'));
@@ -201,22 +95,12 @@ export function CameraScreen() {
   };
   const toggleFlash = () => setFlash(f => (f === 'off' ? 'on' : 'off'));
 
-  // Emulators without a camera get a synthesized JPEG.
-  const takeTestPhoto = useCallback(async () => {
-    try {
-      const path = await createTestCapture();
-      nav.navigate('MediaPreview', { path, mediaType: 'photo' });
-    } catch (e) {
-      logError('takeTestPhoto', e);
-    }
-  }, [nav]);
-
   // No camera device (the iOS simulator): render the real chrome over a placeholder so the layout
   // can be worked on, with the shutter producing the native test JPEG instead of a capture.
   const simulator = !device;
 
   const screen = (
-    <View style={cs.container}>
+    <View style={[cs.container, { backgroundColor: colors.bg }]}>
       {device ? (
         <Camera
           ref={camera}
@@ -234,7 +118,9 @@ export function CameraScreen() {
         />
       ) : (
         <View style={[StyleSheet.absoluteFill, cs.simPreview]}>
-          <Text style={cs.simPreviewText}>No camera on this simulator</Text>
+          <Text style={[cs.simPreviewText, { color: colors.textDim }]}>
+            No camera on this simulator
+          </Text>
         </View>
       )}
       <MainHeaderOverlay camera={true} />
@@ -256,23 +142,12 @@ export function CameraScreen() {
               />
             </TouchableOpacity>
 
-            <Animated.View style={{ transform: [{ scale: shutterScale }] }}>
-              <Pressable
-                onPressIn={simulator ? () => animateShutter(0.88) : onShutterPressIn}
-                onPressOut={
-                  simulator
-                    ? () => {
-                        animateShutter(1);
-                        takeTestPhoto();
-                      }
-                    : onShutterPressOut
-                }
-                style={[cs.captureBtn, recording && cs.captureBtnActive]}
-                accessibilityLabel="Capture"
-              >
-                <View style={[cs.captureBtnInner, recording && cs.captureBtnInnerActive]} />
-              </Pressable>
-            </Animated.View>
+            <CaptureButton
+              cameraRef={camera}
+              flash={flash}
+              simulator={simulator}
+              onCapture={onCapture}
+            />
 
             <TouchableOpacity
               style={cs.flipBtn}
@@ -296,7 +171,7 @@ export function CameraScreen() {
 }
 
 const cs = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000' },
+  container: { flex: 1 },
   overlay: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end' },
   bottomControls: { paddingBottom: 16, paddingHorizontal: 24 },
   controlsRow: { alignItems: 'center', justifyContent: 'center' },
@@ -320,18 +195,6 @@ const cs = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: 'rgba(0,0,0,0.28)',
   },
-  captureBtn: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
-    borderWidth: 5,
-    borderColor: '#fff',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  captureBtnActive: { borderColor: colors.error },
-  captureBtnInner: { width: 68, height: 68, borderRadius: 34, backgroundColor: '#fff' },
-  captureBtnInnerActive: { width: 34, height: 34, borderRadius: 8, backgroundColor: colors.error },
   simPreview: { backgroundColor: '#1c1c1e', justifyContent: 'center', alignItems: 'center' },
-  simPreviewText: { color: '#555', fontSize: 14 },
+  simPreviewText: { fontSize: 14 },
 });
