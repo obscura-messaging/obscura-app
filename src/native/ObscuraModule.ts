@@ -182,6 +182,8 @@ export interface ObscuraBridge extends TurboModule, EventModule {
   prewarmAudioSession(): Promise<void>;
   deleteFile(path: string): Promise<void>;
   setClipboard(text: string): Promise<void>;
+  getPreference(key: string): Promise<string | null>;
+  setPreference(key: string, value: string | null): Promise<void>;
   /** The cold-start notification target, once. */
   getLaunchIntent(): Promise<LaunchIntent | null>;
 }

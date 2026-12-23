@@ -68,6 +68,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
   private linkWait: { resolve: () => void; reject: (e: Error) => void } | null = null;
   private seq = 1_700_000_000_000;
   private safetyNumbers = new Map<string, string>();
+  private preferences = new Map<string, string>();
 
   constructor(opts: FakeBridgeOptions = {}) {
     if (opts.userId) this.userId = opts.userId;
@@ -487,6 +488,26 @@ export class FakeObscuraBridge implements ObscuraBridge {
       this.clipboard = text;
     });
   }
+  getPreference(key: string): Promise<string | null> {
+    return this.step('getPreference', () => {
+      if (key.trim() === '') {
+        throw rejection('INVALID_ARG', 'Preference key cannot be blank');
+      }
+      return this.preferences.get(key) ?? null;
+    });
+  }
+  setPreference(key: string, value: string | null): Promise<void> {
+    return this.step('setPreference', () => {
+      if (key.trim() === '') {
+        throw rejection('INVALID_ARG', 'Preference key cannot be blank');
+      }
+      if (value === null) {
+        this.preferences.delete(key);
+      } else {
+        this.preferences.set(key, value);
+      }
+    });
+  }
   getLaunchIntent(): Promise<LaunchIntent | null> {
     return this.step('getLaunchIntent', () => this.launchIntent);
   }
@@ -689,6 +710,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
     this.friends = [];
     this.safetyNumbers.clear();
     this.devices = [];
+    this.preferences.clear();
     this.__calls.length = 0;
     this.__approved.length = 0;
     this.listeners.clear();

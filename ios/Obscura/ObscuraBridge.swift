@@ -964,6 +964,38 @@ extension ObscuraBridge {
         resolve(nil)
     }
 
+    private static let prefPrefix = "obscura.pref."
+
+    @objc(getPreference:resolver:rejecter:)
+    func getPreference(_ key: String,
+                       resolver resolve: RCTPromiseResolveBlock,
+                       rejecter reject: RCTPromiseRejectBlock) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            reject("INVALID_ARG", "Preference key cannot be blank", nil)
+            return
+        }
+        resolve(UserDefaults.standard.string(forKey: Self.prefPrefix + key))
+    }
+
+    @objc(setPreference:value:resolver:rejecter:)
+    func setPreference(_ key: String, value: String?,
+                       resolver resolve: RCTPromiseResolveBlock,
+                       rejecter reject: RCTPromiseRejectBlock) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            reject("INVALID_ARG", "Preference key cannot be blank", nil)
+            return
+        }
+        let namespaced = Self.prefPrefix + key
+        if let value {
+            UserDefaults.standard.set(value, forKey: namespaced)
+        } else {
+            UserDefaults.standard.removeObject(forKey: namespaced)
+        }
+        resolve(nil)
+    }
+
     /// Best-effort delete — a missing file inside an allowed app directory
     /// resolves (does not reject), per BRIDGE.md. Paths outside allowed roots
     /// are rejected.

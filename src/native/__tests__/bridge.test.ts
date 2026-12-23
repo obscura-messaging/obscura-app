@@ -215,3 +215,20 @@ describe('error code propagation', () => {
     expect((Obscura as unknown as { clipboard: string | null }).clipboard).toBeNull();
   });
 });
+
+describe('preferences', () => {
+  it('stores, reads, and removes string preferences by key', async () => {
+    await expect(Obscura.getPreference('theme.palette')).resolves.toBeNull();
+
+    await Obscura.setPreference('theme.palette', 'Grape');
+    await expect(Obscura.getPreference('theme.palette')).resolves.toBe('Grape');
+
+    await Obscura.setPreference('theme.palette', null);
+    await expect(Obscura.getPreference('theme.palette')).resolves.toBeNull();
+  });
+
+  it('rejects blank preference keys', async () => {
+    await expect(Obscura.getPreference('   ')).rejects.toMatchObject({ code: 'INVALID_ARG' });
+    await expect(Obscura.setPreference('', 'Sunny')).rejects.toMatchObject({ code: 'INVALID_ARG' });
+  });
+});
