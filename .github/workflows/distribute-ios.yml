@@ -234,9 +234,10 @@ jobs:
             }
           done
           umask 077
-          key_file="$RUNNER_TEMP/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          key_file="$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          trap 'rm -f "$key_file"' EXIT
           printf '%s' "$APP_STORE_CONNECT_API_KEY_P8" > "$key_file"
-          xcrun altool --upload-app -f dist/Obscura.ipa --platform ios \
-            --api-key "$APP_STORE_CONNECT_KEY_ID" \
-            --api-issuer "$APP_STORE_CONNECT_ISSUER_ID" \
-            --p8-file-path "$key_file"
+          xcrun altool --upload-app -f dist/Obscura.ipa -t ios \
+            --apiKey "$APP_STORE_CONNECT_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
