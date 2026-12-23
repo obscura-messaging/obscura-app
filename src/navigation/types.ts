@@ -22,7 +22,7 @@ export type RootStackParamList = {
   /** Shown while the cold-start auth check runs. */
   Splash: undefined;
   Auth: undefined;
-  MainTabs: NavigatorScreenParams<MainTabParamList>;
+  MainTabs: NavigatorScreenParams<MainTabParamList> | undefined;
   Chat: { userId: string; username: string };
   SafetyNumber: { userId: string; username: string };
   MediaPreview: { path: string; mediaType: MediaType };

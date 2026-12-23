@@ -20,7 +20,7 @@ import { Avatar } from '../components/Avatar';
 import { confirm } from '../components/confirm';
 import { toast } from '../components/Toast';
 import { Button } from '../components/ui';
-import { MAIN_HEADER_CONTENT_HEIGHT, MainHeaderOverlay } from '../components/MainHeaderOverlay';
+import { MAIN_HEADER_CONTENT_HEIGHT } from '../components/MainHeaderOverlay';
 import type { RootStackParamList } from '../navigation/types';
 import { openPixViewer } from '../navigation/openPixViewer';
 import { timeAgo } from '../utils/format';
@@ -157,8 +157,6 @@ export function ChatListScreen() {
   return (
     // Padded clear of the floating header; horizontal swipes belong to the tab pager.
     <View style={[cl.page, { paddingTop: insets.top + MAIN_HEADER_CONTENT_HEIGHT + 8 }]}>
-      <MainHeaderOverlay camera={false} />
-
       <FlatList
         data={activities}
         keyExtractor={item => item.friend.userId}

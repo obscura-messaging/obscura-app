@@ -12,9 +12,14 @@ import { Button } from './ui';
 interface CameraPermissionGateProps {
   children: ReactNode;
   message: string;
+  onPermissionChange?: (granted: boolean) => void;
 }
 
-export function CameraPermissionGate({ children, message }: CameraPermissionGateProps) {
+export function CameraPermissionGate({
+  children,
+  message,
+  onPermissionChange,
+}: CameraPermissionGateProps) {
   const s = useThemedStyles(createStyles);
   const { hasPermission, requestPermission } = useCameraPermission();
   const [status, setStatus] = useState<CameraPermissionStatus | null>(null);
@@ -36,7 +41,13 @@ export function CameraPermissionGate({ children, message }: CameraPermissionGate
     await refresh();
   }, [refresh, requestPermission]);
 
-  if (hasPermission || status === 'granted') return children;
+  const granted = hasPermission || status === 'granted';
+
+  useEffect(() => {
+    onPermissionChange?.(granted);
+  }, [granted, onPermissionChange]);
+
+  if (granted) return children;
 
   const canRequest = status !== null && canPromptFor(status);
   return (
