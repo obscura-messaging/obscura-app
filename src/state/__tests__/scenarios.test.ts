@@ -1,8 +1,6 @@
 import {
   useStore,
   loadSession,
-  refreshMessages,
-  flushOutboxFromStore,
   sweepAndRefresh,
   applyObscuraEvent,
   addFriend,
@@ -149,23 +147,7 @@ describe('Scenario 2: offline capture -> reconnect sync -> peer seen receipt -> 
   });
 });
 
-describe('Scenario 3: incoming pix viewed locally + concurrent refresh & chat sending', () => {
-  it('coalesces concurrent refreshMessages calls so in-flight arrivals are not lost', async () => {
-    bridge.__setFriends([BOB]);
-    await loadSession();
-
-    const firstRefresh = refreshMessages();
-    bridge.__deliverMessage({
-      id: 'dm_race',
-      peerUserId: BOB.userId,
-      authorUserId: BOB.userId,
-      content: 'arrived during refresh',
-    });
-    await Promise.all([firstRefresh, refreshMessages()]);
-
-    expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_race']);
-  });
-
+describe('Scenario 3: incoming pix viewed locally', () => {
   it('highlights an incoming unopened pix in activityPreview until markSeen marks it viewed', async () => {
     bridge.__setFriends([BOB]);
     await loadSession();
@@ -207,21 +189,5 @@ describe('Scenario 3: incoming pix viewed locally + concurrent refresh & chat se
     expect(activityPreview(activity, ALICE)).toEqual({ text: 'Pix viewed', highlight: false });
     // Once a received pix is seen, the chat timeline hides it immediately even before the 15m sweep.
     expect(chatTimeline(useStore.getState().messages, BOB.userId, ALICE)).toEqual([]);
-  });
-
-  it('coalesces concurrent flushOutboxFromStore triggers and gates foreground outbox flush on connected state', async () => {
-    bridge.__setFriends([BOB]);
-    await loadSession();
-
-    // Foregrounding while disconnected refreshes/sweeps, but does NOT flush the outbox yet.
-    useStore.setState({ connState: 'disconnected' });
-    bridge.__calls.length = 0;
-    await applyObscuraEvent({ type: 'appStateChanged', state: 'active' });
-    expect(bridge.__calls).not.toContain('flushOutbox');
-
-    // Concurrent outbox flushes coalesce into at most one in-flight + one trailing call.
-    bridge.__calls.length = 0;
-    await Promise.all([flushOutboxFromStore(), flushOutboxFromStore(), flushOutboxFromStore()]);
-    expect(bridge.__calls.filter(c => c === 'flushOutbox')).toHaveLength(2);
   });
 });

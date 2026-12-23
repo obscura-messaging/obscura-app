@@ -252,6 +252,7 @@ mod tests {
             "peer <id> device <id>.1"
         );
         assert_eq!(redact(&format!("{lower}{upper}")), "<id><id>");
+        assert_eq!(redact_ids(&format!("{lower}{upper}")), "<id><id>");
     }
 
     #[test]
@@ -332,7 +333,7 @@ mod tests {
             "HTTP 503 Service Unavailable (retry after 5s)",
             "WebSocket closed with code 1006: unexpected EOF",
             "https://api.obscura.example/v1/messages?limit=50&cursor=2026",
-            "0f8fad5b-d9cb-469f-a165-70867728950 / ünï",
+            "0f8fad5b-d9cb-469f-a165-70867728950 / 0f8fad5bd9cb469fa16570867728950e / ünï",
         ];
         for case in cases {
             assert_eq!(redact(case), case);

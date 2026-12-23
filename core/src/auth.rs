@@ -815,3 +815,15 @@ pub fn retry_delay_ms(failures: u32) -> u64 {
     let shift = failures.saturating_sub(1).min(6);
     (5_000u64 << shift).min(300_000)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_username_checks_length_and_characters() {
+        assert!(validate_username("alice_123").is_ok());
+        assert!(validate_username("ab").is_err());
+        assert!(validate_username("bad-name!").is_err());
+    }
+}

@@ -180,22 +180,23 @@ describe('register', () => {
 });
 
 describe('credentialsProblem', () => {
-  it('accepts a username with a long enough password', () => {
-    expect(credentialsProblem('alice', 'x'.repeat(MIN_PASSWORD_LENGTH))).toBeNull();
-    expect(credentialsProblem('user_123', 'x'.repeat(MIN_PASSWORD_LENGTH))).toBeNull();
-  });
+  const validPw = 'x'.repeat(MIN_PASSWORD_LENGTH);
+  const badUsername = 'Username must be 3–50 letters, numbers, or _';
 
-  it('rejects an empty or malformed username or a short password', () => {
-    expect(credentialsProblem('', 'x'.repeat(MIN_PASSWORD_LENGTH))).toBe('Enter a username');
-    expect(credentialsProblem('ab', 'x'.repeat(MIN_PASSWORD_LENGTH))).toBe(
-      'Username must be 3–50 letters, numbers, or _',
-    );
-    expect(credentialsProblem('a'.repeat(51), 'x'.repeat(MIN_PASSWORD_LENGTH))).toBe(
-      'Username must be 3–50 letters, numbers, or _',
-    );
-    expect(credentialsProblem('alice!', 'x'.repeat(MIN_PASSWORD_LENGTH))).toBe(
-      'Username must be 3–50 letters, numbers, or _',
-    );
-    expect(credentialsProblem('alice', 'x'.repeat(MIN_PASSWORD_LENGTH - 1))).not.toBeNull();
+  it.each<[string, string, string, string | null]>([
+    ['accepts an alphabetic username with valid password', 'alice', validPw, null],
+    ['accepts an alphanumeric and underscore username', 'user_123', validPw, null],
+    ['rejects an empty username', '', validPw, 'Enter a username'],
+    ['rejects a username shorter than 3 chars', 'ab', validPw, badUsername],
+    ['rejects a username longer than 50 chars', 'a'.repeat(51), validPw, badUsername],
+    ['rejects a username with disallowed punctuation', 'alice!', validPw, badUsername],
+    [
+      'rejects a password shorter than MIN_PASSWORD_LENGTH',
+      'alice',
+      'x'.repeat(MIN_PASSWORD_LENGTH - 1),
+      `Password must be ${MIN_PASSWORD_LENGTH}+ chars`,
+    ],
+  ])('%s', (_desc, username, password, expected) => {
+    expect(credentialsProblem(username, password)).toBe(expected);
   });
 });

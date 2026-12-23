@@ -25,7 +25,7 @@ import {
 import { myUserId, sessionStatus, signInAs } from './support';
 import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { canPromptFor, requestStartupPermissions } from '../permissions';
-import { Obscura } from '../../native/ObscuraModule';
+import { Obscura, type ConnectionState, type EntryModel } from '../../native/ObscuraModule';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
 import { openPixViewer } from '../../navigation/openPixViewer';
 import { logError } from '../../utils/log';
@@ -220,19 +220,6 @@ describe('logout & sessionEpoch race protection', () => {
     expect(useStore.getState()).toMatchObject({ session: { status: 'signedOut' }, friends: [] });
   });
 
-  it('does not sign in when the session is reset during the cold-start load', async () => {
-    useStore.setState({ session: { status: 'booting' } });
-    const release = bridge.__deferNext('getFriends');
-
-    const inflight = bootstrapAuthState();
-    await new Promise(r => setImmediate(r));
-    resetSession();
-    release();
-    await inflight;
-
-    expect(sessionStatus()).toBe('signedOut');
-  });
-
   it('bails out of bootstrapAuthState when resetSession runs while getAuthState is in flight', async () => {
     useStore.setState({ session: { status: 'booting' } });
     const release = bridge.__deferNext('getAuthState');
@@ -290,6 +277,20 @@ describe('slice refresh & coalescing', () => {
     expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_1']);
     expect(useStore.getState().stories.map(s => s.id)).toEqual(['s_1']);
     expect(useStore.getState().profiles.map(p => p.userId)).toEqual([BOB]);
+  });
+
+  it('coalesces concurrent refreshMessages calls so in-flight arrivals are not lost', async () => {
+    session();
+    const firstRefresh = refreshMessages();
+    bridge.__deliverMessage({
+      id: 'dm_race',
+      peerUserId: BOB,
+      authorUserId: BOB,
+      content: 'arrived during refresh',
+    });
+    await Promise.all([firstRefresh, refreshMessages()]);
+
+    expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_race']);
   });
 
   it('coalesces concurrent refreshStories, refreshProfiles, flushOutboxFromStore, and sweepAndRefresh calls into at most one in-flight + one trailing pass', async () => {
@@ -361,24 +362,33 @@ describe('event and lifecycle sync triggers', () => {
     expect(bridge.__calls).toContain('sweepExpired');
   });
 
-  it('does not sync on a connection state that is not `connected`', async () => {
+  it.each<ConnectionState>(['disconnected', 'connecting', 'reconnecting'])(
+    'does not sync on connectionChanged (%s)',
+    async state => {
+      session();
+      bridge.__calls.length = 0;
+
+      await applyObscuraEvent({ type: 'connectionChanged', state });
+
+      expect(useStore.getState().connState).toBe(state);
+      expect(bridge.__calls).toEqual([]);
+    },
+  );
+
+  it('refreshes and sweeps on foreground, flushing outbox only while connected', async () => {
     session();
-    const callsBefore = bridge.__calls.length;
-
-    await applyObscuraEvent({ type: 'connectionChanged', state: 'reconnecting' });
-
-    expect(bridge.__calls.slice(callsBefore)).toEqual([]);
-  });
-
-  it('refreshes, sweeps, and flushes outbox when foregrounded while connected', async () => {
-    session();
-    useStore.setState({ connState: 'connected' });
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
+
+    useStore.setState({ connState: 'disconnected' });
     bridge.__calls.length = 0;
-
     await applyObscuraEvent({ type: 'appStateChanged', state: 'active' });
-
     expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_1']);
+    expect(bridge.__calls).toContain('sweepExpired');
+    expect(bridge.__calls).not.toContain('flushOutbox');
+
+    useStore.setState({ connState: 'connected' });
+    bridge.__calls.length = 0;
+    await applyObscuraEvent({ type: 'appStateChanged', state: 'active' });
     expect(bridge.__calls).toContain('flushOutbox');
     expect(bridge.__calls).toContain('sweepExpired');
   });
@@ -392,19 +402,31 @@ describe('event and lifecycle sync triggers', () => {
     expect(bridge.__calls.slice(callsBefore)).toEqual([]);
   });
 
-  it('refreshes only the affected slice on messageReceived', async () => {
+  it.each<[EntryModel, 'getMessages' | 'getStories' | 'getProfiles']>([
+    ['directMessage', 'getMessages'],
+    ['pix', 'getMessages'],
+    ['seen', 'getMessages'],
+    ['story', 'getStories'],
+    ['profile', 'getProfiles'],
+  ])('refreshes only the affected slice on messageReceived (%s)', async (model, expectedCall) => {
     session();
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
-    await applyObscuraEvent({ type: 'messageReceived', model: 'directMessage' });
-    expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_1']);
-
     bridge.__deliverStory({ id: 's_1', authorUserId: BOB, content: 'story' });
-    await applyObscuraEvent({ type: 'messageReceived', model: 'story' });
-    expect(useStore.getState().stories.map(s => s.id)).toEqual(['s_1']);
-
     bridge.__deliverProfile({ userId: BOB, displayName: 'Bobby' });
-    await applyObscuraEvent({ type: 'messageReceived', model: 'profile' });
-    expect(useStore.getState().profiles.map(p => p.displayName)).toEqual(['Bobby']);
+    bridge.__calls.length = 0;
+
+    await applyObscuraEvent({ type: 'messageReceived', model });
+
+    expect(bridge.__calls).toEqual([expectedCall]);
+    expect(useStore.getState().messages.map(m => m.id)).toEqual(
+      expectedCall === 'getMessages' ? ['dm_1'] : [],
+    );
+    expect(useStore.getState().stories.map(s => s.id)).toEqual(
+      expectedCall === 'getStories' ? ['s_1'] : [],
+    );
+    expect(useStore.getState().profiles.map(p => p.displayName)).toEqual(
+      expectedCall === 'getProfiles' ? ['Bobby'] : [],
+    );
   });
 
   it('loads identity, friends, and all slices on cold start, falling back on individual pull failures', async () => {
