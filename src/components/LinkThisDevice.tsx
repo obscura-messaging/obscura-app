@@ -12,7 +12,7 @@ import {
 } from '../state/login';
 import { errorMessage } from '../domain/errors';
 import { logError } from '../utils/log';
-import { colors } from '../theme';
+import { useThemedStyles, type Theme } from '../theme';
 
 type Phase =
   { kind: 'starting' } | { kind: 'waiting'; code: string } | { kind: 'resetting' } | LinkProblem;
@@ -25,6 +25,7 @@ interface LinkThisDeviceProps {
 
 /** Shown when the account already has devices: the primary scans this device's code to link it. */
 export function LinkThisDevice({ username, password, onBack }: LinkThisDeviceProps) {
+  const styles = useThemedStyles(createStyles);
   const [phase, setPhase] = useState<Phase>({ kind: 'starting' });
 
   const start = useCallback(() => {
@@ -106,14 +107,15 @@ export function LinkThisDevice({ username, password, onBack }: LinkThisDevicePro
   );
 }
 
-const styles = StyleSheet.create({
-  box: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 32 },
-  title: { color: colors.text, fontSize: 22, fontWeight: '700', marginBottom: 8 },
-  body: { color: colors.textSecondary, fontSize: 14, textAlign: 'center', marginBottom: 8 },
-  status: { color: colors.textDim, fontSize: 14, marginVertical: 24 },
-  error: { color: colors.error, fontSize: 14, textAlign: 'center', marginVertical: 24 },
-  stretch: { alignSelf: 'stretch' },
-  backBtn: { marginTop: 24 },
-  resetBtn: { marginTop: 20, paddingHorizontal: 8, paddingVertical: 8 },
-  resetText: { color: colors.error },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    box: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 32 },
+    title: { color: colors.text, fontSize: 22, fontWeight: '700', marginBottom: 8 },
+    body: { color: colors.textSecondary, fontSize: 14, textAlign: 'center', marginBottom: 8 },
+    status: { color: colors.textDim, fontSize: 14, marginVertical: 24 },
+    error: { color: colors.error, fontSize: 14, textAlign: 'center', marginVertical: 24 },
+    stretch: { alignSelf: 'stretch' },
+    backBtn: { marginTop: 24 },
+    resetBtn: { marginTop: 20, paddingHorizontal: 8, paddingVertical: 8 },
+    resetText: { color: colors.error },
+  });

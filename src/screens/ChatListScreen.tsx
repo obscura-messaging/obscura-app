@@ -25,9 +25,11 @@ import type { RootStackParamList } from '../navigation/types';
 import { openPixViewer } from '../navigation/openPixViewer';
 import { timeAgo } from '../utils/format';
 import { errorMessage } from '../domain/errors';
-import { colors } from '../theme';
+import { useTheme, useThemedStyles, type Theme } from '../theme';
 
 function PixAvatar({ badge, friend }: { badge: PixBadge; friend: Friend }) {
+  const { colors } = useTheme();
+  const cl = useThemedStyles(createStyles);
   const hasNew = badge?.kind === 'new';
   return (
     <View style={cl.avatarWrap}>
@@ -65,6 +67,8 @@ interface PendingRowProps {
 }
 
 function PendingRow({ friend, accepting, role, onAccept, onLongPress }: PendingRowProps) {
+  const { colors } = useTheme();
+  const cl = useThemedStyles(createStyles);
   const received = friend.status === 'pending_received';
   const actionable = received && role === 'primary';
   const content = (
@@ -105,6 +109,7 @@ function PendingRow({ friend, accepting, role, onAccept, onLongPress }: PendingR
 }
 
 export function ChatListScreen() {
+  const cl = useThemedStyles(createStyles);
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
   const {
@@ -221,57 +226,62 @@ export function ChatListScreen() {
   );
 }
 
-const cl = StyleSheet.create({
-  page: { flex: 1, backgroundColor: colors.bg },
-  divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginVertical: 4 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    gap: 12,
-  },
-  pendingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    gap: 12,
-  },
-  chatZone: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 4, gap: 8 },
-  avatarWrap: { width: 48, height: 48 },
-  statusBadge: {
-    position: 'absolute',
-    right: -1,
-    bottom: -1,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    paddingHorizontal: 3,
-    borderWidth: 2,
-    borderColor: colors.bg,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  badgeNew: { backgroundColor: colors.accent, borderColor: colors.bg },
-  badgeSent: { backgroundColor: colors.accent },
-  badgeOpened: { backgroundColor: colors.surfaceMuted },
-  badgeCount: { color: colors.onAccent, fontWeight: '800', fontSize: 10 },
-  info: { flex: 1 },
-  username: { color: colors.text, fontSize: 16, fontWeight: '600' },
-  preview: { color: colors.textSecondary, fontSize: 13, marginTop: 2 },
-  previewHighlight: { color: colors.accent, fontWeight: '700' },
-  time: { color: colors.textDim, fontSize: 12 },
-  acceptBtn: {
-    backgroundColor: colors.accent,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-  },
-  acceptBtnText: { color: colors.onAccent, fontWeight: '700', fontSize: 13 },
-  emptyWrap: { alignItems: 'center', paddingHorizontal: 32, paddingTop: 56 },
-  emptyTitle: { color: colors.text, fontSize: 18, fontWeight: '700', marginBottom: 6 },
-  emptySub: { color: colors.textDim, fontSize: 14, textAlign: 'center', marginBottom: 20 },
-  emptyBtn: { paddingVertical: 12 },
-  emptyBtnText: { color: colors.accent, fontWeight: '700', fontSize: 14 },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    page: { flex: 1, backgroundColor: colors.bg },
+    divider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: colors.border,
+      marginVertical: 4,
+    },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 8,
+      paddingHorizontal: 16,
+      gap: 12,
+    },
+    pendingRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 10,
+      paddingHorizontal: 16,
+      gap: 12,
+    },
+    chatZone: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 4, gap: 8 },
+    avatarWrap: { width: 48, height: 48 },
+    statusBadge: {
+      position: 'absolute',
+      right: -1,
+      bottom: -1,
+      minWidth: 16,
+      height: 16,
+      borderRadius: 8,
+      paddingHorizontal: 3,
+      borderWidth: 2,
+      borderColor: colors.bg,
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    badgeNew: { backgroundColor: colors.accent, borderColor: colors.bg },
+    badgeSent: { backgroundColor: colors.accent },
+    badgeOpened: { backgroundColor: colors.surfaceMuted },
+    badgeCount: { color: colors.onAccent, fontWeight: '800', fontSize: 10 },
+    info: { flex: 1 },
+    username: { color: colors.text, fontSize: 16, fontWeight: '600' },
+    preview: { color: colors.textSecondary, fontSize: 13, marginTop: 2 },
+    previewHighlight: { color: colors.accent, fontWeight: '700' },
+    time: { color: colors.textDim, fontSize: 12 },
+    acceptBtn: {
+      backgroundColor: colors.accent,
+      borderRadius: 10,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+    },
+    acceptBtnText: { color: colors.onAccent, fontWeight: '700', fontSize: 13 },
+    emptyWrap: { alignItems: 'center', paddingHorizontal: 32, paddingTop: 56 },
+    emptyTitle: { color: colors.text, fontSize: 18, fontWeight: '700', marginBottom: 6 },
+    emptySub: { color: colors.textDim, fontSize: 14, textAlign: 'center', marginBottom: 20 },
+    emptyBtn: { paddingVertical: 12 },
+    emptyBtnText: { color: colors.accent, fontWeight: '700', fontSize: 14 },
+  });
