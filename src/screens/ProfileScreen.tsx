@@ -189,7 +189,7 @@ export function ProfileScreen() {
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
             >
-              <View style={[pf.paletteSwatch, { backgroundColor: p.blue }]} />
+              <View style={[pf.paletteSwatch, { backgroundColor: p.swatch }]} />
               <Text style={[pf.paletteName, active && pf.paletteNameActive]}>{p.name}</Text>
             </TouchableOpacity>
           );

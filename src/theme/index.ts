@@ -19,41 +19,16 @@ import {
 import {
   DEFAULT_MODE_PREFERENCE,
   DEFAULT_PALETTE,
-  mixHex,
   resolveMode,
   resolveTheme,
   type Mode,
   type PaletteName,
-  type ResolvedTheme,
+  type ThemeColors,
   type ThemeModePreference,
 } from '../domain/theme';
 import { loadThemePreferences, saveThemeMode, saveThemePalette } from '../state/preferences';
 
-export interface ThemeColors {
-  readonly bg: string;
-  readonly surface: string;
-  /** Muted fills: pending avatars, disabled buttons, secondary borders. */
-  readonly surfaceMuted: string;
-  readonly accent: string;
-  /** Accent-styled text readable on `bg` and `surface` in both light and dark modes. */
-  readonly accentText: string;
-  /** Text/icons on an accent (yellow) background. */
-  readonly onAccent: string;
-  readonly text: string;
-  /** List previews, secondary labels. */
-  readonly textSecondary: string;
-  /** Hints, timestamps, captions, placeholders. */
-  readonly textDim: string;
-  /** Empty states, faint ids. */
-  readonly textMuted: string;
-  readonly border: string;
-  // Semantic status/feedback — one value each, shared by toasts, dots, and states.
-  readonly error: string;
-  readonly success: string;
-  readonly connected: string;
-  readonly connecting: string;
-  readonly disconnected: string;
-}
+export type { ThemeColors } from '../domain/theme';
 
 export interface ThemeSpacing {
   readonly xs: number;
@@ -117,31 +92,9 @@ const baseTypography: ThemeTypography = {
   },
 };
 
-export function colorsFromResolved(resolved: ResolvedTheme): ThemeColors {
-  const dark = resolved.mode === 'dark';
+export function themeFromResolved(resolved: ThemeColors): Theme {
   return {
-    bg: resolved.paper,
-    surface: mixHex(resolved.ink, dark ? 8 : 5, resolved.paper),
-    surfaceMuted: mixHex(resolved.ink, dark ? 16 : 12, resolved.paper),
-    accent: resolved.yellow,
-    accentText: dark ? resolved.yellow : resolved.ink,
-    onAccent: resolved.sunInk,
-    text: resolved.ink,
-    textSecondary: resolved.inkSoft,
-    textDim: resolved.muted,
-    textMuted: mixHex(resolved.ink, 34, resolved.paper),
-    border: mixHex(resolved.ink, dark ? 14 : 12, resolved.paper),
-    error: dark ? '#ef4444' : '#dc2626',
-    success: dark ? '#22c55e' : '#16a34a',
-    connected: dark ? '#22c55e' : '#16a34a',
-    connecting: dark ? '#fbbf24' : '#d97706',
-    disconnected: dark ? '#ef4444' : '#dc2626',
-  };
-}
-
-export function themeFromResolved(resolved: ResolvedTheme): Theme {
-  return {
-    colors: colorsFromResolved(resolved),
+    colors: resolved,
     spacing: baseSpacing,
     radius: baseRadius,
     typography: baseTypography,
