@@ -59,7 +59,9 @@ export function PillSelector<T extends string | number>({
               paddingHorizontal: spacing.lg,
               paddingVertical: spacing.sm,
               borderRadius: 16,
-              backgroundColor: active ? colors.accent : 'rgba(255,255,255,0.15)',
+              backgroundColor: active ? colors.accent : colors.surface,
+              borderWidth: 1,
+              borderColor: active ? colors.accent : colors.border,
             };
 
         return (
@@ -73,7 +75,7 @@ export function PillSelector<T extends string | number>({
             <Text
               style={[
                 isSegmented ? styles.segText : styles.pillText,
-                { color: active ? colors.onAccent : colors.text },
+                { color: active ? colors.onAccent : isSegmented ? '#FFFFFF' : colors.text },
               ]}
             >
               {opt.label}

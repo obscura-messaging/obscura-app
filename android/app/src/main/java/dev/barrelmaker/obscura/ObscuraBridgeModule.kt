@@ -794,6 +794,40 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    // ─── Preferences ────────────────────────────────────────────────────────
+
+    private val prefs
+        get() = reactApplicationContext.getSharedPreferences("obscura_prefs", Context.MODE_PRIVATE)
+
+    @ReactMethod
+    fun getPreference(key: String, promise: Promise) {
+        if (key.isBlank()) {
+            promise.rejectKit("INVALID_ARG", IllegalArgumentException("Preference key cannot be blank"))
+            return
+        }
+        try {
+            promise.resolve(prefs.getString(key, null))
+        } catch (e: Throwable) {
+            promise.rejectKit("PREF_ERROR", e)
+        }
+    }
+
+    @ReactMethod
+    fun setPreference(key: String, value: String?, promise: Promise) {
+        if (key.isBlank()) {
+            promise.rejectKit("INVALID_ARG", IllegalArgumentException("Preference key cannot be blank"))
+            return
+        }
+        try {
+            prefs.edit().apply {
+                if (value == null) remove(key) else putString(key, value)
+            }.apply()
+            promise.resolve(null)
+        } catch (e: Throwable) {
+            promise.rejectKit("PREF_ERROR", e)
+        }
+    }
+
     override fun invalidate() {
         super.invalidate()
         ObscuraSession.unbindEventSink(eventSink)

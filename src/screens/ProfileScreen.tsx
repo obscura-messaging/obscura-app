@@ -1,12 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, Platform, StyleSheet } from 'react-native';
+import { View, Text, Platform, StyleSheet, TouchableOpacity } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { errorMessage } from '../domain/errors';
 import { logError } from '../utils/log';
 import { toast } from '../components/Toast';
 import { confirm } from '../components/confirm';
-import { Button, Card, Input, Screen, SectionHeader } from '../components/ui';
+import {
+  Button,
+  Card,
+  Input,
+  PillSelector,
+  Screen,
+  SectionHeader,
+  type PillOption,
+} from '../components/ui';
 import type { RootStackParamList } from '../navigation/types';
 import {
   useSignedIn,
@@ -19,7 +27,20 @@ import {
   type ConnectionState,
 } from '../state/store';
 import { friendProfileEntries } from '../domain/friends';
-import { useTheme, useThemedStyles, type Theme, type ThemeColors } from '../theme';
+import { PALETTES, type ThemeModePreference } from '../domain/theme';
+import {
+  useTheme,
+  useThemeSettings,
+  useThemedStyles,
+  type Theme,
+  type ThemeColors,
+} from '../theme';
+
+const MODE_OPTIONS: readonly PillOption<ThemeModePreference>[] = [
+  { label: 'System', value: 'system' },
+  { label: 'Light', value: 'light' },
+  { label: 'Dark', value: 'dark' },
+];
 
 function connectionStatus(
   state: ConnectionState,
@@ -41,6 +62,7 @@ const DEBUG_LOG_POLL_MS = 2000;
 
 export function ProfileScreen() {
   const { colors } = useTheme();
+  const { palette, modePreference, setPalette, setModePreference } = useThemeSettings();
   const pf = useThemedStyles(createStyles);
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const {
@@ -149,6 +171,31 @@ export function ProfileScreen() {
         <Text style={pf.statusText}>{conn.label}</Text>
       </View>
 
+      <SectionHeader title="appearance" />
+      <PillSelector
+        options={MODE_OPTIONS}
+        value={modePreference}
+        onChange={setModePreference}
+        style={pf.modeSelector}
+      />
+      <View style={pf.paletteGrid}>
+        {PALETTES.map(p => {
+          const active = p.name === palette;
+          return (
+            <TouchableOpacity
+              key={p.name}
+              style={[pf.paletteChip, active && pf.paletteChipActive]}
+              onPress={() => setPalette(p.name)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+            >
+              <View style={[pf.paletteSwatch, { backgroundColor: p.blue }]} />
+              <Text style={[pf.paletteName, active && pf.paletteNameActive]}>{p.name}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
       <SectionHeader title="account" />
       <Text style={pf.settingsLabel}>{myUsername}</Text>
       <Text style={pf.hint}>{myUserId.slice(0, 16)}...</Text>
@@ -186,7 +233,7 @@ export function ProfileScreen() {
 const createStyles = ({ colors }: Theme) =>
   StyleSheet.create({
     profileCard: { marginBottom: 8 },
-    profileAuthor: { color: colors.accent, fontSize: 13, fontWeight: '700', marginBottom: 4 },
+    profileAuthor: { color: colors.accentText, fontSize: 13, fontWeight: '700', marginBottom: 4 },
     profileContent: { color: colors.text, fontSize: 16 },
     statusRow: {
       flexDirection: 'row',
@@ -197,10 +244,47 @@ const createStyles = ({ colors }: Theme) =>
     },
     statusDot: { fontSize: 14 },
     statusText: { color: colors.text, fontSize: 15, fontWeight: '600' },
+    modeSelector: { justifyContent: 'flex-start', marginBottom: 12 },
+    paletteGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginBottom: 8,
+    },
+    paletteChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 16,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    paletteChipActive: {
+      backgroundColor: colors.accent,
+      borderColor: colors.accent,
+    },
+    paletteSwatch: {
+      width: 12,
+      height: 12,
+      borderRadius: 6,
+      borderWidth: 1,
+      borderColor: 'rgba(0,0,0,0.2)',
+    },
+    paletteName: {
+      color: colors.text,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    paletteNameActive: {
+      color: colors.onAccent,
+    },
     settingsLabel: { color: colors.text, fontSize: 18, fontWeight: '600' },
     hint: { color: colors.textMuted, fontSize: 12, marginTop: 4, marginBottom: 12 },
     debugToggle: { marginBottom: 12, marginTop: 12 },
-    codeBtnText: { color: colors.accent, fontWeight: '600', fontSize: 15 },
+    codeBtnText: { color: colors.accentText, fontWeight: '600', fontSize: 15 },
     logBox: { marginTop: 8 },
     logLine: {
       color: colors.textDim,

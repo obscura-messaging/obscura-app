@@ -81,6 +81,10 @@ RCT_EXTERN_METHOD(writeTestImage:(NSInteger)width height:(NSInteger)height
 // ── Misc ──────────────────────────────────────────────────────────────────
 RCT_EXTERN_METHOD(setClipboard:(NSString *)text
                   resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(getPreference:(NSString *)key
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(setPreference:(NSString *)key value:(NSString *)value
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(deleteFile:(NSString *)path
                   resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(prewarmAudioSession:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
