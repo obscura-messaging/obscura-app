@@ -67,7 +67,9 @@ export function AuthScreen() {
     <Screen safeArea>
       <KeyboardScreen>
         <View style={a.box}>
-          <Image source={require('../assets/logo.png')} style={a.logo} resizeMode="contain" />
+          <View style={a.logoWrap}>
+            <Image source={require('../assets/logo.png')} style={a.logo} resizeMode="contain" />
+          </View>
           <Text style={a.subtitle}>Encrypted everything</Text>
           {phase.kind === 'error' && <Text style={a.error}>{phase.message}</Text>}
           {phase.kind === 'submitting' && <Text style={a.progress}>{phase.label}</Text>}
@@ -99,7 +101,15 @@ export function AuthScreen() {
 const createStyles = ({ colors }: Theme) =>
   StyleSheet.create({
     box: { flex: 1, justifyContent: 'center', padding: 32 },
-    logo: { width: 260, height: 60, alignSelf: 'center', marginBottom: 8 },
+    logoWrap: {
+      alignSelf: 'center',
+      backgroundColor: '#000',
+      borderRadius: 16,
+      paddingHorizontal: 18,
+      paddingVertical: 10,
+      marginBottom: 10,
+    },
+    logo: { width: 240, height: 54 },
     subtitle: { fontSize: 14, color: colors.textDim, textAlign: 'center', marginBottom: 32 },
     error: { color: colors.error, textAlign: 'center', marginBottom: 12, fontSize: 13 },
     progress: { color: colors.textSecondary, textAlign: 'center', marginBottom: 12, fontSize: 13 },

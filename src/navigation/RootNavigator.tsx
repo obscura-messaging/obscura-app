@@ -36,7 +36,7 @@ function headerOptions(title: string, colors: ThemeColors): NativeStackNavigatio
   return {
     headerShown: true,
     headerStyle: { backgroundColor: colors.bg },
-    headerTintColor: colors.accent,
+    headerTintColor: colors.accentText,
     headerTitleStyle: { color: colors.text, fontWeight: '700' },
     gestureEnabled: true,
     fullScreenGestureEnabled: true,
