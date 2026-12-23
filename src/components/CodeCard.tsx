@@ -46,7 +46,12 @@ export function CodeCard({ kind, code, caption, copiedMessage }: CodeCardProps) 
       </Card>
       <Text style={cc.caption}>{caption}</Text>
       {code !== null && (
-        <TouchableOpacity style={cc.codePill} onPress={copy}>
+        <TouchableOpacity
+          style={cc.codePill}
+          onPress={copy}
+          accessibilityRole="button"
+          accessibilityLabel={kind === 'friend' ? 'Copy friend code' : 'Copy link code'}
+        >
           <Text style={cc.codeText} numberOfLines={1}>
             {code}
           </Text>

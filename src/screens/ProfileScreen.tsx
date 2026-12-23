@@ -146,7 +146,9 @@ export function ProfileScreen() {
   return (
     <Screen scroll keyboard padded>
       <SectionHeader title="edit profile" />
+      <Text style={pf.fieldLabel}>Display name</Text>
       <Input placeholder="Display name" value={displayName} onChangeText={onChangeDisplayName} />
+      <Text style={pf.fieldLabel}>Bio</Text>
       <Input placeholder="Bio" value={bio} onChangeText={onChangeBio} />
       <Button label={saving ? 'Saving…' : 'Save'} onPress={save} disabled={saving} />
 
@@ -198,7 +200,6 @@ export function ProfileScreen() {
 
       <SectionHeader title="account" />
       <Text style={pf.settingsLabel}>{myUsername}</Text>
-      <Text style={pf.hint}>{myUserId.slice(0, 16)}...</Text>
 
       <Button
         label="Devices"
@@ -281,8 +282,8 @@ const createStyles = ({ colors }: Theme) =>
     paletteNameActive: {
       color: colors.onAccent,
     },
-    settingsLabel: { color: colors.text, fontSize: 18, fontWeight: '600' },
-    hint: { color: colors.textMuted, fontSize: 12, marginTop: 4, marginBottom: 12 },
+    fieldLabel: { color: colors.textSecondary, fontSize: 13, fontWeight: '600', marginBottom: 6 },
+    settingsLabel: { color: colors.text, fontSize: 18, fontWeight: '600', marginBottom: 12 },
     debugToggle: { marginBottom: 12, marginTop: 12 },
     codeBtnText: { color: colors.accentText, fontWeight: '600', fontSize: 15 },
     logBox: { marginTop: 8 },
