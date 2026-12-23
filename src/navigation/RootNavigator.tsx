@@ -14,7 +14,7 @@ import type {
 
 import { useSessionStatus, subscribeToLaunchScreen } from '../state/store';
 import { useAppActive } from '../state/appState';
-import { colors } from '../theme';
+import { useTheme, useThemedStyles, type Theme, type ThemeColors } from '../theme';
 import { CameraActiveContext } from './CameraActiveContext';
 
 import { AuthScreen } from '../screens/AuthScreen';
@@ -39,6 +39,7 @@ const MainTab = createMaterialTopTabNavigator<MainTabParamList>();
 
 /** Floats over the pager so the camera preview runs underneath it. */
 function BottomTabBar({ state, navigation }: MaterialTopTabBarProps) {
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const onCamera = state.routes[state.index]?.name === 'Camera';
   const barDynamic = {
@@ -96,10 +97,11 @@ function MainTabs() {
 }
 
 function SplashScreen() {
+  const styles = useThemedStyles(createStyles);
   return <View style={styles.splash} />;
 }
 
-function headerOptions(title: string): NativeStackNavigationOptions {
+function headerOptions(title: string, colors: ThemeColors): NativeStackNavigationOptions {
   return {
     headerShown: true,
     headerStyle: { backgroundColor: colors.bg },
@@ -112,6 +114,7 @@ function headerOptions(title: string): NativeStackNavigationOptions {
 }
 
 export function RootNavigator() {
+  const { colors } = useTheme();
   const status = useSessionStatus();
   const signedIn = status === 'signedIn';
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -139,12 +142,12 @@ export function RootNavigator() {
           <RootStack.Screen
             name="Chat"
             component={ChatScreen}
-            options={({ route }) => headerOptions(route.params.username)}
+            options={({ route }) => headerOptions(route.params.username, colors)}
           />
           <RootStack.Screen
             name="SafetyNumber"
             component={SafetyNumberScreen}
-            options={headerOptions('Safety number')}
+            options={headerOptions('Safety number', colors)}
           />
           <RootStack.Screen
             name="MediaPreview"
@@ -165,12 +168,12 @@ export function RootNavigator() {
           <RootStack.Screen
             name="Profile"
             component={ProfileScreen}
-            options={headerOptions('Profile')}
+            options={headerOptions('Profile', colors)}
           />
           <RootStack.Screen
             name="AddFriend"
             component={AddFriendScreen}
-            options={headerOptions('Add friend')}
+            options={headerOptions('Add friend', colors)}
           />
           <RootStack.Screen
             name="ScanFriend"
@@ -180,7 +183,7 @@ export function RootNavigator() {
           <RootStack.Screen
             name="Devices"
             component={DevicesScreen}
-            options={headerOptions('Devices')}
+            options={headerOptions('Devices', colors)}
           />
           <RootStack.Screen
             name="ScanLink"
@@ -207,6 +210,7 @@ const tabStyles = StyleSheet.create({
   tab: { flex: 1, alignItems: 'center' },
 });
 
-const styles = StyleSheet.create({
-  splash: { flex: 1, backgroundColor: colors.bg },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    splash: { flex: 1, backgroundColor: colors.bg },
+  });

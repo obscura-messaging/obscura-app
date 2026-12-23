@@ -3,7 +3,7 @@ import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useConnState, useSessionStatus } from '../state/store';
-import { colors } from '../theme';
+import { useThemedStyles, type Theme } from '../theme';
 
 /**
  * A "Reconnecting…" pill while signed in but not connected for longer than `GRACE_MS`, so launch and
@@ -13,6 +13,7 @@ import { colors } from '../theme';
 const GRACE_MS = 1200;
 
 export function ConnectionBanner() {
+  const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const signedIn = useSessionStatus() === 'signedIn';
   const connState = useConnState();
@@ -52,31 +53,38 @@ export function ConnectionBanner() {
           },
         ]}
       >
-        <View style={[styles.dot, { backgroundColor: colors.connecting }]} />
+        <View style={styles.dot} />
         <Text style={styles.label}>Reconnecting…</Text>
       </Animated.View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  host: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    alignItems: 'center',
-    zIndex: 100,
-  },
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.75)',
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-  },
-  dot: { width: 8, height: 8, borderRadius: 4, marginRight: 8 },
-  label: { color: colors.text, fontSize: 13, fontWeight: '600' },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    host: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      alignItems: 'center',
+      zIndex: 100,
+    },
+    pill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: 'rgba(0,0,0,0.75)',
+      borderRadius: 999,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+    },
+    dot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      marginRight: 8,
+      backgroundColor: colors.connecting,
+    },
+    label: { color: colors.text, fontSize: 13, fontWeight: '600' },
+  });
