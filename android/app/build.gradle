@@ -84,6 +84,8 @@ def obscuraCoreKotlinDir = file("$buildDir/generated/obscuraCore/kotlin")
 def buildObscuraRustCore = tasks.register("buildObscuraRustCore", Exec) {
     description = "Builds obscura-core JNI libraries and generates UniFFI Kotlin bindings."
     workingDir projectDir
+    environment "ANDROID_NDK_HOME", "${android.sdkDirectory}/ndk/${rootProject.ext.ndkVersion}"
+    environment "OBSCURA_ANDROID_API", rootProject.ext.minSdkVersion.toString()
     commandLine = ["../../core/scripts/build-android.sh", obscuraCoreJniLibsDir.absolutePath, obscuraCoreKotlinDir.absolutePath] + targetArchitectures
 }
 
