@@ -5,7 +5,7 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList, RootStackScreenProps } from '../navigation/types';
-import { useTheme } from '../theme';
+import { useTheme, useThemedStyles, type Theme } from '../theme';
 import { CloseIcon } from '../components/icons';
 import { Button, PillSelector, type PillOption } from '../components/ui';
 import { CaptionEditor, type CaptionEditorHandle } from '../components/CaptionEditor';
@@ -25,7 +25,8 @@ export function MediaPreviewScreen({ route }: RootStackScreenProps<'MediaPreview
   const isVideo = mediaType === 'video';
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
-  const { colors, spacing, radius } = useTheme();
+  const { colors, spacing } = useTheme();
+  const styles = useThemedStyles(createStyles);
 
   const [duration, setDuration] = useState(DEFAULT_DISPLAY_SECONDS);
   const [captionEditing, setCaptionEditing] = useState(false);
@@ -64,7 +65,7 @@ export function MediaPreviewScreen({ route }: RootStackScreenProps<'MediaPreview
   };
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.bg }]}>
+    <View style={styles.container}>
       {/* A tap on the media starts a caption, or dismisses the keyboard. */}
       <TouchableWithoutFeedback
         onPress={() => captionRef.current?.toggleEditing()}
@@ -91,20 +92,14 @@ export function MediaPreviewScreen({ route }: RootStackScreenProps<'MediaPreview
 
       <TouchableOpacity
         onPress={() => nav.goBack()}
-        style={[
-          styles.closeBtn,
-          { top: insets.top + spacing.sm, left: spacing.lg, borderRadius: radius.lg },
-        ]}
+        style={[styles.closeBtn, { top: insets.top + spacing.sm }]}
       >
         <CloseIcon size={20} color={colors.text} />
       </TouchableOpacity>
 
       {!captionEditing && (
         <View
-          style={[
-            styles.bottom,
-            { paddingHorizontal: spacing.lg, paddingBottom: insets.bottom + spacing.xl },
-          ]}
+          style={[styles.bottom, { paddingBottom: insets.bottom + spacing.xl }]}
           pointerEvents="box-none"
         >
           <PillSelector
@@ -112,7 +107,7 @@ export function MediaPreviewScreen({ route }: RootStackScreenProps<'MediaPreview
             value={duration}
             onChange={setDuration}
             variant="pills"
-            style={{ marginBottom: spacing.lg }}
+            style={styles.pills}
           />
           <Button label="choose recipients" onPress={onChoose} />
         </View>
@@ -121,21 +116,26 @@ export function MediaPreviewScreen({ route }: RootStackScreenProps<'MediaPreview
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  closeBtn: {
-    position: 'absolute',
-    width: 40,
-    height: 40,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    zIndex: 2,
-  },
-  bottom: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-  },
-});
+const createStyles = ({ colors, spacing, radius }: Theme) =>
+  StyleSheet.create({
+    container: { flex: 1, backgroundColor: colors.bg },
+    closeBtn: {
+      position: 'absolute',
+      left: spacing.lg,
+      width: 40,
+      height: 40,
+      borderRadius: radius.lg,
+      backgroundColor: 'rgba(0,0,0,0.5)',
+      justifyContent: 'center',
+      alignItems: 'center',
+      zIndex: 2,
+    },
+    bottom: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      paddingHorizontal: spacing.lg,
+    },
+    pills: { marginBottom: spacing.lg },
+  });

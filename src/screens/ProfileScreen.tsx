@@ -19,18 +19,29 @@ import {
   type ConnectionState,
 } from '../state/store';
 import { friendProfileEntries } from '../domain/friends';
-import { colors } from '../theme';
+import { useTheme, useThemedStyles, type Theme, type ThemeColors } from '../theme';
 
-const CONNECTION_LABELS: Record<ConnectionState, { color: string; label: string }> = {
-  connected: { color: colors.connected, label: 'Connected' },
-  connecting: { color: colors.connecting, label: 'Connecting…' },
-  reconnecting: { color: colors.connecting, label: 'Reconnecting…' },
-  disconnected: { color: colors.disconnected, label: 'Disconnected' },
-};
+function connectionStatus(
+  state: ConnectionState,
+  colors: ThemeColors,
+): { color: string; label: string } {
+  switch (state) {
+    case 'connected':
+      return { color: colors.connected, label: 'Connected' };
+    case 'connecting':
+      return { color: colors.connecting, label: 'Connecting…' };
+    case 'reconnecting':
+      return { color: colors.connecting, label: 'Reconnecting…' };
+    case 'disconnected':
+      return { color: colors.disconnected, label: 'Disconnected' };
+  }
+}
 
 const DEBUG_LOG_POLL_MS = 2000;
 
 export function ProfileScreen() {
+  const { colors } = useTheme();
+  const pf = useThemedStyles(createStyles);
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const {
     me: { userId: myUserId, username: myUsername },
@@ -108,7 +119,7 @@ export function ProfileScreen() {
   // The heading is the friend-graph name; `displayName` is content its owner chose.
   const friendProfiles = friendProfileEntries(profiles, identity);
 
-  const conn = CONNECTION_LABELS[connState];
+  const conn = connectionStatus(connState, colors);
 
   return (
     <Screen scroll keyboard padded>
@@ -172,23 +183,30 @@ export function ProfileScreen() {
   );
 }
 
-const pf = StyleSheet.create({
-  profileCard: { marginBottom: 8 },
-  profileAuthor: { color: colors.accent, fontSize: 13, fontWeight: '700', marginBottom: 4 },
-  profileContent: { color: colors.text, fontSize: 16 },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, marginBottom: 12 },
-  statusDot: { fontSize: 14 },
-  statusText: { color: colors.text, fontSize: 15, fontWeight: '600' },
-  settingsLabel: { color: colors.text, fontSize: 18, fontWeight: '600' },
-  hint: { color: colors.textMuted, fontSize: 12, marginTop: 4, marginBottom: 12 },
-  debugToggle: { marginBottom: 12, marginTop: 12 },
-  codeBtnText: { color: colors.accent, fontWeight: '600', fontSize: 15 },
-  logBox: { marginTop: 8 },
-  logLine: {
-    color: colors.textDim,
-    fontSize: 10,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-    marginBottom: 2,
-  },
-  logoutBtn: { marginTop: 24, marginBottom: 32 },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    profileCard: { marginBottom: 8 },
+    profileAuthor: { color: colors.accent, fontSize: 13, fontWeight: '700', marginBottom: 4 },
+    profileContent: { color: colors.text, fontSize: 16 },
+    statusRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginTop: 4,
+      marginBottom: 12,
+    },
+    statusDot: { fontSize: 14 },
+    statusText: { color: colors.text, fontSize: 15, fontWeight: '600' },
+    settingsLabel: { color: colors.text, fontSize: 18, fontWeight: '600' },
+    hint: { color: colors.textMuted, fontSize: 12, marginTop: 4, marginBottom: 12 },
+    debugToggle: { marginBottom: 12, marginTop: 12 },
+    codeBtnText: { color: colors.accent, fontWeight: '600', fontSize: 15 },
+    logBox: { marginTop: 8 },
+    logLine: {
+      color: colors.textDim,
+      fontSize: 10,
+      fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+      marginBottom: 2,
+    },
+    logoutBtn: { marginTop: 24, marginBottom: 32 },
+  });

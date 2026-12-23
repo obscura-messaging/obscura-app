@@ -1,5 +1,5 @@
-import { createContext, createElement, useContext, type ReactNode } from 'react';
-import type { TextStyle } from 'react-native';
+import { createContext, createElement, useContext, useMemo, type ReactNode } from 'react';
+import { StyleSheet, type ImageStyle, type TextStyle, type ViewStyle } from 'react-native';
 
 export interface ThemeColors {
   readonly bg: string;
@@ -122,4 +122,13 @@ export function ThemeProvider({ theme = darkTheme, children }: ThemeProviderProp
 
 export function useTheme(): Theme {
   return useContext(ThemeContext);
+}
+
+type NamedStyles<T> = { readonly [P in keyof T]: ViewStyle | TextStyle | ImageStyle };
+
+export function useThemedStyles<T extends NamedStyles<T>>(
+  factory: (theme: Theme) => T,
+): Readonly<T> {
+  const theme = useTheme();
+  return useMemo(() => StyleSheet.create(factory(theme)), [factory, theme]);
 }

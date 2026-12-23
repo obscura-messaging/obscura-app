@@ -9,9 +9,10 @@ import { useSignedIn, addFriend, getFriendCode } from '../state/store';
 import { errorMessage } from '../domain/errors';
 import { logError } from '../utils/log';
 import type { RootStackParamList } from '../navigation/types';
-import { colors } from '../theme';
+import { useThemedStyles, type Theme } from '../theme';
 
 export function AddFriendScreen() {
+  const afs = useThemedStyles(createStyles);
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { role } = useSignedIn();
   const [myCode, setMyCode] = useState<string | null>(null);
@@ -79,12 +80,18 @@ export function AddFriendScreen() {
   );
 }
 
-const afs = StyleSheet.create({
-  container: { paddingHorizontal: 24, paddingTop: 24, alignItems: 'center' },
-  divider: { height: 1, backgroundColor: colors.border, alignSelf: 'stretch', marginVertical: 24 },
-  note: { color: colors.textDim, fontSize: 14, textAlign: 'center' },
-  sectionLabel: { alignSelf: 'flex-start', marginTop: 0 },
-  enterRow: { flexDirection: 'row', gap: 8, alignSelf: 'stretch' },
-  input: { flex: 1, marginBottom: 0 },
-  scanBtn: { alignSelf: 'stretch', marginTop: 16 },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    container: { paddingHorizontal: 24, paddingTop: 24, alignItems: 'center' },
+    divider: {
+      height: 1,
+      backgroundColor: colors.border,
+      alignSelf: 'stretch',
+      marginVertical: 24,
+    },
+    note: { color: colors.textDim, fontSize: 14, textAlign: 'center' },
+    sectionLabel: { alignSelf: 'flex-start', marginTop: 0 },
+    enterRow: { flexDirection: 'row', gap: 8, alignSelf: 'stretch' },
+    input: { flex: 1, marginBottom: 0 },
+    scanBtn: { alignSelf: 'stretch', marginTop: 16 },
+  });

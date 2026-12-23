@@ -7,7 +7,7 @@ import { useSignedIn } from '../state/store';
 import type { RootStackParamList } from '../navigation/types';
 import { AddFriendIcon } from './icons';
 import { Avatar } from './Avatar';
-import { colors } from '../theme';
+import { useTheme, useThemedStyles, type Theme } from '../theme';
 
 export const MAIN_HEADER_CONTENT_HEIGHT = 56;
 
@@ -16,6 +16,8 @@ interface MainHeaderOverlayProps {
 }
 
 export function MainHeaderOverlay({ camera }: MainHeaderOverlayProps) {
+  const { colors } = useTheme();
+  const s = useThemedStyles(createStyles);
   const { me } = useSignedIn();
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
@@ -50,24 +52,25 @@ export function MainHeaderOverlay({ camera }: MainHeaderOverlayProps) {
   );
 }
 
-const s = StyleSheet.create({
-  overCamera: { backgroundColor: 'rgba(0,0,0,0.32)' },
-  overContent: { backgroundColor: colors.bg },
-  host: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  action: {
-    width: 72,
-    height: MAIN_HEADER_CONTENT_HEIGHT,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  title: { color: colors.text, fontSize: 24, fontWeight: '700' },
-});
+const createStyles = ({ colors }: Theme) =>
+  StyleSheet.create({
+    overCamera: { backgroundColor: 'rgba(0,0,0,0.32)' },
+    overContent: { backgroundColor: colors.bg },
+    host: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      zIndex: 20,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    action: {
+      width: 72,
+      height: MAIN_HEADER_CONTENT_HEIGHT,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    title: { color: colors.text, fontSize: 24, fontWeight: '700' },
+  });

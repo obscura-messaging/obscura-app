@@ -2,20 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { subscribeToast, toast, type ToastItem, type ToastType } from '../state/toast';
-import { colors } from '../theme';
+import { useTheme } from '../theme';
 
 export { subscribeToast, toast, type ToastItem, type ToastType };
 
 /** A slide-down notice raised from anywhere through `toast` and rendered by the root `ToastHost`. */
 
-const COLORS: Record<ToastType, string> = {
-  success: colors.success,
-  error: colors.error,
-};
-
 const VISIBLE_MS = 2600;
 
 export function ToastHost() {
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const [item, setItem] = useState<ToastItem | null>(null);
   const anim = useRef(new Animated.Value(0)).current;
@@ -48,7 +44,11 @@ export function ToastHost() {
       <Animated.View
         style={[
           styles.banner,
-          { backgroundColor: COLORS[item.type], opacity: anim, transform: [{ translateY }] },
+          {
+            backgroundColor: item.type === 'success' ? colors.success : colors.error,
+            opacity: anim,
+            transform: [{ translateY }],
+          },
         ]}
       >
         <Text style={styles.text} numberOfLines={3}>
