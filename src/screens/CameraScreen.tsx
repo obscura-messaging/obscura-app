@@ -1,10 +1,20 @@
-import React, { useRef, useState, useCallback, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, PanResponder, Platform } from 'react-native';
+import React, { useRef, useState, useCallback, useEffect, type RefObject } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  PanResponder,
+  Platform,
+  type PanResponderInstance,
+} from 'react-native';
 import {
   Camera,
   useCameraDevice,
   useCameraFormat,
   useMicrophonePermission,
+  type CameraDevice,
+  type CameraDeviceFormat,
 } from 'react-native-vision-camera';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -16,25 +26,39 @@ import { clamp, touchDist } from '../utils/gesture';
 import { FlashIcon, FlipCameraIcon } from '../components/icons';
 import { CameraPermissionGate } from '../components/CameraPermissionGate';
 import { CaptureButton } from '../components/CaptureButton';
-import { MainHeaderOverlay } from '../components/MainHeaderOverlay';
 import type { RootStackParamList } from '../navigation/types';
 import { useTheme } from '../theme';
 
 /** Keeps the controls clear of the floating tab bar. */
 const TAB_BAR_CLEARANCE = Platform.OS === 'ios' ? 96 : 80;
 
-export function CameraScreen() {
-  const { colors } = useTheme();
+export interface CameraController {
+  cameraRef: RefObject<Camera | null>;
+  device: CameraDevice | undefined;
+  format: CameraDeviceFormat | undefined;
+  hasMic: boolean;
+  hasCameraPermission: boolean;
+  onPermissionChange: (granted: boolean) => void;
+  flash: 'off' | 'on';
+  zoom: number;
+  simulator: boolean;
+  panHandlers: PanResponderInstance['panHandlers'];
+  flipCamera: () => void;
+  toggleFlash: () => void;
+  onCapture: (path: string, mediaType: MediaType) => void;
+}
+
+export function useCameraController(): CameraController {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { hasPermission: hasMic } = useMicrophonePermission();
-  const insets = useSafeAreaInsets();
+  const [hasCameraPermission, setHasCameraPermission] = useState(
+    () => Camera.getCameraPermissionStatus() === 'granted',
+  );
   const [facing, setFacing] = useState<'front' | 'back'>('back');
   const [flash, setFlash] = useState<'off' | 'on'>('off');
   const [zoom, setZoom] = useState(1);
-  const camera = useRef<Camera>(null);
+  const cameraRef = useRef<Camera>(null);
   const device = useCameraDevice(facing);
-
-  const cameraActive = useCameraActive();
 
   // Without a cap VisionCamera picks a 120 fps format: slow to start recording, huge files.
   const format = useCameraFormat(device, [
@@ -89,33 +113,58 @@ export function CameraScreen() {
     [nav],
   );
 
-  const flipCamera = () => {
+  const flipCamera = useCallback(() => {
     setFacing(f => (f === 'back' ? 'front' : 'back'));
     setZoom(1);
-  };
-  const toggleFlash = () => setFlash(f => (f === 'off' ? 'on' : 'off'));
+  }, []);
+
+  const toggleFlash = useCallback(() => setFlash(f => (f === 'off' ? 'on' : 'off')), []);
 
   // No camera device (the iOS simulator): render the real chrome over a placeholder so the layout
   // can be worked on, with the shutter producing the native test JPEG instead of a capture.
   const simulator = !device;
 
-  const screen = (
-    <View style={[cs.container, { backgroundColor: colors.bg }]}>
-      {device ? (
-        <Camera
-          ref={camera}
-          style={StyleSheet.absoluteFill}
-          device={device}
-          format={format}
-          isActive={cameraActive}
-          photo={true}
-          video={true}
-          audio={hasMic}
-          fps={30}
-          videoBitRate="low"
-          photoQualityBalance="speed"
-          zoom={zoom}
-        />
+  return {
+    cameraRef,
+    device,
+    format,
+    hasMic,
+    hasCameraPermission,
+    onPermissionChange: setHasCameraPermission,
+    flash,
+    zoom,
+    simulator,
+    panHandlers: pan.panHandlers,
+    flipCamera,
+    toggleFlash,
+    onCapture,
+  };
+}
+
+/** Layer 0: anchored live viewfinder underneath the tab pager. */
+export function CameraPreview({ controller }: { controller: CameraController }) {
+  const { colors } = useTheme();
+  const cameraActive = useCameraActive();
+
+  return (
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bg }]}>
+      {controller.device ? (
+        controller.hasCameraPermission && (
+          <Camera
+            ref={controller.cameraRef}
+            style={StyleSheet.absoluteFill}
+            device={controller.device}
+            format={controller.format}
+            isActive={cameraActive}
+            photo={true}
+            video={true}
+            audio={controller.hasMic}
+            fps={30}
+            videoBitRate="low"
+            photoQualityBalance="speed"
+            zoom={controller.zoom}
+          />
+        )
       ) : (
         <View style={[StyleSheet.absoluteFill, cs.simPreview]}>
           <Text style={[cs.simPreviewText, { color: colors.textDim }]}>
@@ -123,35 +172,44 @@ export function CameraScreen() {
           </Text>
         </View>
       )}
-      <MainHeaderOverlay camera={true} />
+    </View>
+  );
+}
 
-      <View style={StyleSheet.absoluteFill} {...pan.panHandlers} />
+/** Layer 1 (Page 1): transparent camera controls and pinch-to-zoom responder over the viewfinder. */
+export function CameraControls({ controller }: { controller: CameraController }) {
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+
+  const controls = (
+    <View style={cs.container}>
+      <View style={StyleSheet.absoluteFill} {...controller.panHandlers} />
 
       <View style={cs.overlay} pointerEvents="box-none">
         <View style={[cs.bottomControls, { paddingBottom: insets.bottom + TAB_BAR_CLEARANCE }]}>
           <View style={cs.controlsRow}>
             <TouchableOpacity
               style={cs.flashBtn}
-              onPress={toggleFlash}
+              onPress={controller.toggleFlash}
               accessibilityLabel="Toggle flash"
             >
               <FlashIcon
                 size={26}
-                color={flash === 'on' ? colors.accent : '#fff'}
-                on={flash === 'on'}
+                color={controller.flash === 'on' ? colors.accent : '#fff'}
+                on={controller.flash === 'on'}
               />
             </TouchableOpacity>
 
             <CaptureButton
-              cameraRef={camera}
-              flash={flash}
-              simulator={simulator}
-              onCapture={onCapture}
+              cameraRef={controller.cameraRef}
+              flash={controller.flash}
+              simulator={controller.simulator}
+              onCapture={controller.onCapture}
             />
 
             <TouchableOpacity
               style={cs.flipBtn}
-              onPress={flipCamera}
+              onPress={controller.flipCamera}
               accessibilityLabel="Flip camera"
             >
               <FlipCameraIcon size={30} color="#fff" />
@@ -163,15 +221,20 @@ export function CameraScreen() {
   );
 
   // The permission gate only makes sense when there is a camera to ask for.
-  return simulator ? (
-    screen
+  return controller.simulator ? (
+    controls
   ) : (
-    <CameraPermissionGate message="Camera access needed">{screen}</CameraPermissionGate>
+    <CameraPermissionGate
+      message="Camera access needed"
+      onPermissionChange={controller.onPermissionChange}
+    >
+      {controls}
+    </CameraPermissionGate>
   );
 }
 
 const cs = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, backgroundColor: 'transparent' },
   overlay: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end' },
   bottomControls: { paddingBottom: 16, paddingHorizontal: 24 },
   controlsRow: { alignItems: 'center', justifyContent: 'center' },

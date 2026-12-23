@@ -1,25 +1,17 @@
 import React, { useEffect } from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import {
-  createMaterialTopTabNavigator,
-  type MaterialTopTabBarProps,
-} from '@react-navigation/material-top-tabs';
-import { View, TouchableOpacity, StyleSheet } from 'react-native';
-import { useNavigation, useIsFocused } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { View, StyleSheet } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import type {
   NativeStackNavigationOptions,
   NativeStackNavigationProp,
 } from '@react-navigation/native-stack';
 
 import { useSessionStatus, subscribeToLaunchScreen } from '../state/store';
-import { useAppActive } from '../state/appState';
 import { useTheme, useThemedStyles, type Theme, type ThemeColors } from '../theme';
-import { CameraActiveContext } from './CameraActiveContext';
+import { MainTabs } from './MainTabs';
 
 import { AuthScreen } from '../screens/AuthScreen';
-import { CameraScreen } from '../screens/CameraScreen';
-import { ChatListScreen } from '../screens/ChatListScreen';
 import { ChatScreen } from '../screens/ChatScreen';
 import { MediaPreviewScreen } from '../screens/MediaPreviewScreen';
 import { SafetyNumberScreen } from '../screens/SafetyNumberScreen';
@@ -30,71 +22,10 @@ import { AddFriendScreen } from '../screens/AddFriendScreen';
 import { ScanFriendScreen } from '../screens/ScanFriendScreen';
 import { DevicesScreen } from '../screens/DevicesScreen';
 import { ScanLinkScreen } from '../screens/ScanLinkScreen';
-import { CameraIcon, ChatIcon } from '../components/icons';
 
-import type { RootStackParamList, MainTabParamList } from './types';
+import type { RootStackParamList } from './types';
 
 const RootStack = createNativeStackNavigator<RootStackParamList>();
-const MainTab = createMaterialTopTabNavigator<MainTabParamList>();
-
-/** Floats over the pager so the camera preview runs underneath it. */
-function BottomTabBar({ state, navigation }: MaterialTopTabBarProps) {
-  const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
-  const onCamera = state.routes[state.index]?.name === 'Camera';
-  const barDynamic = {
-    paddingBottom: insets.bottom + 10,
-    backgroundColor: onCamera ? 'rgba(0,0,0,0.58)' : colors.bg,
-    borderTopColor: onCamera ? 'transparent' : colors.border,
-  };
-  return (
-    <View style={[tabStyles.bar, barDynamic]}>
-      {state.routes.map((route, i) => {
-        const focused = state.index === i;
-        const onPress = () => {
-          const event = navigation.emit({
-            type: 'tabPress',
-            target: route.key,
-            canPreventDefault: true,
-          });
-          if (!focused && !event.defaultPrevented) navigation.navigate(route.name);
-        };
-        const tint = focused ? colors.accent : colors.textDim;
-        const Icon = route.name === 'Camera' ? CameraIcon : ChatIcon;
-        return (
-          <TouchableOpacity
-            key={route.key}
-            style={tabStyles.tab}
-            onPress={onPress}
-            accessibilityLabel={route.name}
-          >
-            <Icon size={27} color={tint} strokeWidth={focused ? 2.4 : 2} />
-          </TouchableOpacity>
-        );
-      })}
-    </View>
-  );
-}
-
-function MainTabs() {
-  const focused = useIsFocused();
-  const appActive = useAppActive();
-
-  return (
-    <CameraActiveContext.Provider value={focused && appActive}>
-      <MainTab.Navigator
-        initialRouteName="Camera"
-        tabBarPosition="bottom"
-        tabBar={BottomTabBar}
-        // Both stay mounted so the camera preview is live as it slides in.
-        screenOptions={{ lazy: false, swipeEnabled: true }}
-      >
-        <MainTab.Screen name="Chats" component={ChatListScreen} />
-        <MainTab.Screen name="Camera" component={CameraScreen} />
-      </MainTab.Navigator>
-    </CameraActiveContext.Provider>
-  );
-}
 
 function SplashScreen() {
   const styles = useThemedStyles(createStyles);
@@ -195,20 +126,6 @@ export function RootNavigator() {
     </RootStack.Navigator>
   );
 }
-
-const tabStyles = StyleSheet.create({
-  bar: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    zIndex: 10,
-    flexDirection: 'row',
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  tab: { flex: 1, alignItems: 'center' },
-});
 
 const createStyles = ({ colors }: Theme) =>
   StyleSheet.create({
