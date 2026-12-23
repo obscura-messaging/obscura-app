@@ -223,6 +223,7 @@ jobs:
           restore-keys: pods-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Swift binding tests
+        if: needs.changes.outputs.core == 'true'
         run: just core-swift-test
 
       - name: Prepare app dependencies

@@ -74,6 +74,9 @@ format:
 # Run every JavaScript CI gate.
 check: test typecheck lint format-check
 
+# Run both JavaScript and Rust core CI gates.
+check-all: check core-check
+
 # Check that Podfile.lock matches the locked React Native version. Otherwise
 # pod install fails unless a cached ios/Pods hides the mismatch.
 pod-lock-check:
@@ -92,6 +95,10 @@ pod-lock-check:
 # Format-check, lint and test the Rust core.
 core-check:
     cd core && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
+
+# Run mutation tests against the Rust core in-place (preserves relative ../server-proto paths).
+core-mutants *args:
+    cd core && cargo mutants --in-place {{args}} -- --locked
 
 # Test the core's generated Kotlin bindings on the JVM against a host build.
 core-jvm-test:
