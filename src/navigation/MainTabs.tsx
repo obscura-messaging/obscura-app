@@ -71,7 +71,7 @@ function BottomTabBar({ activePage, scrollProgress, onSelectPage }: BottomTabBar
       style={[
         styles.bar,
         {
-          paddingBottom: insets.bottom + 10,
+          paddingBottom: insets.bottom,
           backgroundColor,
           borderTopColor,
         },
@@ -194,8 +194,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     zIndex: 10,
     flexDirection: 'row',
-    paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  tab: { flex: 1, alignItems: 'center' },
+  tab: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 },
 });
