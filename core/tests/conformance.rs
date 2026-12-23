@@ -336,7 +336,14 @@ fn link_conformance_vectors() {
         assert_eq!(link::decode_code(&decorated).unwrap(), decoded);
     }
 
-    let own_priv = KeyPair::generate(&mut rand::rng()).private_key;
+    let own_kp = KeyPair::generate(&mut rand::rng());
+    let fresh = link::seal(b"round-trip payload", &own_kp.public_key).unwrap();
+    assert_eq!(
+        link::open(&fresh.encode_to_vec(), &own_kp.private_key).unwrap(),
+        b"round-trip payload"
+    );
+
+    let own_priv = own_kp.private_key;
     assert!(matches!(
         link::open(&[0xff, 0xff, 0xff], &own_priv),
         Err(ObscuraError::LinkFailed { .. })

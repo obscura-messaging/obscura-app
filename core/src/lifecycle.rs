@@ -210,9 +210,31 @@ mod tests {
             GenericNotice::strongest(None, NewFriendRequest),
             NewFriendRequest
         );
+        assert_eq!(GenericNotice::for_entry(EntryModel::Pix), Some(NewPix));
+        assert_eq!(
+            GenericNotice::for_entry(EntryModel::DirectMessage),
+            Some(NewMessage)
+        );
         assert_eq!(GenericNotice::for_entry(EntryModel::Story), None);
         assert_eq!(GenericNotice::for_entry(EntryModel::Seen), None);
         assert_eq!(GenericNotice::for_entry(EntryModel::Profile), None);
+    }
+
+    #[test]
+    fn rebackgrounding_mid_drain_keeps_holding_the_socket() {
+        let mut lc = Lifecycle::default();
+        lc.backgrounded();
+        lc.drain_started();
+        assert_eq!(lc.foregrounded(), Link::Connect);
+        assert_eq!(lc.backgrounded(), Link::Hold);
+        assert_eq!(
+            lc,
+            Lifecycle::Background(Background::Draining {
+                drains: NonZeroUsize::MIN,
+                notice: None,
+            })
+        );
+        assert_eq!(lc.drain_finished(), (Link::Disconnect, None));
     }
 
     #[test]
