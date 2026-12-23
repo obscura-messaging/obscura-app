@@ -35,6 +35,8 @@ export interface ThemeColors {
   /** Muted fills: pending avatars, disabled buttons, secondary borders. */
   readonly surfaceMuted: string;
   readonly accent: string;
+  /** Accent-styled text readable on `bg` and `surface` in both light and dark modes. */
+  readonly accentText: string;
   /** Text/icons on an accent (yellow) background. */
   readonly onAccent: string;
   readonly text: string;
@@ -122,6 +124,7 @@ export function colorsFromResolved(resolved: ResolvedTheme): ThemeColors {
     surface: mixHex(resolved.ink, dark ? 8 : 5, resolved.paper),
     surfaceMuted: mixHex(resolved.ink, dark ? 16 : 12, resolved.paper),
     accent: resolved.yellow,
+    accentText: dark ? resolved.yellow : resolved.ink,
     onAccent: resolved.sunInk,
     text: resolved.ink,
     textSecondary: resolved.inkSoft,

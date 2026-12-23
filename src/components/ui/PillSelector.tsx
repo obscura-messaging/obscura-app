@@ -75,7 +75,7 @@ export function PillSelector<T extends string | number>({
             <Text
               style={[
                 isSegmented ? styles.segText : styles.pillText,
-                { color: active ? colors.onAccent : colors.text },
+                { color: active ? colors.onAccent : isSegmented ? '#FFFFFF' : colors.text },
               ]}
             >
               {opt.label}

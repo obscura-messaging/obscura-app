@@ -54,7 +54,7 @@ export function Button({
       : variant === 'danger'
         ? colors.error
         : variant === 'ghost'
-          ? colors.accent
+          ? colors.accentText
           : colors.text;
 
   const fontWeight: TextStyle['fontWeight'] =

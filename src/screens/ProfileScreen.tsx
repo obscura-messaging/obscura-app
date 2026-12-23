@@ -233,7 +233,7 @@ export function ProfileScreen() {
 const createStyles = ({ colors }: Theme) =>
   StyleSheet.create({
     profileCard: { marginBottom: 8 },
-    profileAuthor: { color: colors.accent, fontSize: 13, fontWeight: '700', marginBottom: 4 },
+    profileAuthor: { color: colors.accentText, fontSize: 13, fontWeight: '700', marginBottom: 4 },
     profileContent: { color: colors.text, fontSize: 16 },
     statusRow: {
       flexDirection: 'row',
@@ -284,7 +284,7 @@ const createStyles = ({ colors }: Theme) =>
     settingsLabel: { color: colors.text, fontSize: 18, fontWeight: '600' },
     hint: { color: colors.textMuted, fontSize: 12, marginTop: 4, marginBottom: 12 },
     debugToggle: { marginBottom: 12, marginTop: 12 },
-    codeBtnText: { color: colors.accent, fontWeight: '600', fontSize: 15 },
+    codeBtnText: { color: colors.accentText, fontWeight: '600', fontSize: 15 },
     logBox: { marginTop: 8 },
     logLine: {
       color: colors.textDim,
