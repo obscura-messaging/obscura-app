@@ -133,14 +133,10 @@ export function MainTabs({ route, navigation }: RootStackScreenProps<'MainTabs'>
     [scrollProgress],
   );
 
-  const handlePageSelected = useCallback(
-    (e: PagerViewOnPageSelectedEvent) => {
-      const next: PageIndex = e.nativeEvent.position === CHATS_PAGE ? CHATS_PAGE : CAMERA_PAGE;
-      setActivePage(next);
-      scrollProgress.setValue(next);
-    },
-    [scrollProgress],
-  );
+  const handlePageSelected = useCallback((e: PagerViewOnPageSelectedEvent) => {
+    const next: PageIndex = e.nativeEvent.position === CHATS_PAGE ? CHATS_PAGE : CAMERA_PAGE;
+    setActivePage(next);
+  }, []);
 
   const selectPage = useCallback((index: PageIndex) => {
     pagerRef.current?.setPage(index);
