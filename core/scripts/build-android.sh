@@ -19,12 +19,21 @@ abis=("$@")
 [ "${#abis[@]}" -gt 0 ] || abis=(arm64-v8a x86_64)
 
 core_dir=$(cd "$(dirname "$0")/.." && pwd)
+repo_dir=$(cd "$core_dir/.." && pwd)
+gradle_file="$repo_dir/android/build.gradle"
 : "${ANDROID_HOME:=$HOME/Android/Sdk}"
-# The app's NDK (ndkVersion in android/build.gradle), so the core and the app agree.
-: "${ANDROID_NDK_HOME:=$ANDROID_HOME/ndk/27.1.12297006}"
+if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+    ndk_version=$(sed -nE 's/^[[:space:]]*ndkVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$gradle_file" | head -n 1)
+    [ -n "$ndk_version" ] || { echo "could not read ndkVersion from $gradle_file" >&2; exit 1; }
+    ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk_version"
+fi
 export ANDROID_HOME ANDROID_NDK_HOME
-# The app's minSdkVersion.
-api_level=${OBSCURA_ANDROID_API:-24}
+if [ -z "${OBSCURA_ANDROID_API:-}" ]; then
+    api_level=$(sed -nE 's/^[[:space:]]*minSdkVersion[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$gradle_file" | head -n 1)
+    [ -n "$api_level" ] || { echo "could not read minSdkVersion from $gradle_file" >&2; exit 1; }
+else
+    api_level="$OBSCURA_ANDROID_API"
+fi
 strip_bin=$(compgen -G "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-strip" | head -n 1)
 [ -n "$strip_bin" ] || { echo "llvm-strip not found under $ANDROID_NDK_HOME" >&2; exit 1; }
 
