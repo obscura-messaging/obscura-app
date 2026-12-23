@@ -169,9 +169,14 @@ export function CaptionEditor({ ref, onEditingChange }: CaptionEditorProps) {
     setMode(wasTap ? { kind: 'editing' } : { kind: 'idle' });
   };
 
-  const gestureCallbacksRef = useRef({ hoverDelete, endDrag });
+  const cancelDrag = () => {
+    nearDeleteRef.current = false;
+    setMode({ kind: 'idle' });
+  };
+
+  const gestureCallbacksRef = useRef({ hoverDelete, endDrag, cancelDrag });
   useEffect(() => {
-    gestureCallbacksRef.current = { hoverDelete, endDrag };
+    gestureCallbacksRef.current = { hoverDelete, endDrag, cancelDrag };
   });
 
   // Bar caption: drag vertically; a tap re-edits.
@@ -193,7 +198,7 @@ export function CaptionEditor({ ref, onEditingChange }: CaptionEditorProps) {
         gestureCallbacksRef.current.hoverDelete(top);
       },
       onPanResponderRelease: () => gestureCallbacksRef.current.endDrag(!barMoved.current),
-      onPanResponderTerminate: () => gestureCallbacksRef.current.endDrag(false),
+      onPanResponderTerminate: () => gestureCallbacksRef.current.cancelDrag(),
     }),
   ).current;
 
@@ -260,7 +265,7 @@ export function CaptionEditor({ ref, onEditingChange }: CaptionEditorProps) {
         }
       },
       onPanResponderRelease: () => gestureCallbacksRef.current.endDrag(!boldMoved.current),
-      onPanResponderTerminate: () => gestureCallbacksRef.current.endDrag(false),
+      onPanResponderTerminate: () => gestureCallbacksRef.current.cancelDrag(),
     }),
   ).current;
 
@@ -269,6 +274,7 @@ export function CaptionEditor({ ref, onEditingChange }: CaptionEditorProps) {
     () => ({
       toggleEditing: () => {
         if (modeRef.current.kind === 'editing') {
+          setMode({ kind: 'idle' });
           Keyboard.dismiss();
         } else if (modeRef.current.kind === 'idle') {
           setMode({ kind: 'editing' });
