@@ -80,9 +80,6 @@ pub fn decode_code(text: &str) -> Result<DecodedLinkCode, ObscuraError> {
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '\u{00AD}')
         .collect();
-    if cleaned.is_empty() || cleaned.contains('=') {
-        return Err(invalid());
-    }
     let bytes = URL_SAFE_NO_PAD.decode(&cleaned).map_err(|_| invalid())?;
     let code = LinkCode::decode(&bytes[..]).map_err(|_| invalid())?;
     if code.session_id.is_empty() {

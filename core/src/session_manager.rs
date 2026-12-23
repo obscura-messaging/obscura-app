@@ -624,11 +624,17 @@ mod tests {
 
     struct MockTransport {
         block_http: Option<(Arc<Notify>, Arc<Notify>)>,
+        http_calls: AtomicUsize,
+        ws_opens: AtomicUsize,
     }
 
     impl MockTransport {
         fn new() -> Arc<Self> {
-            Arc::new(Self { block_http: None })
+            Arc::new(Self {
+                block_http: None,
+                http_calls: AtomicUsize::new(0),
+                ws_opens: AtomicUsize::new(0),
+            })
         }
 
         fn blocking() -> (Arc<Self>, Arc<Notify>, Arc<Notify>) {
@@ -636,6 +642,8 @@ mod tests {
             let release = Arc::new(Notify::new());
             let transport = Arc::new(Self {
                 block_http: Some((Arc::clone(&started), Arc::clone(&release))),
+                http_calls: AtomicUsize::new(0),
+                ws_opens: AtomicUsize::new(0),
             });
             (transport, started, release)
         }
@@ -643,10 +651,18 @@ mod tests {
 
     #[async_trait]
     impl Transport for MockTransport {
-        async fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, ObscuraError> {
+        async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ObscuraError> {
+            self.http_calls.fetch_add(1, Ordering::SeqCst);
             if let Some((ref started, ref release)) = self.block_http {
                 started.notify_one();
                 release.notified().await;
+            }
+            if request.url.ends_with("/v1/gateway/ticket") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: br#"{"ticket":"tkt_test"}"#.to_vec(),
+                    retry_after: None,
+                });
             }
             Ok(HttpResponse {
                 status: 200,
@@ -660,6 +676,7 @@ mod tests {
             _url: String,
             sink: Arc<WebSocketSink>,
         ) -> Result<Arc<dyn WebSocketHandle>, ObscuraError> {
+            self.ws_opens.fetch_add(1, Ordering::SeqCst);
             sink.on_open();
             Ok(Arc::new(NoopWsHandle))
         }
@@ -669,6 +686,7 @@ mod tests {
         root: PathBuf,
         keys: Mutex<HashMap<String, Vec<u8>>>,
         fail_key_undecryptable: AtomicUsize,
+        fail_key_storage_error: AtomicBool,
         discard_count: AtomicUsize,
         opened_paths: Mutex<Vec<String>>,
     }
@@ -679,6 +697,7 @@ mod tests {
                 root,
                 keys: Mutex::new(HashMap::new()),
                 fail_key_undecryptable: AtomicUsize::new(0),
+                fail_key_storage_error: AtomicBool::new(false),
                 discard_count: AtomicUsize::new(0),
                 opened_paths: Mutex::new(Vec::new()),
             })
@@ -703,6 +722,9 @@ mod tests {
         }
 
         fn database_key(&self, account: String) -> Result<Vec<u8>, ObscuraError> {
+            if self.fail_key_storage_error.load(Ordering::SeqCst) {
+                return Err(ObscuraError::storage("simulated storage error"));
+            }
             let remaining = self.fail_key_undecryptable.load(Ordering::SeqCst);
             if remaining > 0
                 && self
@@ -1175,5 +1197,267 @@ mod tests {
             ],
             "failed restore after authenticated suspend must notify on_client_replaced(None)"
         );
+    }
+
+    #[tokio::test]
+    async fn discard_client_shuts_down_clears_client_and_notifies_none() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        let db_path = host.db_path_for("alice");
+        let storage = MemorySessionStorage::new(None);
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            storage,
+            MockTransport::new(),
+            Arc::clone(&listener),
+            1_000_000,
+        );
+
+        let _client = mgr.replace_client("alice".to_owned()).await.unwrap();
+        assert!(mgr.current_client().is_some());
+        assert!(
+            DbHandle::open(Some(&db_path.to_string_lossy()), &key, None).is_err(),
+            "DB path should be locked while client is active"
+        );
+
+        mgr.discard_client().await;
+        assert!(mgr.current_client().is_none());
+        assert_eq!(listener.snapshot(), vec![Some(AuthState::LoggedOut), None]);
+        let probe_db = DbHandle::open(Some(&db_path.to_string_lossy()), &key, None)
+            .expect("DB path lock should be released after discard_client");
+        probe_db.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn drain_for_push_returns_none_without_session_and_drains_when_session_exists() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        seed_local_device(
+            &host.db_path_for("alice"),
+            &key,
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+
+        let now_ms = 1_000_000;
+        let storage = MemorySessionStorage::new(None);
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            Arc::clone(&storage),
+            MockTransport::new(),
+            Arc::clone(&listener),
+            now_ms,
+        );
+
+        assert_eq!(mgr.drain_for_push(50).await, None);
+        assert!(mgr.current_client().is_none());
+
+        storage
+            .save(sample_session("Alice", now_ms + 3_600_000))
+            .unwrap();
+        let outcome = mgr
+            .drain_for_push(50)
+            .await
+            .expect("drain should restore and return an outcome");
+        assert_eq!(
+            outcome,
+            PushDrainOutcome {
+                processed: 0,
+                notice: None,
+            }
+        );
+        assert!(mgr.current_client().is_some());
+        assert_eq!(listener.snapshot(), vec![Some(AuthState::Authenticated)]);
+
+        mgr.discard_client().await;
+    }
+
+    #[tokio::test]
+    async fn start_restore_noops_while_in_flight_and_reopens_after_completion_and_suspend() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        seed_local_device(
+            &host.db_path_for("alice"),
+            &key,
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+
+        // 1) Calling start_restore() while a restore is already in flight is a no-op.
+        let now_ms = 1_000_000_000;
+        let expired = sample_session("alice", (now_ms / 1000) - 60);
+        let blocking_storage = MemorySessionStorage::new(Some(expired));
+        let (blocking_transport, http_started, http_release) = MockTransport::blocking();
+        let blocking_mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            blocking_storage,
+            Arc::clone(&blocking_transport) as Arc<dyn Transport>,
+            RecordingListener::new(),
+            now_ms,
+        );
+
+        blocking_mgr.start_restore();
+        http_started.notified().await;
+        blocking_mgr.start_restore();
+        assert_eq!(blocking_transport.http_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(host.opened_paths.lock().unwrap().len(), 1);
+        http_release.notify_one();
+        blocking_mgr.wait_for_restore().await;
+        blocking_mgr.discard_client().await;
+
+        // 2) Calling start_restore() again after a completed restore (RestoreDoneGuard) and
+        //    after suspend_client() reopens the session.
+        let storage = MemorySessionStorage::new(None);
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            Arc::clone(&storage),
+            MockTransport::new(),
+            Arc::clone(&listener),
+            now_ms,
+        );
+
+        mgr.start_restore();
+        mgr.wait_for_restore().await;
+        assert!(mgr.current_client().is_none());
+
+        storage
+            .save(sample_session("Alice", (now_ms / 1000) + 3_600))
+            .unwrap();
+        mgr.start_restore();
+        let first = mgr
+            .ready_client()
+            .await
+            .expect("second start_restore after completed restore should open session");
+        assert_eq!(first.auth_state(), AuthState::Authenticated);
+
+        mgr.app_backgrounded();
+        mgr.suspend_client().await;
+        assert!(mgr.current_client().is_none());
+
+        mgr.app_foregrounded();
+        mgr.start_restore();
+        let reopened = mgr
+            .ready_client()
+            .await
+            .expect("start_restore after suspend_client should reopen session");
+        assert!(!Arc::ptr_eq(&first, &reopened));
+        assert_eq!(reopened.auth_state(), AuthState::Authenticated);
+
+        mgr.discard_client().await;
+    }
+
+    #[tokio::test]
+    async fn replace_client_notifies_none_when_open_fails_after_authenticated_suspend() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        seed_local_device(
+            &host.db_path_for("alice"),
+            &key,
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+
+        let now_ms = 1_000_000;
+        let storage = MemorySessionStorage::new(Some(sample_session("Alice", now_ms + 3_600_000)));
+        let listener = RecordingListener::new();
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            storage,
+            MockTransport::new(),
+            Arc::clone(&listener),
+            now_ms,
+        );
+
+        mgr.app_foregrounded();
+        mgr.start_restore();
+        let authed = mgr.ready_client().await.expect("restored client");
+        assert_eq!(authed.auth_state(), AuthState::Authenticated);
+
+        mgr.app_backgrounded();
+        mgr.suspend_client().await;
+        assert!(mgr.current_client().is_none());
+        assert_eq!(listener.snapshot(), vec![Some(AuthState::Authenticated)]);
+
+        host.fail_key_storage_error.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            mgr.replace_client("bob".to_owned()).await,
+            Err(ObscuraError::StorageFailed { .. })
+        ));
+        assert_eq!(
+            listener.snapshot(),
+            vec![Some(AuthState::Authenticated), None]
+        );
+    }
+
+    #[tokio::test]
+    async fn forward_presence_propagates_foreground_state_to_newly_opened_client() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        host.set_key("alice", key.clone());
+        seed_local_device(
+            &host.db_path_for("alice"),
+            &key,
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        )
+        .await;
+
+        let now_ms = 1_000_000;
+        let storage = MemorySessionStorage::new(Some(sample_session("Alice", now_ms + 3_600_000)));
+
+        // Backgrounded manager keeps restored client disconnected.
+        let bg_transport = MockTransport::new();
+        let bg_mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            Arc::clone(&storage),
+            Arc::clone(&bg_transport) as Arc<dyn Transport>,
+            RecordingListener::new(),
+            now_ms,
+        );
+        bg_mgr.start_restore();
+        let bg_client = bg_mgr.ready_client().await.expect("backgrounded client");
+        assert_eq!(bg_client.auth_state(), AuthState::Authenticated);
+        assert_eq!(bg_client.connection_state(), ConnectionState::Disconnected);
+        assert_eq!(bg_transport.ws_opens.load(Ordering::SeqCst), 0);
+        bg_mgr.discard_client().await;
+
+        // Foregrounded manager connects the restored client.
+        let fg_transport = MockTransport::new();
+        let fg_mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            storage,
+            Arc::clone(&fg_transport) as Arc<dyn Transport>,
+            RecordingListener::new(),
+            now_ms,
+        );
+        fg_mgr.app_foregrounded();
+        fg_mgr.start_restore();
+        let fg_client = fg_mgr.ready_client().await.expect("foregrounded client");
+        assert_eq!(fg_client.auth_state(), AuthState::Authenticated);
+        assert_eq!(fg_client.connection_state(), ConnectionState::Connected);
+        assert!(fg_transport.ws_opens.load(Ordering::SeqCst) >= 1);
+        fg_mgr.discard_client().await;
     }
 }

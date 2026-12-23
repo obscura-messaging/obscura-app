@@ -131,6 +131,15 @@ fn rejects_what_it_cannot_account_for() {
     .concat();
     let stray_restart = [vec![0xFF, 0xD8, 0xFF, 0xD0], valid[2..].to_vec()].concat();
     let junk_between_segments = [vec![0xFF, 0xD8, 0x00], valid[2..].to_vec()].concat();
+    let truncated_scan_trailing_ff = [
+        vec![0xFF, 0xD8],
+        p.dqt.clone(),
+        p.sof.clone(),
+        p.dht.clone(),
+        p.sos2.clone(),
+        vec![0xFF],
+    ]
+    .concat();
 
     for (name, bytes) in [
         ("empty", vec![]),
@@ -143,6 +152,7 @@ fn rejects_what_it_cannot_account_for() {
         ("reserved marker", reserved_marker),
         ("restart marker outside a scan", stray_restart),
         ("bytes between segments", junk_between_segments),
+        ("truncated scan ending in 0xFF", truncated_scan_trailing_ff),
     ] {
         assert!(
             matches!(
@@ -152,4 +162,33 @@ fn rejects_what_it_cannot_account_for() {
             "{name} was accepted"
         );
     }
+}
+
+#[test]
+fn accepts_and_strips_empty_zero_payload_metadata_segments() {
+    let p = parts();
+    let empty_app1 = segment(0xE1, b"");
+    let empty_comment = segment(0xFE, b"");
+    let input = [
+        vec![0xFF, 0xD8],
+        empty_app1,
+        p.dqt.clone(),
+        p.sof.clone(),
+        empty_comment,
+        p.dht.clone(),
+        p.sos2.clone(),
+        vec![0xFF, 0xD9],
+    ]
+    .concat();
+
+    let expected = [
+        vec![0xFF, 0xD8],
+        p.dqt,
+        p.sof,
+        p.dht,
+        p.sos2,
+        vec![0xFF, 0xD9],
+    ]
+    .concat();
+    assert_eq!(strip_jpeg_metadata(&input).unwrap(), expected);
 }
