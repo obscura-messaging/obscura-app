@@ -40,17 +40,16 @@ function makeGroup(userId: string, slideIds: readonly string[]): ViewerGroup<Vie
 }
 
 describe('displayMs', () => {
-  it('uses the default for no limit or no value', () => {
-    expect(displayMs(3)).toBe(3_000);
-    expect(displayMs(0)).toBe(5_000);
-    expect(displayMs(undefined)).toBe(5_000);
-  });
-
-  it('uses the default for a negative or non-finite duration', () => {
-    expect(displayMs(-1)).toBe(5_000);
-    expect(displayMs(-2_147_483_648)).toBe(5_000);
-    expect(displayMs(Number.NaN)).toBe(5_000);
-    expect(displayMs(Number.POSITIVE_INFINITY)).toBe(5_000);
+  it.each<[number | undefined, number]>([
+    [undefined, 5_000],
+    [0, 5_000],
+    [-1, 5_000],
+    [-2_147_483_648, 5_000],
+    [Number.NaN, 5_000],
+    [Number.POSITIVE_INFINITY, 5_000],
+    [3, 3_000],
+  ])('maps %p seconds to %d ms', (seconds, expectedMs) => {
+    expect(displayMs(seconds)).toBe(expectedMs);
   });
 });
 
@@ -99,85 +98,128 @@ describe('ID-keyed cursor & reconciliation', () => {
 });
 
 describe('stepViewer', () => {
-  it('advances through stories in a group, turns the cube to the next non-empty group, and closes at the end', () => {
-    const groups = [makeGroup('uA', ['a1', 'a2']), makeGroup('uB', ['b1'])];
-    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, groups, 'advance')).toEqual({
-      kind: 'step',
-      cursor: { groupId: 'uA', slideId: 'a2' },
-    });
-    expect(stepViewer({ groupId: 'uA', slideId: 'a2' }, groups, 'advance')).toEqual({
-      kind: 'turnCube',
-      cursor: { groupId: 'uB', slideId: 'b1' },
-      direction: 1,
-    });
-    expect(stepViewer({ groupId: 'uB', slideId: 'b1' }, groups, 'advance')).toEqual({
-      kind: 'close',
-    });
+  const standard = [makeGroup('uA', ['a1', 'a2']), makeGroup('uB', ['b1', 'b2'])];
+  const emptyNext = [makeGroup('uA', ['a1']), makeGroup('uEmpty', [])];
+  const emptyPrev = [makeGroup('uEmpty', []), makeGroup('uB', ['b1'])];
+  const emptyMiddle = [makeGroup('uA', ['a1']), makeGroup('uEmpty', []), makeGroup('uC', ['c1'])];
 
-    const withEmptyNext = [makeGroup('uA', ['a1']), makeGroup('uEmpty', [])];
-    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, withEmptyNext, 'advance')).toEqual({
-      kind: 'close',
-    });
+  type StepCase = [
+    description: string,
+    groups: ViewerGroup<ViewerSlide>[],
+    cursor: { groupId: string; slideId: string } | null,
+    action: 'advance' | 'rewind',
+    lockRewind: boolean | undefined,
+    expectedStep: ReturnType<typeof stepViewer>,
+  ];
 
-    const skipsEmptyMiddle = [
-      makeGroup('uA', ['a1']),
-      makeGroup('uEmpty', []),
-      makeGroup('uC', ['c1']),
-    ];
-    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, skipsEmptyMiddle, 'advance')).toEqual({
-      kind: 'turnCube',
-      cursor: { groupId: 'uC', slideId: 'c1' },
-      direction: 1,
-    });
-  });
-
-  it('rewinds within a group, turns the cube to the previous non-empty group, and stays at the very beginning', () => {
-    const groups = [makeGroup('uA', ['a1', 'a2']), makeGroup('uB', ['b1', 'b2'])];
-    expect(stepViewer({ groupId: 'uB', slideId: 'b2' }, groups, 'rewind')).toEqual({
-      kind: 'step',
-      cursor: { groupId: 'uB', slideId: 'b1' },
-    });
-    expect(stepViewer({ groupId: 'uB', slideId: 'b1' }, groups, 'rewind')).toEqual({
-      kind: 'turnCube',
-      cursor: { groupId: 'uA', slideId: 'a1' },
-      direction: -1,
-    });
-    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, groups, 'rewind')).toEqual({
-      kind: 'stay',
-    });
-
-    const withEmptyPrev = [makeGroup('uEmpty', []), makeGroup('uB', ['b1'])];
-    expect(stepViewer({ groupId: 'uB', slideId: 'b1' }, withEmptyPrev, 'rewind')).toEqual({
-      kind: 'stay',
-    });
-
-    const skipsEmptyMiddle = [
-      makeGroup('uA', ['a1']),
-      makeGroup('uEmpty', []),
-      makeGroup('uC', ['c1']),
-    ];
-    expect(stepViewer({ groupId: 'uC', slideId: 'c1' }, skipsEmptyMiddle, 'rewind')).toEqual({
-      kind: 'turnCube',
-      cursor: { groupId: 'uA', slideId: 'a1' },
-      direction: -1,
-    });
-  });
-
-  it('forbids rewinding when lockRewind is true (view-once pix)', () => {
-    const groups = [makeGroup('uA', ['a1', 'a2', 'a3'])];
-    expect(stepViewer({ groupId: 'uA', slideId: 'a2' }, groups, 'rewind', true)).toEqual({
-      kind: 'stay',
-    });
-  });
-
-  it('closes immediately when the cursor cannot be resolved', () => {
-    expect(stepViewer(null, [], 'advance')).toEqual({ kind: 'close' });
-    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, [], 'advance')).toEqual({
-      kind: 'close',
-    });
-    expect(stepViewer({ groupId: 'uA', slideId: 'a1' }, [makeGroup('uA', [])], 'rewind')).toEqual({
-      kind: 'close',
-    });
+  it.each<StepCase>([
+    [
+      'advances within a group',
+      standard,
+      { groupId: 'uA', slideId: 'a1' },
+      'advance',
+      undefined,
+      { kind: 'step', cursor: { groupId: 'uA', slideId: 'a2' } },
+    ],
+    [
+      'turns cube forward to the next non-empty group',
+      standard,
+      { groupId: 'uA', slideId: 'a2' },
+      'advance',
+      undefined,
+      { kind: 'turnCube', cursor: { groupId: 'uB', slideId: 'b1' }, direction: 1 },
+    ],
+    [
+      'closes at the end of the last group',
+      standard,
+      { groupId: 'uB', slideId: 'b2' },
+      'advance',
+      undefined,
+      { kind: 'close' },
+    ],
+    [
+      'closes when all remaining groups are empty',
+      emptyNext,
+      { groupId: 'uA', slideId: 'a1' },
+      'advance',
+      undefined,
+      { kind: 'close' },
+    ],
+    [
+      'skips empty groups when advancing',
+      emptyMiddle,
+      { groupId: 'uA', slideId: 'a1' },
+      'advance',
+      undefined,
+      { kind: 'turnCube', cursor: { groupId: 'uC', slideId: 'c1' }, direction: 1 },
+    ],
+    [
+      'rewinds within a group',
+      standard,
+      { groupId: 'uB', slideId: 'b2' },
+      'rewind',
+      undefined,
+      { kind: 'step', cursor: { groupId: 'uB', slideId: 'b1' } },
+    ],
+    [
+      'turns cube backward to the previous non-empty group',
+      standard,
+      { groupId: 'uB', slideId: 'b1' },
+      'rewind',
+      undefined,
+      { kind: 'turnCube', cursor: { groupId: 'uA', slideId: 'a1' }, direction: -1 },
+    ],
+    [
+      'stays at the very beginning',
+      standard,
+      { groupId: 'uA', slideId: 'a1' },
+      'rewind',
+      undefined,
+      { kind: 'stay' },
+    ],
+    [
+      'stays when all preceding groups are empty',
+      emptyPrev,
+      { groupId: 'uB', slideId: 'b1' },
+      'rewind',
+      undefined,
+      { kind: 'stay' },
+    ],
+    [
+      'skips empty groups when rewinding',
+      emptyMiddle,
+      { groupId: 'uC', slideId: 'c1' },
+      'rewind',
+      undefined,
+      { kind: 'turnCube', cursor: { groupId: 'uA', slideId: 'a1' }, direction: -1 },
+    ],
+    [
+      'forbids rewinding when lockRewind is true (view-once pix)',
+      standard,
+      { groupId: 'uA', slideId: 'a2' },
+      'rewind',
+      true,
+      { kind: 'stay' },
+    ],
+    ['closes when cursor is null', [], null, 'advance', undefined, { kind: 'close' }],
+    [
+      'closes when groups are empty',
+      [],
+      { groupId: 'uA', slideId: 'a1' },
+      'advance',
+      undefined,
+      { kind: 'close' },
+    ],
+    [
+      'closes when active group has no slides',
+      [makeGroup('uA', [])],
+      { groupId: 'uA', slideId: 'a1' },
+      'rewind',
+      undefined,
+      { kind: 'close' },
+    ],
+  ])('%s', (_desc, groups, cursor, action, lockRewind, expectedStep) => {
+    expect(stepViewer(cursor, groups, action, lockRewind)).toEqual(expectedStep);
   });
 });
 

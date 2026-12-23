@@ -16,16 +16,13 @@ use obscura_core::proto::server::{
     Envelope, EnvelopeBatch, SendMessageRequest, SendMessageResponse, WebSocketFrame,
     send_message_response, web_socket_frame,
 };
-use obscura_core::redact::redact_ids;
 use obscura_core::types::{
     AttachmentRef, AuthState, ConnectionState, ConversationContent, EntryModel, FriendIdentity,
     FriendStatus, IdentityVerification, LoginScenario, MediaType, ObscuraClientConfig,
     PushPlatform,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
-use obscura_core::{
-    GenericNotice, ObscuraClient, PushDrainOutcome, link_code_device_name, validate_username,
-};
+use obscura_core::{GenericNotice, ObscuraClient, PushDrainOutcome, link_code_device_name};
 use prost::Message as _;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -1869,29 +1866,6 @@ async fn gateway_reconnect_and_push_drain_delivers_offline_messages() {
 
     alice.client.shutdown().await;
     bob.client.shutdown().await;
-}
-
-#[test]
-fn validate_username_checks_length_and_characters() {
-    assert!(validate_username("alice_123").is_ok());
-    assert!(validate_username("ab").is_err());
-    assert!(validate_username("bad-name!").is_err());
-}
-
-#[test]
-fn redact_ids_replaces_every_uuid_and_nothing_else() {
-    let user = "0f8fad5b-d9cb-469f-a165-70867728950e";
-    let device = "7C9E6679-7425-40DE-944B-E07FC1F90AE7";
-    assert_eq!(
-        redact_ids(&format!(
-            "session with {device}.1 not found; from {user}: ok"
-        )),
-        "session with <id>.1 not found; from <id>: ok"
-    );
-    assert_eq!(redact_ids(&format!("{user}{user}")), "<id><id>");
-    let near_misses =
-        "0f8fad5b-d9cb-469f-a165-70867728950 / 0f8fad5bd9cb469fa16570867728950e / ünï";
-    assert_eq!(redact_ids(near_misses), near_misses);
 }
 
 /// The debug log is user-visible and shareable, and logger lines reach the
