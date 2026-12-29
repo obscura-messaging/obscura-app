@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import uniffi.obscura_core.AuthState
+import uniffi.obscura_core.ClientEvent
 import uniffi.obscura_core.ClientEventListener
 import uniffi.obscura_core.ConnectionState
 import uniffi.obscura_core.ContentKind
@@ -60,15 +61,14 @@ private class RecordingListener : ClientEventListener {
     val authStates = Collections.synchronizedList(mutableListOf<AuthState>())
     val connStates = Collections.synchronizedList(mutableListOf<ConnectionState>())
     val kinds = Collections.synchronizedList(mutableListOf<ContentKind>())
-    override fun onConnectionStateChanged(state: ConnectionState) { connStates += state }
-    override fun onAuthStateChanged(state: AuthState) { authStates += state }
-    override fun onFriendsChanged() {}
-    override fun onIdentityChanged() {}
-    override fun onFriendRequestReceived() {}
-    override fun onContentReceived(kind: ContentKind) { kinds += kind }
-    override fun onDeliveryChanged(kind: ContentKind) {}
-    override fun onContentErased(kind: ContentKind) {}
-    override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
+    override fun onEvent(event: ClientEvent) {
+        when (event) {
+            is ClientEvent.ConnectionChanged -> connStates += event.state
+            is ClientEvent.AuthStateChanged -> authStates += event.state
+            is ClientEvent.ContentReceived -> kinds += event.kind
+            else -> {}
+        }
+    }
 }
 
 private class SimpleFakeTransport : Transport {

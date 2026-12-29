@@ -15,7 +15,7 @@ use crate::proto::client::{
 use crate::store::{
     DbContext, PostCommitEffect, content_store, device_store, friend_store, parsed,
 };
-use crate::types::{Friend, FriendStatus, MAX_EPHEMERAL_AGE_MS, StoredAttachment};
+use crate::types::{ClientEvent, Friend, FriendStatus, MAX_EPHEMERAL_AGE_MS, StoredAttachment};
 
 /// How entry `e` fares with everyone but its author, as `DeliveryStatus`; `NULL` if this device
 /// sent it to nobody else.
@@ -487,7 +487,9 @@ fn announce(ctx: &DbContext<'_>, changed: Vec<(i64, String)>) -> Result<(), Obsc
         kinds.extend(kind.map(|kind| (id, kind)));
     }
     for kind in kinds.into_values() {
-        ctx.push_effect(PostCommitEffect::DeliveryChanged(kind.content_kind()));
+        ctx.push_event(ClientEvent::DeliveryChanged {
+            kind: kind.content_kind(),
+        });
     }
     Ok(())
 }

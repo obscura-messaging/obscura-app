@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ObscuraError;
 use crate::network::gateway::GatewayInner;
-use crate::types::{AuthState, ConnectionState, ContentKind};
+use crate::types::ClientEvent;
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,19 +43,7 @@ pub trait ObscuraLogger: Send + Sync {
 
 #[uniffi::export(with_foreign)]
 pub trait ClientEventListener: Send + Sync {
-    fn on_connection_state_changed(&self, state: ConnectionState);
-    fn on_auth_state_changed(&self, state: AuthState);
-    fn on_friends_changed(&self);
-    /// A user's identity key changed; re-read friends for their `identity`. Content-free, like
-    /// `on_friends_changed`, so the event carries nothing a host could log.
-    fn on_identity_changed(&self);
-    fn on_friend_request_received(&self);
-    fn on_content_received(&self, kind: ContentKind);
-    /// The `delivery` of an entry changed; re-read entries of `kind`.
-    fn on_delivery_changed(&self, kind: ContentKind);
-    /// Entries of `kind`, or a profile, were erased; re-read them.
-    fn on_content_erased(&self, kind: ContentKind);
-    fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool);
+    fn on_event(&self, event: ClientEvent);
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]

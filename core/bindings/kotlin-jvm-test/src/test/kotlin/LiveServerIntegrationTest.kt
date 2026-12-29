@@ -10,7 +10,6 @@ import java.time.Duration
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.CompletionStage
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.runBlocking
@@ -20,10 +19,9 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import uniffi.obscura_core.AuthState
+import uniffi.obscura_core.ClientEvent
 import uniffi.obscura_core.ClientEventListener
-import uniffi.obscura_core.ConnectionState
 import uniffi.obscura_core.ConversationContent
-import uniffi.obscura_core.ContentKind
 import uniffi.obscura_core.FriendStatus
 import uniffi.obscura_core.HttpRequest
 import uniffi.obscura_core.HttpResponse
@@ -154,17 +152,8 @@ private class LiveLogger : ObscuraLogger {
 }
 
 private class LiveListener : ClientEventListener {
-    val friendRequests = AtomicInteger(0)
-    val kinds = Collections.synchronizedList(mutableListOf<ContentKind>())
-    override fun onConnectionStateChanged(state: ConnectionState) {}
-    override fun onAuthStateChanged(state: AuthState) {}
-    override fun onFriendsChanged() {}
-    override fun onIdentityChanged() {}
-    override fun onFriendRequestReceived() { friendRequests.incrementAndGet() }
-    override fun onContentReceived(kind: ContentKind) { kinds += kind }
-    override fun onDeliveryChanged(kind: ContentKind) {}
-    override fun onContentErased(kind: ContentKind) {}
-    override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
+    val events = Collections.synchronizedList(mutableListOf<ClientEvent>())
+    override fun onEvent(event: ClientEvent) { events += event }
 }
 
 @Tag("integration")
@@ -234,7 +223,7 @@ class LiveServerIntegrationTest {
             // Friend handshake
             alice.addFriendByCode(bob.friendCode())
             waitUntil {
-                bobListener.friendRequests.get() == 1 &&
+                ClientEvent.FriendsChanged in bobListener.events &&
                     bob.getFriends().any { it.userId == aliceId && it.status == FriendStatus.PENDING_RECEIVED }
             }
             bob.acceptFriend(aliceId)

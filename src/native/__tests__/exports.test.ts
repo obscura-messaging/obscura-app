@@ -9,11 +9,23 @@ const contract = ts.createSourceFile(
   source('src/native/ObscuraModule.ts'),
   ts.ScriptTarget.Latest,
 );
-const errors = ts.createSourceFile(
-  'errors.ts',
-  source('src/domain/errors.ts'),
-  ts.ScriptTarget.Latest,
-);
+
+/** The members of the string union `name` declared in `path`. */
+function unionMembers(path: string, name: string): string[] {
+  const declaration = ts
+    .createSourceFile(path, source(path), ts.ScriptTarget.Latest)
+    .statements.filter(ts.isTypeAliasDeclaration)
+    .find(alias => alias.name.text === name);
+  if (!declaration || !ts.isUnionTypeNode(declaration.type)) {
+    throw new Error(`Expected a string union ${name} in ${path}`);
+  }
+  return declaration.type.types.map(type => {
+    if (!ts.isLiteralTypeNode(type) || !ts.isStringLiteral(type.literal)) {
+      throw new Error(`Expected only strings in ${name}`);
+    }
+    return type.literal.text;
+  });
+}
 
 const methods = contract.statements
   .filter(ts.isInterfaceDeclaration)
@@ -41,19 +53,26 @@ describe('native exports match the bridge contract', () => {
   });
 
   it('preserves the same deliberate error codes from the Rust core', () => {
-    const declaration = errors.statements
-      .filter(ts.isTypeAliasDeclaration)
-      .find(alias => alias.name.text === 'ObscuraErrorCode')!;
-    if (!ts.isUnionTypeNode(declaration.type)) throw new Error('Expected an error-code union');
-    const codes = declaration.type.types.map(type => {
-      if (!ts.isLiteralTypeNode(type) || !ts.isStringLiteral(type.literal)) {
-        throw new Error('Expected a string error code');
-      }
-      return type.literal.text;
-    });
+    const codes = unionMembers('src/domain/errors.ts', 'ObscuraErrorCode');
     const rustErrors = source('core/src/error.rs');
     expect(sorted([...rustErrors.matchAll(/"([A-Z_]+)"/g)].map(match => match[1]))).toEqual(
       sorted(codes),
+    );
+  });
+
+  it.each([
+    ['AuthState', 'src/native/ObscuraModule.ts'],
+    ['ConnectionState', 'src/native/ObscuraModule.ts'],
+    ['ContentKind', 'src/native/ObscuraModule.ts'],
+    ['DeliveryStatus', 'src/domain/chats.ts'],
+    ['FriendStatus', 'src/domain/friends.ts'],
+    ['IdentityVerification', 'src/domain/friends.ts'],
+    ['LoginScenario', 'src/native/ObscuraModule.ts'],
+    ['MediaType', 'src/domain/media.ts'],
+  ])('names each %s as the Rust core does', (name, path) => {
+    const names = source('core/src/js_names.rs').match(new RegExp(`^    ${name} {([^}]*)}`, 'm'));
+    expect(sorted([...names![1].matchAll(/"(\w+)"/g)].map(match => match[1]))).toEqual(
+      sorted(unionMembers(path, name)),
     );
   });
 });

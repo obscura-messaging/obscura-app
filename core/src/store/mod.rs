@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::error::ObscuraError;
 use crate::lifecycle::GenericNotice;
 use crate::store::outbox::Lane;
-use crate::types::{ContentKind, EXPIRE_AFTER_VIEW_MS, MAX_EPHEMERAL_AGE_MS, STORY_MAX_AGE_MS};
+use crate::types::{ClientEvent, EXPIRE_AFTER_VIEW_MS, MAX_EPHEMERAL_AGE_MS, STORY_MAX_AGE_MS};
 
 pub mod content_store;
 pub mod device_store;
@@ -84,13 +84,7 @@ impl Drop for OpenPathGuard {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PostCommitEffect {
-    IdentityChanged(String),
-    FriendsChanged,
-    FriendRequestReceived,
-    ContentReceived(ContentKind),
-    /// What became of an entry this device sent changed.
-    DeliveryChanged(ContentKind),
-    ContentErased(ContentKind),
+    Event(ClientEvent),
     DeliveryOwed(Lane),
     /// Worth telling the user while the app is in the background.
     Notice(GenericNotice),
@@ -110,6 +104,10 @@ impl<'a> DbContext<'a> {
             conn,
             effects: Rc::new(RefCell::new(Vec::new())),
         }
+    }
+
+    pub fn push_event(&self, event: ClientEvent) {
+        self.push_effect(PostCommitEffect::Event(event));
     }
 
     pub fn push_effect(&self, effect: PostCommitEffect) {
@@ -316,7 +314,7 @@ impl DbHandle {
                 ctx.conn.execute(&format!("DELETE FROM {table}"), [])?;
             }
             if existed_friends > 0 {
-                ctx.push_effect(PostCommitEffect::FriendsChanged);
+                ctx.push_event(ClientEvent::FriendsChanged);
             }
             Ok(())
         })

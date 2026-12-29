@@ -3,15 +3,7 @@ import ObscuraCore
 import UserNotifications
 
 private final class NseEventListener: ClientEventListener, @unchecked Sendable {
-    func onConnectionStateChanged(state: ConnectionState) {}
-    func onAuthStateChanged(state: AuthState) {}
-    func onFriendsChanged() {}
-    func onIdentityChanged() {}
-    func onFriendRequestReceived() {}
-    func onContentReceived(kind: ContentKind) {}
-    func onDeliveryChanged(kind: ContentKind) {}
-    func onContentErased(kind: ContentKind) {}
-    func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {}
+    func onEvent(event: ClientEvent) {}
 }
 
 final class NotificationService: UNNotificationServiceExtension {

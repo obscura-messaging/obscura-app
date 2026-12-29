@@ -10,9 +10,9 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import java.io.File
 import uniffi.obscura_core.AccountStorageHost
 import uniffi.obscura_core.AuthState
+import uniffi.obscura_core.ClientEvent
 import uniffi.obscura_core.ClientEventListener
 import uniffi.obscura_core.ConnectionState
-import uniffi.obscura_core.ContentKind
 import uniffi.obscura_core.ObscuraClient
 import uniffi.obscura_core.ObscuraException
 import uniffi.obscura_core.ObscuraLogger
@@ -34,14 +34,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
     val deviceName: String = android.os.Build.MODEL
 
     interface EventSink {
-        fun onConnectionChanged(state: ConnectionState)
-        fun onAuthStateChanged(state: AuthState)
-        fun onFriendsChanged()
-        fun onIdentityChanged()
-        fun onContentReceived(kind: ContentKind)
-        fun onDeliveryChanged(kind: ContentKind)
-        fun onContentErased(kind: ContentKind)
-        fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean)
+        fun onEvent(event: ClientEvent)
         fun onPushToken(token: String)
         fun onAppStateChanged(state: AppState)
     }
@@ -101,46 +94,15 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
     override fun sessionEstablishFailed(reason: String) { Log.w(TAG, "session establish failed: $reason") }
     override fun databaseError(store: String, operation: String, reason: String) { Log.e(TAG, "db error $store.$operation: $reason") }
 
-    override fun onConnectionStateChanged(state: ConnectionState) {
-        sink?.onConnectionChanged(state)
-    }
-
-    override fun onAuthStateChanged(state: AuthState) {
-        sink?.onAuthStateChanged(state)
-    }
-
-    override fun onFriendsChanged() {
-        sink?.onFriendsChanged()
-    }
-
-    override fun onIdentityChanged() {
-        sink?.onIdentityChanged()
-    }
-
-    /** Notices come from [onPushWake]'s drain outcome, not per event. */
-    override fun onFriendRequestReceived() {}
-
-    override fun onContentReceived(kind: ContentKind) {
-        sink?.onContentReceived(kind)
-    }
-
-    override fun onDeliveryChanged(kind: ContentKind) {
-        sink?.onDeliveryChanged(kind)
-    }
-
-    override fun onContentErased(kind: ContentKind) {
-        sink?.onContentErased(kind)
-    }
-
-    override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {
-        sink?.onPeerTypingChanged(peerUserId, isTyping)
+    override fun onEvent(event: ClientEvent) {
+        sink?.onEvent(event)
     }
 
     override fun onClientReplaced(client: ObscuraClient?) {
         this.client = client
         if (client == null) {
-            sink?.onAuthStateChanged(AuthState.LOGGED_OUT)
-            sink?.onConnectionChanged(ConnectionState.DISCONNECTED)
+            onEvent(ClientEvent.AuthStateChanged(AuthState.LOGGED_OUT))
+            onEvent(ClientEvent.ConnectionChanged(ConnectionState.DISCONNECTED))
         }
     }
 
@@ -179,9 +141,9 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
     fun bindEventSink(s: EventSink) {
         sink = s
         s.onAppStateChanged(if (appInForeground) AppState.ACTIVE else AppState.BACKGROUND)
-        s.onAuthStateChanged(client?.authState() ?: AuthState.LOGGED_OUT)
-        s.onConnectionChanged(client?.connectionState() ?: ConnectionState.DISCONNECTED)
-        s.onFriendsChanged()
+        s.onEvent(ClientEvent.AuthStateChanged(client?.authState() ?: AuthState.LOGGED_OUT))
+        s.onEvent(ClientEvent.ConnectionChanged(client?.connectionState() ?: ConnectionState.DISCONNECTED))
+        s.onEvent(ClientEvent.FriendsChanged)
     }
 
     fun unbindEventSink(s: EventSink) {
@@ -195,6 +157,11 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
 
     suspend fun reuseOrCreateClient(username: String): ObscuraClient {
         val fallback = manager.reuseOrReplaceClient(username)
+        return client ?: fallback
+    }
+
+    suspend fun readyClient(): ObscuraClient {
+        val fallback = manager.readyClient()
         return client ?: fallback
     }
 

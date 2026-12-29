@@ -10,7 +10,7 @@ use crate::messaging::messenger::DecryptCommitError;
 use crate::proto::client::{ClientMessage, EncryptedMessage, encrypted_message};
 use crate::proto::server::Envelope;
 use crate::store::{DbContext, PostCommitEffect, content_store, device_store, friend_store};
-use crate::types::{ContentKind, FriendStatus, TypingState};
+use crate::types::{ClientEvent, ContentKind, FriendStatus, TypingState};
 use crate::wire::uuid_codec::uuid_string;
 
 use super::{ObscuraClient, friends};
@@ -263,12 +263,16 @@ fn apply(ctx: &DbContext<'_>, incoming: Incoming, from: &Origin) -> Result<Outco
                 &peer_user_id,
                 viewed_at,
             )? {
-                ctx.push_effect(PostCommitEffect::ContentReceived(ContentKind::Seen));
+                ctx.push_event(ClientEvent::ContentReceived {
+                    kind: ContentKind::Seen,
+                });
             }
         }
         Incoming::Profile(profile) => {
             if content_store::upsert_profile_if_newer(ctx.conn, &profile)? {
-                ctx.push_effect(PostCommitEffect::ContentReceived(ContentKind::Profile));
+                ctx.push_event(ClientEvent::ContentReceived {
+                    kind: ContentKind::Profile,
+                });
             }
         }
         Incoming::Friendship(message) => return apply_friend_message(ctx, message, &from.user_id),
@@ -288,7 +292,7 @@ fn apply(ctx: &DbContext<'_>, incoming: Incoming, from: &Origin) -> Result<Outco
 fn store_entry(ctx: &DbContext<'_>, entry: &Entry) -> Result<(), ObscuraError> {
     if content_store::insert_entry(ctx.conn, entry)?.is_some() {
         let kind = entry.body.kind().content_kind();
-        ctx.push_effect(PostCommitEffect::ContentReceived(kind));
+        ctx.push_event(ClientEvent::ContentReceived { kind });
         if let Some(notice) = GenericNotice::for_content(kind)
             && friend_store::is_accepted(ctx.conn, &entry.author_user_id)?
         {
@@ -310,7 +314,6 @@ fn apply_friend_message(
     match message.decide(status) {
         Ok(FriendAction::AddRequest { username }) => {
             friend_store::add(ctx, user_id, &username, FriendStatus::PendingReceived)?;
-            ctx.push_effect(PostCommitEffect::FriendRequestReceived);
             ctx.push_effect(PostCommitEffect::Notice(GenericNotice::NewFriendRequest));
         }
         Ok(FriendAction::Reciprocate) => friends::accept_in_tx(ctx, user_id)?,

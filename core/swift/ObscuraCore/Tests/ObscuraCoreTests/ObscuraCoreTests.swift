@@ -37,15 +37,7 @@ private final class NoopLogger: ObscuraLogger, @unchecked Sendable {
 }
 
 private final class NoopListener: ClientEventListener, @unchecked Sendable {
-    func onConnectionStateChanged(state: ConnectionState) {}
-    func onAuthStateChanged(state: AuthState) {}
-    func onFriendsChanged() {}
-    func onIdentityChanged() {}
-    func onFriendRequestReceived() {}
-    func onContentReceived(kind: ContentKind) {}
-    func onDeliveryChanged(kind: ContentKind) {}
-    func onContentErased(kind: ContentKind) {}
-    func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {}
+    func onEvent(event: ClientEvent) {}
 }
 
 private final class NoopWebSocketHandle: WebSocketHandle, @unchecked Sendable {

@@ -589,7 +589,7 @@ mod tests {
     use crate::store::content_store;
     use crate::store::device_store::{self, LocalDevice};
     use crate::store::signal_store::SignalStore;
-    use crate::types::{ConnectionState, ContentKind, MAX_EPHEMERAL_AGE_MS};
+    use crate::types::{AuthState, ClientEvent, ConnectionState, MAX_EPHEMERAL_AGE_MS};
 
     struct NoopLogger;
     impl ObscuraLogger for NoopLogger {
@@ -605,15 +605,7 @@ mod tests {
 
     struct NoopEventListener;
     impl ClientEventListener for NoopEventListener {
-        fn on_connection_state_changed(&self, _: ConnectionState) {}
-        fn on_auth_state_changed(&self, _: AuthState) {}
-        fn on_friends_changed(&self) {}
-        fn on_identity_changed(&self) {}
-        fn on_friend_request_received(&self) {}
-        fn on_content_received(&self, _: ContentKind) {}
-        fn on_delivery_changed(&self, _: ContentKind) {}
-        fn on_content_erased(&self, _: ContentKind) {}
-        fn on_peer_typing_changed(&self, _: String, _: bool) {}
+        fn on_event(&self, _: ClientEvent) {}
     }
 
     struct MemorySessionStorage {

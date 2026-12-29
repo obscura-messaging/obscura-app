@@ -5,78 +5,9 @@ import AVFoundation
 import UIKit
 import UserNotifications
 
-private extension ConnectionState {
-    var jsValue: String {
-        switch self {
-        case .disconnected: return "disconnected"
-        case .connecting: return "connecting"
-        case .connected: return "connected"
-        case .reconnecting: return "reconnecting"
-        }
-    }
-}
-
-private extension AuthState {
-    var jsValue: String {
-        switch self {
-        case .loggedOut: return "loggedOut"
-        case .authenticated: return "authenticated"
-        }
-    }
-}
-
-private extension DeliveryStatus {
-    var jsValue: String {
-        switch self {
-        case .sending: return "sending"
-        case .sent: return "sent"
-        case .failed: return "failed"
-        }
-    }
-}
-
-private extension ContentKind {
-    var jsValue: String {
-        switch self {
-        case .directMessage: return "directMessage"
-        case .pix: return "pix"
-        case .seen: return "seen"
-        case .story: return "story"
-        case .profile: return "profile"
-        }
-    }
-}
-
-private extension FriendStatus {
-    var jsValue: String {
-        switch self {
-        case .pendingSent: return "pending_sent"
-        case .pendingReceived: return "pending_received"
-        case .accepted: return "accepted"
-        }
-    }
-}
-
-private extension IdentityVerification {
-    var jsValue: String {
-        switch self {
-        case .unverified: return "unverified"
-        case .verified: return "verified"
-        case .changedSinceVerified: return "changedSinceVerified"
-        }
-    }
-}
-
 private extension MediaType {
     init(wire: String?) {
         self = wire == "video" ? .video : .photo
-    }
-
-    var jsValue: String {
-        switch self {
-        case .photo: return "photo"
-        case .video: return "video"
-        }
     }
 }
 
@@ -104,29 +35,8 @@ final class ObscuraBridge: RCTEventEmitter {
         ObscuraSession.shared.onAppStateChanged = { [weak self] active in
             self?.emit(.appStateChanged, ["state": active ? "active" : "background"])
         }
-        ObscuraSession.shared.onConnectionChanged = { [weak self] state in
-            self?.emit(.connectionChanged, ["state": state.jsValue])
-        }
-        ObscuraSession.shared.onAuthChanged = { [weak self] state in
-            self?.emit(.authStateChanged, ["state": state.jsValue])
-        }
-        ObscuraSession.shared.onFriendsListChanged = { [weak self] in
-            self?.emit(.friendsChanged)
-        }
-        ObscuraSession.shared.onIdentityChangedCallback = { [weak self] in
-            self?.emit(.identityChanged)
-        }
-        ObscuraSession.shared.onContentReceivedCallback = { [weak self] kind in
-            self?.emit(.contentReceived, ["kind": kind.jsValue])
-        }
-        ObscuraSession.shared.onDeliveryChangedCallback = { [weak self] kind in
-            self?.emit(.deliveryChanged, ["kind": kind.jsValue])
-        }
-        ObscuraSession.shared.onContentErasedCallback = { [weak self] kind in
-            self?.emit(.contentErased, ["kind": kind.jsValue])
-        }
-        ObscuraSession.shared.onPeerTypingChangedCallback = { [weak self] peerUserId, isTyping in
-            self?.emit(.typingChanged, ["peerUserId": peerUserId, "typing": isTyping])
+        ObscuraSession.shared.onEvent = { [weak self] event in
+            self?.forward(event)
         }
         ObscuraSession.shared.onPushTokenReceived = { [weak self] token in
             self?.emit(.pushTokenReceived, ["token": token])
@@ -183,6 +93,20 @@ final class ObscuraBridge: RCTEventEmitter {
         sendEvent(withName: "ObscuraEvent", body: body)
     }
 
+    private func forward(_ event: ClientEvent) {
+        switch event {
+        case let .connectionChanged(state): emit(.connectionChanged, ["state": state.jsName()])
+        case let .authStateChanged(state): emit(.authStateChanged, ["state": state.jsName()])
+        case .friendsChanged: emit(.friendsChanged)
+        case .identityChanged: emit(.identityChanged)
+        case let .contentReceived(kind): emit(.contentReceived, ["kind": kind.jsName()])
+        case let .deliveryChanged(kind): emit(.deliveryChanged, ["kind": kind.jsName()])
+        case let .contentErased(kind): emit(.contentErased, ["kind": kind.jsName()])
+        case let .typingChanged(peerUserId, typing):
+            emit(.typingChanged, ["peerUserId": peerUserId, "typing": typing])
+        }
+    }
+
     /// Reject a promise, preferring an `ObscuraError`'s stable `errorCode` over the
     /// per-method `fallbackCode` so JS can branch on *what* failed (e.g. "NOT_PRIMARY")
     /// rather than parse a message. Mirrors Android's `Promise.rejectCore`.
@@ -201,14 +125,9 @@ final class ObscuraBridge: RCTEventEmitter {
     // MARK: - Core event stream -> JS
 
     private func bindEvents(_ client: ObscuraClient?) {
-        guard let client else {
-            emit(.authStateChanged, ["state": "loggedOut"])
-            emit(.connectionChanged, ["state": "disconnected"])
-            return
-        }
-        emit(.authStateChanged, ["state": client.authState().jsValue])
-        emit(.connectionChanged, ["state": client.connectionState().jsValue])
-        emit(.friendsChanged)
+        forward(.authStateChanged(state: client?.authState() ?? .loggedOut))
+        forward(.connectionChanged(state: client?.connectionState() ?? .disconnected))
+        if client != nil { forward(.friendsChanged) }
     }
 
     /// `Friend` -> the `{ userId, username, status, identity }` shape JS expects.
@@ -216,9 +135,9 @@ final class ObscuraBridge: RCTEventEmitter {
         [
             "userId": f.userId,
             "username": f.username,
-            "status": f.status.jsValue,
+            "status": f.status.jsName(),
             "identity": [
-                "verification": f.identity.verification.jsValue,
+                "verification": f.identity.verification.jsName(),
                 "unacknowledgedChange": f.identity.unacknowledgedChange,
             ] as [String: Any],
         ]
@@ -283,12 +202,7 @@ extension ObscuraBridge {
                rejecter reject: @escaping RCTPromiseRejectBlock) {
         authenticate(resolve, reject, "LOGIN_ERROR") {
             let c = try await ObscuraSession.shared.replaceClient(username: username)
-            switch try await c.login(username: username, password: password) {
-            case .existingDevice: return "existingDevice"
-            case .linkRequired: return "linkRequired"
-            case .deviceMismatch: return "deviceMismatch"
-            case .invalidCredentials: return "invalidCredentials"
-            }
+            return try await c.login(username: username, password: password).jsName()
         }
     }
 
@@ -381,7 +295,7 @@ extension ObscuraBridge {
     func getConnectionState(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "GET_CONNECTION_STATE_ERROR") {
             await ObscuraSession.shared.waitForRestore()
-            return ObscuraSession.shared.client?.connectionState().jsValue ?? "disconnected"
+            return (ObscuraSession.shared.client?.connectionState() ?? .disconnected).jsName()
         }
     }
 
@@ -389,7 +303,7 @@ extension ObscuraBridge {
     func getAuthState(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "GET_AUTH_STATE_ERROR") {
             await ObscuraSession.shared.waitForRestore()
-            return ObscuraSession.shared.client?.authState().jsValue ?? "loggedOut"
+            return (ObscuraSession.shared.client?.authState() ?? .loggedOut).jsName()
         }
     }
 
@@ -646,8 +560,8 @@ extension ObscuraBridge {
                 "authorUserId": item.authorUserId,
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
-                "delivery": item.delivery?.jsValue as Any,
-                "mediaType": mediaType.jsValue,
+                "delivery": item.delivery?.jsName() as Any,
+                "mediaType": mediaType.jsName(),
                 "caption": caption as Any,
                 "captionMeta": captionMeta as Any,
                 "displayDuration": displayDuration,
@@ -660,7 +574,7 @@ extension ObscuraBridge {
                 "authorUserId": item.authorUserId,
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
-                "delivery": item.delivery?.jsValue as Any,
+                "delivery": item.delivery?.jsName() as Any,
                 "content": text,
             ]
         }
@@ -672,9 +586,9 @@ extension ObscuraBridge {
             "authorUserId": item.authorUserId,
             "sentAt": Double(item.sentAt),
             "content": item.content,
-            "mediaType": item.mediaType?.jsValue as Any,
+            "mediaType": item.mediaType?.jsName() as Any,
             "captionMeta": item.captionMeta as Any,
-            "delivery": item.delivery?.jsValue as Any,
+            "delivery": item.delivery?.jsName() as Any,
         ]
     }
 
