@@ -6,7 +6,7 @@ use prost::Message as _;
 use crate::auth::AuthManager;
 use crate::error::ObscuraError;
 use crate::messaging::messenger::{Messenger, PeerBundle, parse_peer_bundles, require_consistent};
-use crate::network::api::APIClient;
+use crate::network::session_api::SessionApi;
 use crate::network::transport::ObscuraLogger;
 use crate::proto::client::ClientMessage;
 use crate::proto::server::{SendMessageRequest, SendMessageResponse, send_message_request};
@@ -104,7 +104,7 @@ impl Batch {
 
 #[derive(Clone)]
 pub struct MessageSender {
-    api: APIClient,
+    api: SessionApi,
     messenger: Messenger,
     db: DbHandle,
     logger: Arc<dyn ObscuraLogger>,
@@ -113,7 +113,7 @@ pub struct MessageSender {
 
 impl MessageSender {
     pub fn new(
-        api: APIClient,
+        api: SessionApi,
         messenger: Messenger,
         db: DbHandle,
         logger: Arc<dyn ObscuraLogger>,

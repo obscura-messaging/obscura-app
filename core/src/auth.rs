@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use libsignal_protocol::IdentityKeyPair;
@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 use crate::crypto::prekeys::{self, ProvisioningKeys};
 use crate::error::ObscuraError;
-use crate::network::api::{APIClient, AuthResponse, LinkSession};
+use crate::network::auth_api::{AuthApi, AuthResponse, LinkSession};
 use crate::network::transport::{ObscuraLogger, PersistedSession, SessionStorage};
 use crate::runtime::Clock;
 use crate::store::device_store::{self, LocalDevice};
@@ -120,7 +120,6 @@ struct AuthInnerState {
     generation: u64,
 }
 
-pub type OnRejectedFn = Arc<dyn Fn() + Send + Sync>;
 pub type AuthStateChangedFn = Arc<dyn Fn(AuthState) + Send + Sync>;
 
 pub struct AuthManager {
@@ -129,45 +128,44 @@ pub struct AuthManager {
     device_name: String,
     logger: Arc<dyn ObscuraLogger>,
     on_auth_state_changed: AuthStateChangedFn,
-    on_rejected: OnRejectedFn,
-    api: APIClient,
+    on_rejected: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    api: AuthApi,
     clock: Clock,
     state: Mutex<AuthInnerState>,
 }
 
 impl AuthManager {
-    pub fn new<T>(
+    pub fn new(
         db: DbHandle,
         storage: Arc<dyn SessionStorage>,
         device_name: String,
         logger: Arc<dyn ObscuraLogger>,
         on_auth_state_changed: AuthStateChangedFn,
         clock: Clock,
-        build: impl FnOnce(&Weak<Self>) -> (APIClient, OnRejectedFn, T),
-    ) -> (Arc<Self>, T) {
-        let mut extra = None;
-        let auth = Arc::new_cyclic(|weak| {
-            let (api, on_rejected, aux) = build(weak);
-            extra = Some(aux);
-            Self {
-                db,
-                storage,
-                device_name,
-                logger,
-                on_auth_state_changed,
-                on_rejected,
-                api,
-                clock,
-                state: Mutex::new(AuthInnerState {
-                    phase: SessionPhase::LoggedOut { pending_link: None },
-                    generation: 0,
-                }),
-            }
-        });
-        (auth, extra.expect("initialized in Arc::new_cyclic"))
+        api: AuthApi,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            storage,
+            device_name,
+            logger,
+            on_auth_state_changed,
+            on_rejected: OnceLock::new(),
+            api,
+            clock,
+            state: Mutex::new(AuthInnerState {
+                phase: SessionPhase::LoggedOut { pending_link: None },
+                generation: 0,
+            }),
+        })
     }
 
-    fn api(&self) -> &APIClient {
+    /// Runs `f` when the server ends the session. Set once, by what is built on this session.
+    pub fn on_rejected(&self, f: impl Fn() + Send + Sync + 'static) {
+        assert!(self.on_rejected.set(Box::new(f)).is_ok(), "already set");
+    }
+
+    pub fn api(&self) -> &AuthApi {
         &self.api
     }
 
@@ -227,16 +225,7 @@ impl AuthManager {
                 }
                 e => e,
             })?;
-        self.install(
-            response.clone(),
-            username,
-            keys,
-            &response.device_id,
-            None,
-            true,
-            |_| Ok(()),
-        )
-        .await
+        self.start_primary(response, username, keys).await
     }
 
     pub async fn reset_account<F, Fut>(
@@ -257,16 +246,7 @@ impl AuthManager {
             .reset_account(username, password, &self.device_name, &device_keys)
             .await?;
         before_install().await?;
-        self.install(
-            response.clone(),
-            username,
-            keys,
-            &response.device_id,
-            None,
-            true,
-            |_| Ok(()),
-        )
-        .await
+        self.start_primary(response, username, keys).await
     }
 
     pub async fn take_or_create_link_session(
@@ -352,7 +332,7 @@ impl AuthManager {
                 device_id: local_device_id,
                 username: username.to_owned(),
             },
-            true,
+            SessionPhase::Authenticated,
         )?;
         Ok(LoginScenario::ExistingDevice)
     }
@@ -377,16 +357,28 @@ impl AuthManager {
             .api()
             .provision_device(name, &device_keys, link_session_id)
             .await?;
-        self.install(
-            response,
-            username,
-            keys,
-            primary_device_id,
-            Some(expected_user_id),
-            false,
-            persist,
-        )
-        .await
+        if response.user_id != expected_user_id {
+            return Err(ObscuraError::protocol(
+                "Provisioning returned another account",
+            ));
+        }
+        let credentials = self
+            .install(response, username, keys, primary_device_id, persist)
+            .await?;
+        self.start(credentials, SessionPhase::Provisioning)
+    }
+
+    async fn start_primary(
+        self: &Arc<Self>,
+        response: AuthResponse,
+        username: &str,
+        keys: ProvisioningKeys,
+    ) -> Result<(), ObscuraError> {
+        let device_id = response.device_id.clone();
+        let credentials = self
+            .install(response, username, keys, &device_id, |_| Ok(()))
+            .await?;
+        self.start(credentials, SessionPhase::Authenticated)
     }
 
     pub fn publish_authenticated(&self) {
@@ -411,27 +403,17 @@ impl AuthManager {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn install<F>(
-        self: &Arc<Self>,
+        &self,
         response: AuthResponse,
         username: &str,
         keys: ProvisioningKeys,
         primary_device_id: &str,
-        expected_user_id: Option<&str>,
-        publish_auth: bool,
         persist: F,
-    ) -> Result<(), ObscuraError>
+    ) -> Result<Credentials, ObscuraError>
     where
         F: FnOnce(&mut DbContext<'_>) -> Result<(), ObscuraError> + Send + 'static,
     {
-        if let Some(expected) = expected_user_id
-            && response.user_id != expected
-        {
-            return Err(ObscuraError::protocol(
-                "Provisioning returned another account",
-            ));
-        }
         let user_id = response.user_id.clone();
         let device_id = response.device_id.clone();
         let primary_id = primary_device_id.to_owned();
@@ -450,17 +432,14 @@ impl AuthManager {
             })
             .await?;
 
-        self.start(
-            Credentials {
-                token: response.token,
-                refresh_token: response.refresh_token,
-                expires_at: response.expires_at,
-                user_id: response.user_id,
-                device_id: response.device_id,
-                username: username.to_owned(),
-            },
-            publish_auth,
-        )
+        Ok(Credentials {
+            token: response.token,
+            refresh_token: response.refresh_token,
+            expires_at: response.expires_at,
+            user_id: response.user_id,
+            device_id: response.device_id,
+            username: username.to_owned(),
+        })
     }
 
     async fn new_identity_keys(&self) -> Result<ProvisioningKeys, ObscuraError> {
@@ -500,7 +479,7 @@ impl AuthManager {
             return Ok(false);
         }
 
-        self.start(stored, true)?;
+        self.start(stored, SessionPhase::Authenticated)?;
         Ok(self.ensure_fresh_token().await? != TokenStatus::Rejected)
     }
 
@@ -511,20 +490,20 @@ impl AuthManager {
         }
     }
 
-    pub fn end(
+    pub fn end(&self) -> Result<Option<Credentials>, ObscuraError> {
+        self.end_session(None)
+    }
+
+    /// With `rejected`, only if that session is still the current one. The refresh that calls this
+    /// is that session's own, so it must not be aborted with it.
+    fn end_session(
         &self,
-        expected: Option<&Credentials>,
-        expected_generation: Option<u64>,
+        rejected: Option<(&Credentials, u64)>,
     ) -> Result<Option<Credentials>, ObscuraError> {
         let (previous, notify) = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(exp) = expected
-                && st.phase.credentials() != Some(exp)
-            {
-                return Ok(None);
-            }
-            if let Some(exp_gen) = expected_generation
-                && st.generation != exp_gen
+            if let Some((credentials, generation)) = rejected
+                && (st.phase.credentials() != Some(credentials) || st.generation != generation)
             {
                 return Ok(None);
             }
@@ -536,7 +515,7 @@ impl AuthManager {
                 SessionPhase::LoggedOut { .. } => None,
                 SessionPhase::Provisioning(mut session)
                 | SessionPhase::Authenticated(mut session) => {
-                    if expected.is_some() {
+                    if rejected.is_some() {
                         let _ = session.refresh_in_flight.take();
                     }
                     Some(session.credentials.clone())
@@ -561,6 +540,13 @@ impl AuthManager {
 
     pub async fn ensure_fresh_token(self: &Arc<Self>) -> Result<TokenStatus, ObscuraError> {
         self.refresh_if_needed(false).await
+    }
+
+    pub async fn require_fresh_token(self: &Arc<Self>) -> Result<Credentials, ObscuraError> {
+        if self.ensure_fresh_token().await? == TokenStatus::Rejected {
+            return Err(ObscuraError::NotAuthenticated);
+        }
+        self.require_credentials()
     }
 
     pub async fn refresh(self: &Arc<Self>) -> Result<TokenStatus, ObscuraError> {
@@ -656,8 +642,10 @@ impl AuthManager {
                         ..
                     }
                 ) {
-                    if !matches!(self.end(Some(&current), Some(version)), Ok(None)) {
-                        (self.on_rejected)();
+                    if !matches!(self.end_session(Some((&current, version))), Ok(None))
+                        && let Some(on_rejected) = self.on_rejected.get()
+                    {
+                        on_rejected();
                     }
                     return Ok(if self.credentials().is_none() {
                         TokenStatus::Rejected
@@ -701,7 +689,7 @@ impl AuthManager {
     fn start(
         self: &Arc<Self>,
         new_creds: Credentials,
-        publish_auth: bool,
+        phase: fn(ActiveSession) -> SessionPhase,
     ) -> Result<(), ObscuraError> {
         let notify = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -712,18 +700,13 @@ impl AuthManager {
             let refresh_loop = crate::runtime::spawn(async move {
                 auth.refresh_ahead_of_expiry().await;
             });
-            let active = ActiveSession {
+            st.phase = phase(ActiveSession {
                 credentials: new_creds,
                 refresh_loop,
                 refresh_failures: 0,
                 refresh_in_flight: None,
-            };
-            st.phase = if publish_auth {
-                SessionPhase::Authenticated(active)
-            } else {
-                SessionPhase::Provisioning(active)
-            };
-            publish_auth && !was_authenticated
+            });
+            !was_authenticated && st.phase.auth_state() == AuthState::Authenticated
         };
         if notify {
             (self.on_auth_state_changed)(AuthState::Authenticated);
@@ -820,6 +803,53 @@ fn validate_login(username: &str, password: &str) -> Result<(), ObscuraError> {
 pub fn retry_delay_ms(failures: u32) -> u64 {
     let shift = failures.saturating_sub(1).min(6);
     (5_000u64 << shift).min(300_000)
+}
+
+#[cfg(test)]
+pub(crate) fn signed_in_for_test(http: crate::network::http::HttpClient) -> Arc<AuthManager> {
+    struct NoStorage;
+    impl SessionStorage for NoStorage {
+        fn load(&self) -> Result<Option<PersistedSession>, ObscuraError> {
+            Ok(None)
+        }
+        fn save(&self, _: PersistedSession) -> Result<(), ObscuraError> {
+            Ok(())
+        }
+        fn clear(&self) -> Result<(), ObscuraError> {
+            Ok(())
+        }
+    }
+    struct NoLogger;
+    impl ObscuraLogger for NoLogger {
+        fn log(&self, _: String) {}
+        fn decrypt_failed(&self, _: String) {}
+        fn ack_failed(&self, _: String) {}
+        fn token_refresh_failed(&self, _: i32, _: String) {}
+        fn pre_key_sync_failed(&self, _: String) {}
+        fn identity_changed(&self) {}
+        fn session_establish_failed(&self, _: String) {}
+        fn database_error(&self, _: String, _: String, _: String) {}
+    }
+    let auth = AuthManager::new(
+        DbHandle::open(None, &[], None).unwrap(),
+        Arc::new(NoStorage),
+        "test".to_owned(),
+        Arc::new(NoLogger),
+        Arc::new(|_| {}),
+        Arc::new(crate::runtime::now_ms),
+        AuthApi::new(http),
+    );
+    let credentials = Credentials {
+        token: "tok_test".to_owned(),
+        refresh_token: "refresh_test".to_owned(),
+        expires_at: crate::runtime::now_ms() / 1000 + 3600,
+        user_id: uuid::Uuid::new_v4().to_string(),
+        device_id: uuid::Uuid::new_v4().to_string(),
+        username: "test".to_owned(),
+    };
+    auth.start(credentials, SessionPhase::Authenticated)
+        .unwrap();
+    auth
 }
 
 #[cfg(test)]

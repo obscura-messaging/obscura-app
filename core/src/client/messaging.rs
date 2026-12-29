@@ -215,7 +215,7 @@ impl ObscuraClient {
         if !self.typing.should_send(context_id, state, (self.clock)()) {
             return Ok(());
         }
-        self.require_fresh_token().await?;
+        self.auth.require_fresh_token().await?;
         let msg = ClientMessage {
             timestamp: (self.clock)().max(0) as u64,
             payload: Some(Payload::TypingSignal(TypingSignal {
