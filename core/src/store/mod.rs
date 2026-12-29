@@ -10,6 +10,8 @@ use rusqlite::{Connection, ErrorCode, Row};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::ObscuraError;
+use crate::lifecycle::GenericNotice;
+use crate::store::outbox::Lane;
 use crate::types::{ContentKind, EXPIRE_AFTER_VIEW_MS, MAX_EPHEMERAL_AGE_MS, STORY_MAX_AGE_MS};
 
 pub mod content_store;
@@ -22,7 +24,7 @@ pub mod signal_store;
 
 /// The schema runs on every open, so a new table needs no bump: an existing database gains it.
 /// Bump only for a change an existing database cannot absorb, which forces a reset.
-pub const CORE_SCHEMA_VERSION: i64 = 101;
+pub const CORE_SCHEMA_VERSION: i64 = 102;
 
 static OPEN_DB_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
@@ -88,7 +90,10 @@ pub enum PostCommitEffect {
     ContentReceived(ContentKind),
     /// What became of an entry this device sent changed.
     DeliveryChanged(ContentKind),
-    DeliveryOwed,
+    ContentErased(ContentKind),
+    DeliveryOwed(Lane),
+    /// Worth telling the user while the app is in the background.
+    Notice(GenericNotice),
 }
 
 /// Runs on the database thread, so it must neither block nor call into the platform.
@@ -280,13 +285,22 @@ impl DbHandle {
             .map_err(|_| ObscuraError::storage("Database actor dropped write response"))?
     }
 
-    pub async fn truncate_wal(&self) -> Result<(), ObscuraError> {
-        self.raw(|conn| truncate_wal_on_conn(conn)).await
+    /// Returns free pages to the file system, and leaves nothing in the WAL.
+    pub async fn compact(&self) -> Result<(), ObscuraError> {
+        self.raw(|conn| {
+            // Frees one page per row.
+            let mut vacuum = conn.prepare("PRAGMA incremental_vacuum")?;
+            let mut pages = vacuum.query([])?;
+            while pages.next()?.is_some() {}
+            truncate_wal_on_conn(conn)
+        })
+        .await
     }
 
     pub async fn wipe_all(&self) -> Result<(), ObscuraError> {
         self.write_tx(|ctx| {
-            ctx.conn.execute_batch("PRAGMA secure_delete = ON;")?;
+            ctx.conn
+                .execute_batch("PRAGMA secure_delete = ON; PRAGMA defer_foreign_keys = ON;")?;
             let existed_friends: i64 =
                 ctx.conn
                     .query_row("SELECT count(*) FROM friends", [], |r| r.get(0))?;
@@ -307,7 +321,7 @@ impl DbHandle {
             Ok(())
         })
         .await?;
-        self.truncate_wal().await
+        self.compact().await
     }
 
     pub fn signal_shutdown(&self) {
@@ -418,8 +432,10 @@ fn init_connection(path: Option<&str>, key: &[u8]) -> Result<Connection, Obscura
                 });
             }
 
+            // auto_vacuum only takes effect ahead of the first write, which journal_mode makes.
             conn.execute_batch(&format!(
-                "PRAGMA journal_mode = WAL;
+                "PRAGMA auto_vacuum = INCREMENTAL;
+                 PRAGMA journal_mode = WAL;
                  PRAGMA synchronous = FULL;
                  PRAGMA secure_delete = ON;
                  PRAGMA foreign_keys = ON;
@@ -559,6 +575,17 @@ CREATE TABLE IF NOT EXISTS processed_envelopes (
 
 CREATE INDEX IF NOT EXISTS processed_envelopes_received_at ON processed_envelopes(received_at);
 
+-- Either waits to be uploaded, holding what to upload, or is on the server.
+CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT NOT NULL PRIMARY KEY,
+    server_id TEXT,
+    content_key BLOB NOT NULL,
+    nonce BLOB NOT NULL,
+    media_type TEXT NOT NULL,
+    ciphertext BLOB,
+    CHECK ((server_id IS NULL) = (ciphertext IS NOT NULL))
+) STRICT;
+
 -- Authors choose wire ids, so one is unique only among its author's entries.
 CREATE TABLE IF NOT EXISTS entries (
     id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
@@ -576,24 +603,19 @@ CREATE TABLE IF NOT EXISTS entries (
     content TEXT,
     caption_meta TEXT,
     display_duration INTEGER,
-    media_ref TEXT,
-    content_key BLOB,
-    nonce BLOB,
-    media_type TEXT,
+    attachment_id TEXT REFERENCES attachments(id),
     UNIQUE (author_user_id, wire_id),
     CHECK ((kind = 'story') = (peer_user_id IS NULL)),
     CHECK (kind != 'story' OR viewed_at IS NULL),
     CHECK (kind = 'pix' OR content IS NOT NULL),
     CHECK (kind != 'message' OR caption_meta IS NULL),
     CHECK ((kind = 'pix') = (display_duration IS NOT NULL)),
-    CHECK (CASE kind WHEN 'message' THEN media_ref IS NULL
-                     WHEN 'pix' THEN media_ref IS NOT NULL ELSE TRUE END),
-    CHECK ((media_ref IS NULL) = (content_key IS NULL)
-       AND (media_ref IS NULL) = (nonce IS NULL)
-       AND (media_ref IS NULL) = (media_type IS NULL))
+    CHECK (CASE kind WHEN 'message' THEN attachment_id IS NULL
+                     WHEN 'pix' THEN attachment_id IS NOT NULL ELSE TRUE END)
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS entries_expires_at ON entries(expires_at);
+CREATE INDEX IF NOT EXISTS entries_attachment_id ON entries(attachment_id);
 
 -- Stops a late copy of an erased entry from bringing it back.
 CREATE TABLE IF NOT EXISTS erased_entries (
@@ -601,10 +623,6 @@ CREATE TABLE IF NOT EXISTS erased_entries (
     wire_id TEXT NOT NULL,
     erased_at INTEGER NOT NULL,
     PRIMARY KEY (author_user_id, wire_id)
-) STRICT, WITHOUT ROWID;
-
-CREATE TABLE IF NOT EXISTS pending_media_purges (
-    media_ref TEXT NOT NULL PRIMARY KEY
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS profiles (
@@ -641,6 +659,11 @@ CREATE TABLE IF NOT EXISTS owed_facts (
     fact TEXT NOT NULL CHECK (fact IN ('friendship', 'friend_list', 'profile')),
     recipient_user_id TEXT NOT NULL,
     UNIQUE (fact, recipient_user_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS owed_push_token (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    token TEXT NOT NULL
 ) STRICT;
 "
     )

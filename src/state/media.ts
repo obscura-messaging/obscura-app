@@ -64,9 +64,9 @@ const PHOTO_MAX_DIMENSION = 1080;
 const PHOTO_QUALITY = 80;
 
 /**
- * Upload a capture once, send it as a pix to each recipient and optionally post it as a story.
- * The core delivers them from there. Temp files are deleted only once everything is stored, so a
- * failed upload can be retried without reshooting.
+ * Send a capture as a pix to each recipient and optionally post it as a story. The core stores its
+ * own copy and delivers from there, so the temp files are then deleted; until then they are kept,
+ * so a failure can be retried without reshooting.
  */
 export async function sendCapture(
   capture: Capture,
@@ -75,7 +75,7 @@ export async function sendCapture(
 ): Promise<void> {
   const { path, mediaType, caption, captionMeta, displayDuration } = capture;
   // Photos are re-encoded natively, which drops the camera's EXIF (location, device). A failed
-  // resize fails the send rather than uploading the original file with that metadata.
+  // resize fails the send rather than sending the original file with that metadata.
   const resized =
     mediaType === 'photo'
       ? await Obscura.resizeImage(path, PHOTO_MAX_DIMENSION, PHOTO_QUALITY)

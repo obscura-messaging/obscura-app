@@ -52,6 +52,14 @@ private final class IosAccountStorageHost: AccountStorageHost, @unchecked Sendab
         DatabaseSecret.delete(userId: account, accessGroup: SharedContainer.keychainAccessGroup)
     }
 
+    func storedAccounts() -> [String] {
+        let accounts = (try? FileManager.default.contentsOfDirectory(atPath: Self.baseDir.path)) ?? []
+        return accounts.filter {
+            let database = Self.baseDir.appendingPathComponent($0).appendingPathComponent("obscura.sqlite")
+            return FileManager.default.fileExists(atPath: database.path)
+        }
+    }
+
     func onDatabaseOpened(path: String) {
         try? FileManager.default.setAttributes(Self.protection, ofItemAtPath: path)
     }
@@ -116,6 +124,7 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
     var onIdentityChangedCallback: (() -> Void)?
     var onContentReceivedCallback: ((ContentKind) -> Void)?
     var onDeliveryChangedCallback: ((ContentKind) -> Void)?
+    var onContentErasedCallback: ((ContentKind) -> Void)?
     var onPeerTypingChangedCallback: ((String, Bool) -> Void)?
     var onAppStateChanged: ((Bool) -> Void)?
     private(set) var pendingPushToken: String?
@@ -218,6 +227,10 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
 
     nonisolated func onDeliveryChanged(kind: ContentKind) {
         Task { @MainActor in self.onDeliveryChangedCallback?(kind) }
+    }
+
+    nonisolated func onContentErased(kind: ContentKind) {
+        Task { @MainActor in self.onContentErasedCallback?(kind) }
     }
 
     nonisolated func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {

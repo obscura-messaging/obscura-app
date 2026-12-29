@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 
 describe('sendCapture', () => {
-  it('uploads once, sends a pix per recipient and a story, then deletes the capture', async () => {
+  it('sends a pix per recipient and a story in one call, then deletes the capture', async () => {
     await sendCapture(CAPTURE, [BOB, CAROL], true);
 
     expect(bridge.__calls.filter(c => c === 'sendCapture')).toHaveLength(1);
@@ -92,10 +92,12 @@ describe('sendCapture', () => {
     expect(useStore.getState().stories).toHaveLength(1);
   });
 
-  it('rejects and keeps the capture when the upload fails', async () => {
-    bridge.__failNext('sendCapture', 'HTTP_ERROR');
+  it('rejects and keeps the capture when it could not be stored', async () => {
+    bridge.__failNext('sendCapture', 'STORAGE_ERROR');
 
-    await expect(sendCapture(CAPTURE, [BOB], true)).rejects.toMatchObject({ code: 'HTTP_ERROR' });
+    await expect(sendCapture(CAPTURE, [BOB], true)).rejects.toMatchObject({
+      code: 'STORAGE_ERROR',
+    });
     expect(bridge.deletedFiles).not.toContain(CAPTURE.path);
   });
 
@@ -127,7 +129,7 @@ describe('sendCapture', () => {
     expect(bridge.__calls.filter(c => c === 'downloadAttachment')).toHaveLength(1);
   });
 
-  it('fails the send and keeps the capture when resizeImage fails, never uploading the original', async () => {
+  it('fails the send and keeps the capture when resizeImage fails, never sending the original', async () => {
     bridge.__failNext('resizeImage', 'RESIZE_ERROR');
 
     await expect(sendCapture(CAPTURE, [BOB], true)).rejects.toMatchObject({ code: 'RESIZE_ERROR' });

@@ -94,7 +94,7 @@ describe('pendingFriendSubtitle, removeFriendPrompt, sendingMessage & sendButton
     });
     expect(removeFriendPrompt(BOB)).toEqual({
       title: 'Remove bob?',
-      body: 'You will no longer be friends with this user.',
+      body: 'This also deletes your chat on your devices.',
       actionLabel: 'Remove',
     });
   });

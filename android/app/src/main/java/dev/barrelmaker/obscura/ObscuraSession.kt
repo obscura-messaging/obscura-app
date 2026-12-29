@@ -40,6 +40,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
         fun onIdentityChanged()
         fun onContentReceived(kind: ContentKind)
         fun onDeliveryChanged(kind: ContentKind)
+        fun onContentErased(kind: ContentKind)
         fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean)
         fun onPushToken(token: String)
         fun onAppStateChanged(state: AppState)
@@ -66,6 +67,11 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
         override fun discardAccountStorage(account: String) {
             LocalKeystore.discardDatabase(context, account, dbName(account))
         }
+
+        override fun storedAccounts(): List<String> =
+            context.databaseList()
+                .filter { it.startsWith("obscura_") && it.endsWith(".db") }
+                .map { it.removePrefix("obscura_").removeSuffix(".db") }
 
         override fun onDatabaseOpened(path: String) = Unit
     }
@@ -120,6 +126,10 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
 
     override fun onDeliveryChanged(kind: ContentKind) {
         sink?.onDeliveryChanged(kind)
+    }
+
+    override fun onContentErased(kind: ContentKind) {
+        sink?.onContentErased(kind)
     }
 
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {

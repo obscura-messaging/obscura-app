@@ -105,7 +105,8 @@ impl EntryBody {
 }
 
 impl Entry {
-    pub fn to_client_message(&self) -> ClientMessage {
+    /// `None` until its attachment is uploaded.
+    pub fn to_client_message(&self) -> Option<ClientMessage> {
         let id = self.wire_id.clone();
         let payload = match self.body.clone() {
             EntryBody::Message {
@@ -125,7 +126,7 @@ impl Entry {
             } => Payload::Pix(PixMessage {
                 id,
                 peer_user_id,
-                attachment: Some(attachment.to_proto()),
+                attachment: Some(attachment.to_proto()?),
                 caption: caption.unwrap_or_default(),
                 caption_meta: caption_meta.unwrap_or_default(),
                 display_duration_secs: display_duration.max(0) as u32,
@@ -137,14 +138,17 @@ impl Entry {
             } => Payload::Story(StoryPost {
                 id,
                 content,
-                attachment: attachment.as_ref().map(StoredAttachment::to_proto),
+                attachment: match attachment {
+                    Some(attachment) => Some(attachment.to_proto()?),
+                    None => None,
+                },
                 caption_meta: caption_meta.unwrap_or_default(),
             }),
         };
-        ClientMessage {
+        Some(ClientMessage {
             timestamp: self.sent_at.max(0) as u64,
             payload: Some(payload),
-        }
+        })
     }
 
     pub fn from_message_record(record: StoredMessageRecord, now_ms: i64) -> Option<Self> {
@@ -191,11 +195,12 @@ impl Entry {
         })
     }
 
-    pub fn into_record(self) -> EntryRecord {
+    /// `None` until its attachment is uploaded.
+    pub fn into_record(self) -> Option<EntryRecord> {
         let (id, author_user_id) = (self.wire_id, self.author_user_id);
         let sent_at = self.sent_at.max(0) as u64;
         let kind = self.body.kind().as_str().to_owned();
-        match self.body {
+        Some(match self.body {
             EntryBody::Message {
                 peer_user_id,
                 viewed_at,
@@ -225,7 +230,7 @@ impl Entry {
                 sent_at,
                 viewed_at: viewed_at.unwrap_or(0).max(0) as u64,
                 content: String::new(),
-                attachment: Some(attachment.to_proto()),
+                attachment: Some(attachment.to_proto()?),
                 caption: caption.unwrap_or_default(),
                 caption_meta: caption_meta.unwrap_or_default(),
                 display_duration_secs: display_duration.max(0) as u32,
@@ -239,10 +244,13 @@ impl Entry {
                 author_user_id,
                 sent_at,
                 content,
-                attachment: attachment.as_ref().map(StoredAttachment::to_proto),
+                attachment: match attachment {
+                    Some(attachment) => Some(attachment.to_proto()?),
+                    None => None,
+                },
                 caption_meta: caption_meta.unwrap_or_default(),
             }),
-        }
+        })
     }
 }
 

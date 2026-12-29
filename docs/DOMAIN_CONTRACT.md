@@ -25,7 +25,9 @@ Any authenticated account can deliver an envelope to any device.
   first message race on the wire). Gating permanent drops on current
   friend-graph state would silently lose real mail. Instead, the core persists
   authenticated domain records and friend-graph filtering happens at
-  projection/render time in `src/domain/`.
+  projection/render time in `src/domain/`. Only friends cause a notification,
+  so someone removed is received, acknowledged and left to expire unseen, unless
+  they are added again first.
 
 ## Why profile merge and local writes are monotonic
 
@@ -49,7 +51,7 @@ Peer clocks can skew up to the core's 60 s clamp:
   or far-future-dating expiry.
 - **Independent local expiry + tombstones:** Syncing delete messages would leak
   timing metadata and fail whenever a device is offline. Instead, every device
-  runs the same expiry clock locally (`sweepExpired`) and records a tombstone
+  runs the same expiry clock locally and records a tombstone
   before erasing, preventing a delayed self-sync or replayed envelope from
   resurrecting expired content.
 - **Domain projection before presentation:** Presentation components never render

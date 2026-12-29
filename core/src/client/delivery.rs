@@ -7,7 +7,8 @@ use tokio::task::JoinHandle;
 
 use crate::auth::Credentials;
 use crate::error::ObscuraError;
-use crate::store::outbox::{self, Outcome, Outgoing, Owed};
+use crate::store::content_store;
+use crate::store::outbox::{self, Lane, Outcome, Outgoing, Owed, OwedToServer};
 use crate::types::ConnectionState;
 use crate::wire::codec;
 
@@ -30,27 +31,45 @@ impl Passes {
     }
 }
 
-/// Wakes and awaits the client's one delivery worker.
-pub(super) struct Delivery {
+/// Wakes and awaits the one worker of a lane.
+#[derive(Default)]
+struct Worker {
     passes: watch::Sender<Passes>,
     /// The pass under way. Interrupted, what it has not sent stays owed.
-    pub(super) pass: Interruptible,
+    pass: Interruptible,
+}
+
+pub(super) struct Delivery {
+    devices: Worker,
+    server: Worker,
     retry_base_ms: AtomicU64,
 }
 
 impl Default for Delivery {
     fn default() -> Self {
         Self {
-            passes: watch::Sender::default(),
-            pass: Interruptible::default(),
+            devices: Worker::default(),
+            server: Worker::default(),
             retry_base_ms: AtomicU64::new(RETRY_BASE_MS),
         }
     }
 }
 
 impl Delivery {
-    pub(super) fn wake(&self) {
-        self.passes.send_modify(|p| p.requested += 1);
+    fn worker(&self, lane: Lane) -> &Worker {
+        match lane {
+            Lane::Devices => &self.devices,
+            Lane::Server => &self.server,
+        }
+    }
+
+    pub(super) fn wake(&self, lane: Lane) {
+        self.worker(lane).passes.send_modify(|p| p.requested += 1);
+    }
+
+    pub(super) async fn interrupt(&self) {
+        self.server.pass.interrupt().await;
+        self.devices.pass.interrupt().await;
     }
 
     fn retry_delay(&self, failures: u32) -> Duration {
@@ -60,9 +79,14 @@ impl Delivery {
 
     /// Runs a pass per wake, and repeats failed ones with backoff while connected; connecting
     /// wakes it otherwise.
-    pub(super) fn spawn_worker(self: Arc<Self>, client: Weak<ObscuraClient>) -> JoinHandle<()> {
+    pub(super) fn spawn_worker(
+        self: Arc<Self>,
+        lane: Lane,
+        client: Weak<ObscuraClient>,
+    ) -> JoinHandle<()> {
         crate::runtime::spawn(async move {
-            let mut passes = self.passes.subscribe();
+            let worker = self.worker(lane);
+            let mut passes = worker.passes.subscribe();
             let mut failures = 0;
             let mut stuck_at = None;
             loop {
@@ -81,7 +105,7 @@ impl Delivery {
                         failures = 0;
                         continue;
                     }
-                    self.wake();
+                    self.wake(lane);
                 } else {
                     failures = 0;
                     let _ = passes.wait_for(Passes::pending).await;
@@ -90,15 +114,21 @@ impl Delivery {
                 let Some(client) = client.upgrade() else {
                     return;
                 };
-                failures = match client.delivery_pass(&mut stuck_at).await {
+                failures = match client.delivery_pass(lane, &mut stuck_at).await {
                     Next::Retry => failures + 1,
                     Next::AwaitWake => 0,
                 };
                 drop(client);
-                self.passes.send_modify(|p| p.finished = requested);
+                worker.passes.send_modify(|p| p.finished = requested);
             }
         })
     }
+}
+
+#[derive(PartialEq)]
+enum Job {
+    Devices(Owed),
+    Server(OwedToServer),
 }
 
 enum Next {
@@ -141,8 +171,14 @@ impl ObscuraClient {
     /// Waits up to `limit` for the deliveries already under way or due now. Rows waiting for a
     /// retry or a connection do not hold it up.
     pub async fn wait_for_delivery(&self, limit: Duration) {
-        let mut passes = self.delivery.passes.subscribe();
-        let _ = tokio::time::timeout(limit, passes.wait_for(|p| !p.pending())).await;
+        let _ = tokio::time::timeout(limit, async {
+            // In this order, as an upload that gets through wakes the other lane.
+            for lane in [Lane::Server, Lane::Devices] {
+                let mut passes = self.delivery.worker(lane).passes.subscribe();
+                let _ = passes.wait_for(|p| !p.pending()).await;
+            }
+        })
+        .await;
     }
 
     pub fn set_delivery_retry_base(&self, base: Duration) {
@@ -151,14 +187,15 @@ impl ObscuraClient {
             .store(base.as_millis() as u64, Ordering::Relaxed);
     }
 
-    async fn delivery_pass(&self, stuck_at: &mut Option<Owed>) -> Next {
+    async fn delivery_pass(&self, lane: Lane, stuck_at: &mut Option<Job>) -> Next {
         let pass = self
             .delivery
+            .worker(lane)
             .pass
             .run(async {
                 let session = self.auth.generation();
                 let own = self.auth.require_credentials()?;
-                self.deliver_owed(&own, session, stuck_at).await
+                self.deliver_owed(lane, &own, session, stuck_at).await
             })
             .await;
         match pass {
@@ -175,37 +212,102 @@ impl ObscuraClient {
     /// where it stopped, so the next one starts with what is behind it.
     async fn deliver_owed(
         &self,
+        lane: Lane,
         own: &Credentials,
         session: u64,
-        stuck_at: &mut Option<Owed>,
+        stuck_at: &mut Option<Job>,
     ) -> Result<Next, ObscuraError> {
         let now = (self.clock)();
-        let mut all_owed = self
+        let mut jobs: Vec<Job> = self
             .db
-            .read(move |conn| outbox::all_owed(conn, now))
+            .read(move |conn| {
+                Ok(match lane {
+                    Lane::Devices => outbox::all_owed(conn, now)?
+                        .into_iter()
+                        .map(Job::Devices)
+                        .collect(),
+                    Lane::Server => outbox::all_owed_to_server(conn, now)?
+                        .into_iter()
+                        .map(Job::Server)
+                        .collect(),
+                })
+            })
             .await?;
         if let Some(stuck) = stuck_at.take()
-            && let Some(i) = all_owed.iter().position(|s| *s == stuck)
+            && let Some(i) = jobs.iter().position(|j| *j == stuck)
         {
-            all_owed.rotate_left(i + 1);
+            jobs.rotate_left(i + 1);
         }
         let mut next = Next::AwaitWake;
-        for owed in all_owed {
+        for job in jobs {
             self.require_fresh_token().await?;
             if self.auth.generation() != session {
                 return Ok(Next::AwaitWake);
             }
-            match self.deliver(own, &owed).await? {
+            let failure = match &job {
+                Job::Devices(owed) => self.deliver(own, owed).await?,
+                Job::Server(owed) => self.deliver_to_server(owed).await?,
+            };
+            match failure {
                 None | Some(Failure::Refused) => {}
                 Some(Failure::Transient) => next = Next::Retry,
                 Some(Failure::Unreachable) => {
-                    *stuck_at = Some(owed);
+                    *stuck_at = Some(job);
                     return Ok(Next::Retry);
                 }
                 Some(Failure::SignedOut) => return Ok(Next::AwaitWake),
             }
         }
         Ok(next)
+    }
+
+    async fn deliver_to_server(
+        &self,
+        owed: &OwedToServer,
+    ) -> Result<Option<Failure>, ObscuraError> {
+        let result = match owed {
+            OwedToServer::PushToken(token) => self.send_push_token(token).await,
+            OwedToServer::Upload { attachment_id } => self.upload(attachment_id).await,
+        };
+        let Err(e) = result else {
+            return Ok(None);
+        };
+        self.log(format!("DELIVERY to the server failed: {e}"));
+        let failure = Failure::from(&e);
+        if failure == Failure::Refused
+            && let OwedToServer::Upload { attachment_id } = owed.clone()
+        {
+            self.db
+                .write_tx(move |ctx| outbox::refuse_upload(ctx, &attachment_id))
+                .await?;
+        }
+        Ok(Some(failure))
+    }
+
+    async fn send_push_token(&self, token: &str) -> Result<(), ObscuraError> {
+        self.api
+            .register_push_token(token, self.push_platform)
+            .await?;
+        let token = token.to_owned();
+        self.db
+            .write_tx(move |ctx| outbox::settle_push_token(ctx.conn, &token))
+            .await
+    }
+
+    async fn upload(&self, attachment_id: &str) -> Result<(), ObscuraError> {
+        let id = attachment_id.to_owned();
+        let ciphertext = self
+            .db
+            .read(move |conn| content_store::get_ciphertext(conn, &id))
+            .await?;
+        let Some(ciphertext) = ciphertext else {
+            return Ok(());
+        };
+        let server_id = self.api.upload_attachment(ciphertext).await?;
+        let id = attachment_id.to_owned();
+        self.db
+            .write_tx(move |ctx| outbox::settle_upload(ctx, &id, &server_id))
+            .await
     }
 
     /// Sends one message and records what became of it. Own devices never raise a push, so an

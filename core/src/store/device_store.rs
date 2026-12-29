@@ -96,11 +96,6 @@ pub fn remove(conn: &Connection, user_id: &str, device_ids: &[String]) -> Result
     Ok(())
 }
 
-pub fn remove_by_user(conn: &Connection, user_id: &str) -> Result<(), ObscuraError> {
-    conn.execute("DELETE FROM devices WHERE user_id = ?1", params![user_id])?;
-    Ok(())
-}
-
 pub fn devices_of(conn: &Connection, user_id: &str) -> Result<Vec<String>, ObscuraError> {
     let mut stmt =
         conn.prepare("SELECT device_id FROM devices WHERE user_id = ?1 ORDER BY device_id")?;

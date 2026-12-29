@@ -5,6 +5,7 @@ use prost::Message as _;
 use crate::crypto::prekeys;
 use crate::entry::{Entry, EntryBody, non_blank};
 use crate::error::ObscuraError;
+use crate::lifecycle::GenericNotice;
 use crate::messaging::messenger::DecryptCommitError;
 use crate::proto::client::{
     self, ClientMessage, EncryptedMessage, client_message::Payload, encrypted_message,
@@ -356,9 +357,13 @@ fn store_decrypted_in_tx(
                 body,
             };
             if content_store::insert_entry(ctx.conn, &entry)?.is_some() {
-                ctx.push_effect(PostCommitEffect::ContentReceived(
-                    entry.body.kind().content_kind(),
-                ));
+                let kind = entry.body.kind().content_kind();
+                ctx.push_effect(PostCommitEffect::ContentReceived(kind));
+                if let Some(notice) = GenericNotice::for_content(kind)
+                    && friend_store::is_accepted(ctx.conn, sender_user_id)?
+                {
+                    ctx.push_effect(PostCommitEffect::Notice(notice));
+                }
             }
             Ok((None, logs))
         }
@@ -369,6 +374,7 @@ fn store_decrypted_in_tx(
                 sender_user_id,
                 sender_device_id,
                 self_user_id,
+                now_ms,
                 &mut logs,
             )?;
             Ok((None, logs))
@@ -401,6 +407,7 @@ fn apply_friend_message_in_tx(
     sender_user_id: &str,
     sender_device_id: &str,
     self_user_id: Option<&str>,
+    now_ms: i64,
     logs: &mut Vec<String>,
 ) -> Result<(), ObscuraError> {
     let local = device_store::get_local(ctx.conn)?;
@@ -412,6 +419,7 @@ fn apply_friend_message_in_tx(
             sender_user_id,
             sender_device_id,
             self_user_id,
+            now_ms,
             logs,
         );
     }
@@ -432,6 +440,7 @@ fn apply_friend_message_in_tx(
                 FriendStatus::PendingReceived,
             )?;
             ctx.push_effect(PostCommitEffect::FriendRequestReceived);
+            ctx.push_effect(PostCommitEffect::Notice(GenericNotice::NewFriendRequest));
         }
         (
             Some(Payload::FriendRequest(_)),
@@ -451,6 +460,7 @@ fn apply_friend_message_in_tx(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_friend_list_sync_in_tx(
     ctx: &mut DbContext<'_>,
     sync: &client::FriendListSync,
@@ -458,6 +468,7 @@ fn apply_friend_list_sync_in_tx(
     sender_user_id: &str,
     sender_device_id: &str,
     self_user_id: Option<&str>,
+    now_ms: i64,
     logs: &mut Vec<String>,
 ) -> Result<(), ObscuraError> {
     let current_version = friend_store::version(ctx.conn)?;
@@ -488,6 +499,7 @@ fn apply_friend_list_sync_in_tx(
             version: sync.version,
             friends: decoded_friends.unwrap_or_default(),
         },
+        now_ms,
     )
 }
 

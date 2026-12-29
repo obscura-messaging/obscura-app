@@ -41,6 +41,7 @@ private enum class BridgeEvent(val type: String) {
     IDENTITY_CHANGED("identityChanged"),
     CONTENT_RECEIVED("contentReceived"),
     DELIVERY_CHANGED("deliveryChanged"),
+    CONTENT_ERASED("contentErased"),
     TYPING_CHANGED("typingChanged"),
     PUSH_TOKEN_RECEIVED("pushTokenReceived"),
 }
@@ -177,6 +178,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             emit(BridgeEvent.CONTENT_RECEIVED) { putString("kind", kind.toJsString()) }
         override fun onDeliveryChanged(kind: ContentKind) =
             emit(BridgeEvent.DELIVERY_CHANGED) { putString("kind", kind.toJsString()) }
+        override fun onContentErased(kind: ContentKind) =
+            emit(BridgeEvent.CONTENT_ERASED) { putString("kind", kind.toJsString()) }
         override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) =
             emit(BridgeEvent.TYPING_CHANGED) {
                 putString("peerUserId", peerUserId)
@@ -194,11 +197,12 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     init {
         instance = this
         ObscuraSession.bindEventSink(eventSink)
-        if (didSweepProcessedCache.compareAndSet(false, true)) {
-            val processedDir = File(reactApplicationContext.cacheDir, AppFiles.PROCESSED_DIR_NAME).absolutePath
+        // Captures and resized photos left by a process that died before sending or discarding them.
+        if (didSweepTempFiles.compareAndSet(false, true)) {
+            val tempDir = reactApplicationContext.cacheDir.absolutePath
             scope.launch(Dispatchers.IO) {
                 runCatching {
-                    uniffi.obscura_core.sweepProcessedCache(processedDir, 3600UL)
+                    uniffi.obscura_core.sweepTempFiles(tempDir, 3600UL)
                 }
             }
         }
@@ -206,7 +210,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
 
     companion object {
         @Volatile private var instance: ObscuraBridgeModule? = null
-        private val didSweepProcessedCache = AtomicBoolean(false)
+        private val didSweepTempFiles = AtomicBoolean(false)
         const val PUSH_PERMISSION_REQUEST_CODE = 42
         /**
          * Called from [MainActivity.onNewIntent] when a deep-link intent arrives
@@ -920,15 +924,6 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         promise.settle("UPDATE_PROFILE_ERROR") {
             requireClient().updateProfile(displayName, bio)
             null
-        }
-    }
-
-    @ReactMethod
-    fun sweepExpired(promise: Promise) {
-        promise.settle("SWEEP_EXPIRED_ERROR") {
-            Arguments.createArray().apply {
-                for (kind in requireClient().sweepExpired()) pushString(kind.toJsString())
-            }
         }
     }
 

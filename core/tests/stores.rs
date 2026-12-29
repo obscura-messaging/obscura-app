@@ -8,7 +8,7 @@ use libsignal_protocol::{
     message_decrypt, message_encrypt, process_prekey_bundle,
 };
 use obscura_core::crypto::{attachment, prekeys};
-use obscura_core::entry::{Entry, EntryBody, StoredEntry};
+use obscura_core::entry::{Entry, EntryBody};
 use obscura_core::error::ObscuraError;
 use obscura_core::store::signal_store::{
     ARCHIVE_AGE_MS, MIN_ONE_TIME_KEPT, STALE_ONE_TIME_AGE_MS, SignalStore, address_for,
@@ -18,10 +18,10 @@ use obscura_core::store::{
     device_store::{self, LocalDevice},
     friend_store::{self, FriendList},
     history_sync, identity_store,
-    outbox::{self, Fact, Outcome, Outgoing, Owed},
+    outbox::{self, Fact, Lane, Outcome, Outgoing, Owed},
 };
 use obscura_core::types::{
-    ContentKind, DeliveryStatus, Friend, FriendIdentity, FriendStatus, IdentityVerification,
+    DeliveryStatus, Friend, FriendIdentity, FriendStatus, IdentityVerification,
     MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem, STORY_MAX_AGE_MS, StoredAttachment,
 };
 
@@ -516,6 +516,7 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
                     viewed_at: Some(2_000),
                     attachment: StoredAttachment {
                         id: "att_exp".to_owned(),
+                        server_id: Some("server_att".to_owned()),
                         content_key: vec![1u8; 32],
                         nonce: vec![2u8; 12],
                         media_type: MediaType::Photo,
@@ -548,16 +549,11 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
         .read(|conn| Ok(history_sync::export_snapshot(conn, 3_000)?.unwrap()))
         .await
         .unwrap();
-    let entries = db
-        .read(|conn| content_store::get_entries(conn, 3_000))
-        .await
-        .unwrap();
     let db2 = DbHandle::open(None, &[], None).unwrap();
     db2.write_tx(move |ctx| {
-        history_sync::import_snapshot(ctx.conn, snapshot, 3_000)?;
-        let copied = content_store::get_entries(ctx.conn, 3_000)?;
-        let bare = |all: &[StoredEntry]| all.iter().map(|e| e.entry.clone()).collect::<Vec<_>>();
-        assert_eq!(bare(&copied), bare(&entries));
+        history_sync::import_snapshot(ctx.conn, snapshot.clone(), 3_000)?;
+        let copied = history_sync::export_snapshot(ctx.conn, 3_000)?;
+        assert_eq!(copied, Some(snapshot));
         assert_eq!(
             content_store::get_conversation_items(ctx.conn, 3_000)?.len(),
             2
@@ -572,25 +568,14 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
 
     // Sweep expired at a future timestamp
     let sweep_time = 100_000_000_000i64;
-    let outcome = db
-        .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx.conn, sweep_time))
+    let unused = db
+        .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx, sweep_time))
         .await
         .unwrap();
-    assert_eq!(
-        outcome.touched_kinds,
-        vec![
-            ContentKind::DirectMessage,
-            ContentKind::Pix,
-            ContentKind::Story,
-        ]
-    );
-    assert_eq!(outcome.media_to_purge, vec!["att_exp".to_owned()]);
-    assert!(outcome.should_checkpoint);
-    db.truncate_wal().await.unwrap();
-    for mref in &outcome.media_to_purge {
-        attachment::purge_cached(&cache_dir, mref).unwrap();
-        let m = mref.clone();
-        db.write_tx(move |ctx| content_store::remove_pending_media_purge(ctx.conn, &m))
+    assert_eq!(unused, ["att_exp"]);
+    for id in unused {
+        attachment::purge_cached(&cache_dir, &id).unwrap();
+        db.write_tx(move |ctx| content_store::remove_unused_attachment(ctx.conn, &id))
             .await
             .unwrap();
     }
@@ -608,7 +593,7 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
     .unwrap();
 
     // FriendStore & DeviceStore conflict checks
-    db.write_tx(|ctx| {
+    db.write_tx(move |ctx| {
         friend_store::replace(
             ctx,
             &FriendList {
@@ -620,6 +605,7 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
                     identity: FriendIdentity::default(),
                 }],
             },
+            sweep_time,
         )?;
         assert_eq!(friend_store::version(ctx.conn)?, 7);
         device_store::add(ctx.conn, peer, "shared_dev")?;
@@ -783,7 +769,10 @@ async fn an_entry_remembers_what_became_of_it() {
         .await;
     assert_eq!(phone.status(dm).await, Some(Sending));
     let sent = phone.owed().await.remove(0);
-    assert_eq!(sent.1.message, message("dm_1", "alice").to_client_message());
+    assert_eq!(
+        Some(sent.1.message.clone()),
+        message("dm_1", "alice").to_client_message()
+    );
 
     phone.settle(&sent, "alice", Outcome::Sent).await;
     assert_eq!(phone.status(dm).await, Some(Sending));
@@ -852,7 +841,7 @@ async fn an_entry_is_told_apart_by_its_author_and_takes_its_deliveries_with_it()
     let sweep = async |now| {
         phone
             .db
-            .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx.conn, now))
+            .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx, now))
             .await
             .unwrap()
     };
@@ -862,10 +851,7 @@ async fn an_entry_is_told_apart_by_its_author_and_takes_its_deliveries_with_it()
         .await
         .unwrap()
         .expect("another author may use the same id");
-    assert_eq!(
-        sweep(story_expired).await.touched_kinds,
-        [ContentKind::Story]
-    );
+    sweep(story_expired).await;
     assert_eq!(phone.status(own).await, Some(DeliveryStatus::Sending));
 
     sweep(1_000 + MAX_EPHEMERAL_AGE_MS).await;
@@ -888,13 +874,40 @@ async fn processed_envelopes_are_forgotten_once_they_cannot_come_again() {
             .db
             .write_tx(move |ctx| {
                 content_store::record_envelope(ctx.conn, "env", NOW)?;
-                content_store::sweep_expired_in_tx(ctx.conn, now)?;
+                content_store::sweep_expired_in_tx(ctx, now)?;
                 content_store::contains_envelope(ctx.conn, "env")
             })
             .await
             .unwrap();
         assert_eq!(known, still_known);
     }
+}
+
+#[tokio::test]
+async fn the_file_shrinks_once_its_contents_are_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shrink.db");
+    let db = DbHandle::open(path.to_str(), &[7; 32], None).unwrap();
+    db.compact().await.unwrap();
+    let size = || std::fs::metadata(&path).unwrap().len();
+    let empty = size();
+    db.write_tx(|ctx| {
+        ctx.conn.execute(
+            "INSERT INTO signal_prekeys (id, record) VALUES (1, zeroblob(4000000))",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    db.compact().await.unwrap();
+    assert!(size() > 4_000_000);
+    db.write_tx(|ctx| Ok(ctx.conn.execute("DELETE FROM signal_prekeys", [])?))
+        .await
+        .unwrap();
+    db.compact().await.unwrap();
+    assert!(size() < empty + 50_000);
+    db.shutdown().await;
 }
 
 #[tokio::test]
@@ -910,7 +923,7 @@ async fn effects_survive_a_cancelled_caller() {
     )
     .unwrap();
     let write = db.write_tx(|ctx| {
-        ctx.push_effect(PostCommitEffect::DeliveryOwed);
+        ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Devices));
         ctx.push_effect(PostCommitEffect::FriendsChanged);
         Ok(())
     });

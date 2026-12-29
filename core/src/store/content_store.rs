@@ -1,21 +1,25 @@
+use std::sync::LazyLock;
+
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use crate::entry::{Entry, EntryBody, EntryKind, StoredEntry};
 use crate::error::ObscuraError;
 use crate::store::outbox::{self, DELIVERY_STATUS};
-use crate::store::parsed;
+use crate::store::{DbContext, PostCommitEffect, parsed};
 use crate::types::{
     ContentKind, ConversationItem, DeliveryStatus, MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem,
     StoredAttachment, StoryItem,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SweepOutcome {
-    pub media_to_purge: Vec<String>,
-    pub touched_kinds: Vec<ContentKind>,
-    pub should_checkpoint: bool,
-}
+static SELECT_ENTRY: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT e.*, a.server_id, a.content_key, a.nonce, a.media_type, {DELIVERY_STATUS} AS delivery
+         FROM entries e LEFT JOIN attachments a ON a.id = e.attachment_id"
+    )
+});
+
+const UNUSED_ATTACHMENT: &str = "NOT EXISTS (SELECT 1 FROM entries WHERE attachment_id = a.id)";
 
 pub fn contains_envelope(conn: &Connection, envelope_id: &str) -> Result<bool, ObscuraError> {
     conn.query_row(
@@ -76,15 +80,26 @@ pub fn insert_entry(conn: &Connection, entry: &Entry) -> Result<Option<i64>, Obs
                 attachment.as_ref(),
             ),
         };
+    let known: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM entries WHERE author_user_id = ?1 AND wire_id = ?2)
+                 OR EXISTS (SELECT 1 FROM erased_entries WHERE author_user_id = ?1 AND wire_id = ?2)",
+        )?
+        .query_row(params![entry.author_user_id, entry.wire_id], |r| r.get(0))?;
+    if known {
+        return Ok(None);
+    }
+    // One that is not uploaded yet was stored when its upload became owed.
+    if let Some(attachment) = attachment
+        && attachment.server_id.is_some()
+    {
+        insert_attachment(conn, attachment, None)?;
+    }
     conn.prepare_cached(
         "INSERT INTO entries (
             author_user_id, wire_id, kind, peer_user_id, sent_at, viewed_at, content,
-            caption_meta, display_duration, media_ref, content_key, nonce, media_type
-         ) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
-         WHERE NOT EXISTS (
-             SELECT 1 FROM erased_entries WHERE author_user_id = ?1 AND wire_id = ?2
-         )
-         ON CONFLICT (author_user_id, wire_id) DO NOTHING
+            caption_meta, display_duration, attachment_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          RETURNING id",
     )?
     .query_row(
@@ -99,14 +114,32 @@ pub fn insert_entry(conn: &Connection, entry: &Entry) -> Result<Option<i64>, Obs
             caption_meta,
             display_duration,
             attachment.map(|a| &a.id),
-            attachment.map(|a| &a.content_key),
-            attachment.map(|a| &a.nonce),
-            attachment.map(|a| a.media_type.as_str()),
         ],
         |r| r.get(0),
     )
-    .optional()
+    .map(Some)
     .map_err(ObscuraError::from)
+}
+
+/// `ciphertext` is what to upload, for an attachment without a `server_id`.
+pub fn insert_attachment(
+    conn: &Connection,
+    attachment: &StoredAttachment,
+    ciphertext: Option<&[u8]>,
+) -> Result<(), ObscuraError> {
+    conn.prepare_cached(
+        "INSERT INTO attachments (id, server_id, content_key, nonce, media_type, ciphertext)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?
+    .execute(params![
+        attachment.id,
+        attachment.server_id,
+        attachment.content_key,
+        attachment.nonce,
+        attachment.media_type.as_str(),
+        ciphertext,
+    ])?;
+    Ok(())
 }
 
 /// Conversation entries still live at `now_ms`, oldest first.
@@ -140,8 +173,8 @@ fn live_entries(
     filter: &str,
 ) -> Result<Vec<StoredEntry>, ObscuraError> {
     conn.prepare_cached(&format!(
-        "SELECT *, {DELIVERY_STATUS} AS delivery FROM entries e
-         WHERE expires_at > ?1 AND {filter} ORDER BY sent_at, wire_id"
+        "{} WHERE expires_at > ?1 AND {filter} ORDER BY sent_at, wire_id",
+        *SELECT_ENTRY
     ))?
     .query_map(params![now_ms], row_to_entry)?
     .collect::<Result<Vec<_>, _>>()
@@ -154,7 +187,8 @@ pub fn get_entry(
     now_ms: i64,
 ) -> Result<Option<StoredEntry>, ObscuraError> {
     conn.prepare_cached(&format!(
-        "SELECT *, {DELIVERY_STATUS} AS delivery FROM entries e WHERE id = ?1 AND expires_at > ?2"
+        "{} WHERE e.id = ?1 AND expires_at > ?2",
+        *SELECT_ENTRY
     ))?
     .query_row(params![id, now_ms], row_to_entry)
     .optional()
@@ -202,13 +236,23 @@ pub fn get_attachment(
 ) -> Result<Option<StoredAttachment>, ObscuraError> {
     let attachment = conn
         .query_row(
-            "SELECT media_ref, content_key, nonce, media_type FROM entries
-             WHERE id = ?1 AND expires_at > ?2",
+            "SELECT a.id AS attachment_id, server_id, content_key, nonce, media_type
+             FROM entries e JOIN attachments a ON a.id = e.attachment_id
+             WHERE e.id = ?1 AND expires_at > ?2",
             params![entry_id, now_ms],
             row_to_attachment,
         )
         .optional()?;
     Ok(attachment.flatten())
+}
+
+/// What is still to be uploaded of an attachment; `None` once it is on the server.
+pub fn get_ciphertext(conn: &Connection, id: &str) -> Result<Option<Vec<u8>>, ObscuraError> {
+    let ciphertext = conn
+        .prepare_cached("SELECT ciphertext FROM attachments WHERE id = ?1")?
+        .query_row(params![id], |r| r.get(0))
+        .optional()?;
+    Ok(ciphertext.flatten())
 }
 
 pub fn get_profile(conn: &Connection, user_id: &str) -> Result<Option<ProfileItem>, ObscuraError> {
@@ -266,66 +310,93 @@ pub fn get_profiles(conn: &Connection) -> Result<Vec<ProfileItem>, ObscuraError>
         .map_err(ObscuraError::from)
 }
 
-pub fn sweep_expired_in_tx(conn: &Connection, now: i64) -> Result<SweepOutcome, ObscuraError> {
-    conn.execute(
-        "INSERT OR IGNORE INTO pending_media_purges (media_ref)
-         SELECT media_ref FROM entries WHERE expires_at <= ?1 AND media_ref IS NOT NULL",
-        params![now],
-    )?;
-    conn.execute(
-        "INSERT INTO erased_entries (author_user_id, wire_id, erased_at)
-         SELECT author_user_id, wire_id, ?1 FROM entries WHERE expires_at <= ?1",
-        params![now],
-    )?;
-    let erased: Vec<EntryKind> = conn
-        .prepare("DELETE FROM entries WHERE expires_at <= ?1 RETURNING kind")?
-        .query_map(params![now], |r| parsed(r, "kind", EntryKind::parse))?
-        .collect::<Result<_, _>>()?;
-    let receipts_expired = outbox::remove_expired_receipts(conn, now)?;
+/// Erases what has expired and returns the attachments no entry uses any more. Each stays known
+/// until its cached file is gone.
+pub fn sweep_expired_in_tx(ctx: &DbContext<'_>, now: i64) -> Result<Vec<String>, ObscuraError> {
+    erase_entries(ctx, now, "expires_at <= ?1", params![now])?;
+    outbox::remove_expired_receipts(ctx.conn, now)?;
 
     let retained_since = now - MAX_EPHEMERAL_AGE_MS;
-    let tombstones_dropped = conn.execute(
+    ctx.conn.execute(
         "DELETE FROM erased_entries WHERE erased_at <= ?1",
         params![retained_since],
     )?;
-    conn.execute(
+    ctx.conn.execute(
         "DELETE FROM processed_envelopes WHERE received_at <= ?1",
         params![retained_since],
     )?;
 
-    let media_to_purge: Vec<String> = conn
-        .prepare("SELECT media_ref FROM pending_media_purges ORDER BY media_ref")?
+    ctx.conn
+        .prepare(&format!(
+            "SELECT id FROM attachments a WHERE {UNUSED_ATTACHMENT} ORDER BY id"
+        ))?
         .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-
-    Ok(SweepOutcome {
-        should_checkpoint: !erased.is_empty()
-            || receipts_expired > 0
-            || tombstones_dropped > 0
-            || !media_to_purge.is_empty(),
-        touched_kinds: EntryKind::ALL
-            .into_iter()
-            .filter(|kind| erased.contains(kind))
-            .map(EntryKind::content_kind)
-            .collect(),
-        media_to_purge,
-    })
+        .collect::<Result<_, _>>()
+        .map_err(ObscuraError::from)
 }
 
-pub fn remove_pending_media_purge(conn: &Connection, media_ref: &str) -> Result<(), ObscuraError> {
+/// Erases the conversation with a user, their stories and their profile.
+pub fn erase_user(ctx: &DbContext<'_>, user_id: &str, now: i64) -> Result<(), ObscuraError> {
+    erase_entries(
+        ctx,
+        now,
+        "?1 IN (peer_user_id, author_user_id)",
+        params![user_id],
+    )?;
+    let profiles = ctx
+        .conn
+        .execute("DELETE FROM profiles WHERE user_id = ?1", params![user_id])?;
+    if profiles > 0 {
+        ctx.push_effect(PostCommitEffect::ContentErased(ContentKind::Profile));
+    }
+    Ok(())
+}
+
+/// Erases the entries matching `condition`, leaving tombstones so that no late copy returns.
+fn erase_entries(
+    ctx: &DbContext<'_>,
+    now: i64,
+    condition: &str,
+    params: &[&dyn ToSql],
+) -> Result<(), ObscuraError> {
+    let erased: Vec<(String, String, EntryKind)> = ctx
+        .conn
+        .prepare(&format!(
+            "DELETE FROM entries WHERE {condition} RETURNING author_user_id, wire_id, kind"
+        ))?
+        .query_map(params, |r| {
+            Ok((r.get(0)?, r.get(1)?, parsed(r, "kind", EntryKind::parse)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut tombstone = ctx.conn.prepare_cached(
+        "INSERT INTO erased_entries (author_user_id, wire_id, erased_at) VALUES (?1, ?2, ?3)",
+    )?;
+    for (author_user_id, wire_id, _) in &erased {
+        tombstone.execute(params![author_user_id, wire_id, now])?;
+    }
+    for kind in EntryKind::ALL {
+        if erased.iter().any(|(_, _, k)| *k == kind) {
+            ctx.push_effect(PostCommitEffect::ContentErased(kind.content_kind()));
+        }
+    }
+    Ok(())
+}
+
+pub fn remove_unused_attachment(conn: &Connection, id: &str) -> Result<(), ObscuraError> {
     conn.execute(
-        "DELETE FROM pending_media_purges WHERE media_ref = ?1",
-        params![media_ref],
+        &format!("DELETE FROM attachments AS a WHERE id = ?1 AND {UNUSED_ATTACHMENT}"),
+        params![id],
     )?;
     Ok(())
 }
 
 fn row_to_attachment(r: &Row<'_>) -> rusqlite::Result<Option<StoredAttachment>> {
-    let Some(id) = r.get("media_ref")? else {
+    let Some(id) = r.get("attachment_id")? else {
         return Ok(None);
     };
     Ok(Some(StoredAttachment {
         id,
+        server_id: r.get("server_id")?,
         content_key: r.get("content_key")?,
         nonce: r.get("nonce")?,
         media_type: parsed(r, "media_type", |v| MediaType::from_wire(v).ok())?,

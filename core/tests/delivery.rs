@@ -414,7 +414,7 @@ async fn expired_entries_are_never_sent_but_their_receipts_are() {
     alice.client.mark_seen(received).await.unwrap();
     alice.delivery_pass().await;
     now.fetch_add(STORY_MAX_AGE_MS + 1, Ordering::SeqCst);
-    alice.client.sweep_expired().await.unwrap();
+    alice.client.sweep_expired().await;
     assert_eq!(messages(&alice).await, 0);
 
     alice.net.set_fault(Fault::None);
@@ -435,7 +435,7 @@ async fn expired_entries_are_never_sent_but_their_receipts_are() {
     send(&alice, &bob.client.user_id().unwrap()).await;
     alice.delivery_pass().await;
     now.fetch_add(MAX_EPHEMERAL_AGE_MS + 1, Ordering::SeqCst);
-    alice.client.sweep_expired().await.unwrap();
+    alice.client.sweep_expired().await;
     alice.net.set_fault(Fault::None);
     alice.client.connect().await.unwrap();
     alice.delivery_pass().await;
@@ -452,7 +452,7 @@ async fn a_removed_friend_is_owed_nothing() {
     alice.net.set_fault(Fault::Offline);
     send(&alice, &bob_uid).await;
     alice.client.remove_friend(bob_uid.clone()).await.unwrap();
-    assert_eq!(statuses(&alice).await, [Some(Failed)]);
+    assert_eq!(messages(&alice).await, 0);
     alice.delivery_pass().await;
 
     alice.net.set_fault(Fault::None);
@@ -478,9 +478,60 @@ async fn a_removed_friend_is_owed_nothing() {
         .unwrap_err();
     assert_eq!(refused.code(), "INVALID_ARGUMENT");
     assert!(capture(&alice, vec![bob_uid], true).await.is_err());
-    assert_eq!(messages(&alice).await, 1);
+    assert_eq!(messages(&alice).await, 0);
     assert!(alice.client.get_stories().await.unwrap().is_empty());
     shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_removed_friend_is_forgotten_and_heard_quietly_on_every_device() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, alice_uid, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    let tablet = link_secondary_device(&server, &alice, "alice", "pass123", "Tablet", None).await;
+    let devices = [&alice, &tablet];
+    bob.client
+        .update_profile("Bob".to_owned(), String::new())
+        .await
+        .unwrap();
+    send(&bob, &alice_uid).await;
+    capture(&bob, vec![], true).await.unwrap();
+    let knows_bob = async |who: &ClientHarness| {
+        let profiles = who.client.get_profiles().await.unwrap();
+        profiles.iter().any(|p| p.user_id == bob_uid)
+    };
+    for who in devices {
+        assert!(
+            eventually(async || {
+                messages(who).await == 1
+                    && who.client.get_stories().await.unwrap().len() == 1
+                    && knows_bob(who).await
+            })
+            .await
+        );
+    }
+
+    alice.client.remove_friend(bob_uid.clone()).await.unwrap();
+    for who in devices {
+        assert!(eventually(async || friend_status(who, &bob_uid).await.is_none()).await);
+        assert_eq!(messages(who).await, 0);
+        assert!(who.client.get_stories().await.unwrap().is_empty());
+        assert!(!knows_bob(who).await);
+        wait_until(|| who.listener.kinds_erased.lock().unwrap().len() == 3).await;
+        who.client.app_backgrounded();
+        assert_eq!(who.client.connection_state(), ConnectionState::Disconnected);
+    }
+
+    send(&bob, &alice_uid).await;
+    bob.delivery_pass().await;
+    assert_eq!(statuses(&bob).await, [Some(Sent), Some(Sent)]);
+    for who in devices {
+        let outcome = who.client.drain_for_push(1_500).await;
+        assert!(outcome.processed >= 1);
+        assert_eq!(outcome.notice, None);
+        assert_eq!(messages(who).await, 1, "kept for the case of adding them");
+        assert!(who.logger.decrypt_failures.lock().unwrap().is_empty());
+    }
+    shut_down(&[&alice, &bob, &tablet]).await;
 }
 
 #[tokio::test]
@@ -722,6 +773,9 @@ impl AccountStorageHost for SingleAccountHost {
         Ok(vec![7; 32])
     }
     fn discard_account_storage(&self, _: String) {}
+    fn stored_accounts(&self) -> Vec<String> {
+        Vec::new()
+    }
     fn on_database_opened(&self, _: String) {}
 }
 
@@ -884,7 +938,7 @@ async fn nobody_can_suppress_a_story_by_using_its_id_first() {
     };
     let [live, erased] = [(); 2].map(|()| Uuid::new_v4().to_string());
     receive(&erased, 1_000).await;
-    alice.client.sweep_expired().await.unwrap();
+    alice.client.sweep_expired().await;
     for sender in [&erased, &live, &bob_uid, &bob_uid] {
         receive(sender, wall_clock_ms()).await;
     }
@@ -895,6 +949,118 @@ async fn nobody_can_suppress_a_story_by_using_its_id_first() {
     expected.sort();
     assert_eq!(authors, expected);
     shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_capture_taken_offline_is_viewable_at_once_and_uploaded_once() {
+    let server = FakeServerTransport::default();
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache").to_string_lossy().into_owned();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, Some(cache), None).await;
+    alice.delivery_pass().await;
+    alice.client.disconnect();
+    alice.net.set_fault(Fault::Offline);
+    capture(&alice, vec![bob_uid], true).await.unwrap();
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Sending)]);
+    let story = alice.client.get_stories().await.unwrap()[0].id;
+    let shown = alice.client.download_attachment_to_cache(story).await;
+    assert_eq!(std::fs::read(shown.unwrap()).unwrap(), JPEG);
+
+    alice.net.set_fault(Fault::None);
+    alice.client.connect().await.unwrap();
+    assert!(
+        eventually(async || {
+            messages(&bob).await == 1 && bob.client.get_stories().await.unwrap().len() == 1
+        })
+        .await
+    );
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Sent)]);
+    assert_eq!(server.state.lock().unwrap().attachments.len(), 1);
+    shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_stuck_upload_holds_up_neither_messages_nor_logout() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    alice.delivery_pass().await;
+    alice.net.set_fault(Fault::HangUploads);
+    capture(&alice, vec![bob_uid.clone()], false).await.unwrap();
+    wait_until(|| alice.net.fault_hits() > 0).await;
+    send(&alice, &bob_uid).await;
+    assert!(eventually(async || messages(&bob).await == 1).await);
+    let logout = tokio::time::timeout(Duration::from_secs(5), alice.client.logout());
+    logout.await.expect("logout waits for the upload").unwrap();
+    shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_refused_upload_fails_its_pix_until_it_is_accepted() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    alice.delivery_pass().await;
+    let too_large = HttpResponse {
+        status: 413,
+        body: Vec::new(),
+        retry_after: None,
+    };
+    server.push_override("/v1/attachments", too_large);
+    capture(&alice, vec![bob_uid], false).await.unwrap();
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Failed)]);
+    wait_until(|| *alice.listener.delivery_changes.lock().unwrap() == [ContentKind::Pix]).await;
+
+    alice.client.disconnect();
+    alice.client.connect().await.unwrap();
+    assert!(eventually(async || messages(&bob).await == 1).await);
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Sent)]);
+    shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_device_linked_before_an_upload_still_gets_the_pix() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    alice.delivery_pass().await;
+    let too_large = HttpResponse {
+        status: 413,
+        body: Vec::new(),
+        retry_after: None,
+    };
+    server.push_override("/v1/attachments", too_large);
+    capture(&alice, vec![bob_uid], false).await.unwrap();
+    alice.delivery_pass().await;
+    let tablet = link_secondary_device(&server, &alice, "alice", "pass123", "Tablet", None).await;
+    assert_eq!(messages(&tablet).await, 0);
+
+    alice.client.disconnect();
+    alice.client.connect().await.unwrap();
+    assert!(eventually(async || messages(&tablet).await == 1).await);
+    shut_down(&[&alice, &bob, &tablet]).await;
+}
+
+#[tokio::test]
+async fn a_push_token_is_registered_once_the_server_can_be_reached() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    alice.client.disconnect();
+    alice.net.set_fault(Fault::Offline);
+    for token in ["old", "new"] {
+        alice
+            .client
+            .register_push_token(token.to_owned())
+            .await
+            .unwrap();
+    }
+    alice.delivery_pass().await;
+    alice.net.set_fault(Fault::None);
+    alice.client.connect().await.unwrap();
+    alice.delivery_pass().await;
+    assert_eq!(server.state.lock().unwrap().push_tokens, ["new"]);
+    shut_down(&[&alice]).await;
 }
 
 #[tokio::test]

@@ -107,6 +107,7 @@ pub struct TestListener {
     pub friend_requests_received: Mutex<u32>,
     pub kinds_received: Mutex<Vec<ContentKind>>,
     pub delivery_changes: Mutex<Vec<ContentKind>>,
+    pub kinds_erased: Mutex<Vec<ContentKind>>,
     pub typing_events: Mutex<Vec<(String, bool)>>,
 }
 
@@ -131,6 +132,9 @@ impl ClientEventListener for TestListener {
     }
     fn on_delivery_changed(&self, kind: ContentKind) {
         self.delivery_changes.lock().unwrap().push(kind);
+    }
+    fn on_content_erased(&self, kind: ContentKind) {
+        self.kinds_erased.lock().unwrap().push(kind);
     }
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool) {
         self.typing_events
@@ -184,6 +188,8 @@ pub struct FakeServerState {
     pub tickets: HashMap<String, String>,         // ticket -> device_id
     pub link_sessions: HashMap<String, ServerLinkSession>,
     pub attachments: HashMap<String, Vec<u8>>,
+    /// Every registration, oldest first.
+    pub push_tokens: Vec<String>,
     pub idempotency_keys: Vec<String>,
     pub sent_requests: Vec<RecordedSendRequest>,
     pub next_overrides: VecDeque<(String, HttpResponse)>, // (path_prefix, response)
@@ -197,18 +203,19 @@ pub struct FakeServerState {
     pub on_attachment_get: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-/// What one client's network does to its message submissions. A hanging request resumes once
+/// What one client's network does to its message submissions and uploads. A hanging request resumes once
 /// the fault changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fault {
     #[default]
     None,
-    /// New sockets and every request fail, except uploads: a capture is stored only once uploaded.
+    /// New sockets and every request fail.
     Offline,
     LoseResponse,
     HangBeforeServer,
     HangAfterServer,
     HangPrekeySync,
+    HangUploads,
     /// The server settles every recipient except the sender's own account.
     RefuseOwnDevices,
 }
@@ -382,18 +389,22 @@ impl Transport for FakeServerTransport {
 
         self.link.requests.fetch_add(1, Ordering::SeqCst);
         let is_submission = path == "/v1/messages";
+        let sends = is_submission || path == "/v1/attachments";
         if is_submission {
             self.link.submissions.fetch_add(1, Ordering::SeqCst);
         }
         let fault = self.fault();
-        if fault == Fault::Offline && path != "/v1/attachments" {
+        if fault == Fault::Offline {
             self.hit();
             return Err(ObscuraError::connection("offline"));
         }
         if path == "/v1/keys" {
             self.hang_while(Fault::HangPrekeySync).await;
         }
-        if is_submission {
+        if path == "/v1/attachments" {
+            self.hang_while(Fault::HangUploads).await;
+        }
+        if sends {
             self.hang_while(Fault::HangBeforeServer).await;
         }
 
@@ -873,6 +884,7 @@ impl Transport for FakeServerTransport {
                             json!({"error": "token and valid platform required"}),
                         ));
                     }
+                    st.push_tokens.push(token.to_owned());
                     json_resp(204, json!({}))
                 }
                 ("POST", "/v1/gateway/ticket") => {
@@ -891,10 +903,10 @@ impl Transport for FakeServerTransport {
             sink.on_binary(frame_bytes);
         }
 
-        if is_submission {
+        if sends {
             self.hang_while(Fault::HangAfterServer).await;
         }
-        if is_submission && fault == Fault::LoseResponse {
+        if sends && fault == Fault::LoseResponse {
             self.hit();
             return Err(ObscuraError::connection("response lost"));
         }

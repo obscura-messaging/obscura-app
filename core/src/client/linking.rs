@@ -7,7 +7,7 @@ use prost::Message as _;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::crypto::{link, prekeys};
+use crate::crypto::{attachment, link, prekeys};
 use crate::error::ObscuraError;
 use crate::proto::client::{EntrySnapshot, HistorySnapshot, LinkBundle, LinkCode};
 use crate::store::device_store;
@@ -276,7 +276,8 @@ impl ObscuraClient {
             friends,
         };
 
-        let keys = prekeys::generate_provisioning_keys(identity, (self.clock)()).await?;
+        let now = (self.clock)();
+        let keys = prekeys::generate_provisioning_keys(identity, now).await?;
         self.auth
             .provision_linked(
                 &request.user_id,
@@ -285,7 +286,7 @@ impl ObscuraClient {
                 &request.device_name,
                 keys,
                 &request.session_id,
-                move |ctx| friend_store::replace(ctx, &friend_list),
+                move |ctx| friend_store::replace(ctx, &friend_list, now),
             )
             .await?;
 
@@ -340,13 +341,12 @@ impl ObscuraClient {
         else {
             return Ok(None);
         };
-        let uploaded = self
-            .upload_attachment_bytes(&snapshot.encode_to_vec())
-            .await?;
+        let encrypted = attachment::encrypt(&snapshot.encode_to_vec())?;
+        self.require_fresh_token().await?;
         Ok(Some(HistorySnapshot {
-            attachment_id: uploaded.id,
-            content_key: uploaded.content_key,
-            nonce: uploaded.nonce,
+            attachment_id: self.api.upload_attachment(encrypted.ciphertext).await?,
+            content_key: encrypted.content_key.to_vec(),
+            nonce: encrypted.nonce.to_vec(),
         }))
     }
 
@@ -354,13 +354,8 @@ impl ObscuraClient {
         &self,
         history: &HistorySnapshot,
     ) -> Result<(), ObscuraError> {
-        let plaintext = self
-            .download_decrypted_attachment(
-                &history.attachment_id,
-                &history.content_key,
-                &history.nonce,
-            )
-            .await?;
+        let ciphertext = self.fetch_ciphertext(&history.attachment_id).await?;
+        let plaintext = attachment::decrypt(&ciphertext, &history.content_key, &history.nonce)?;
         let snapshot = EntrySnapshot::decode(&plaintext[..])
             .map_err(|_| ObscuraError::protocol("Invalid history snapshot"))?;
         let now = (self.clock)();
