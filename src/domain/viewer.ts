@@ -255,133 +255,72 @@ export function stepViewer(
 /** Fallback progress bar duration for a video until `onLoad` reports its actual duration. */
 export const DEFAULT_VIDEO_DURATION_MS = 15_000;
 
-export type PauseReason = 'background' | 'transition';
-
-interface SlidePlaybackBase {
+interface SlideMediaBase {
   readonly slideId: string;
   readonly mediaType: MediaType | null;
   readonly durationMs: number;
 }
 
 /**
- * Discriminated union for a single slide's playback lifecycle.
- * `'playing'` requires an empty `pauseReasons` tuple so playing while backgrounded or mid-cube
- * transition is unrepresentable, and `'failed'`/`'loading'` cannot play or spend a view-once pix.
+ * Whether one slide can be shown yet, whatever else holds it back.
  * A video is still `'loading'` once downloaded, until its player can show it.
  */
-export type SlidePlaybackState =
-  | (SlidePlaybackBase & {
-      readonly status: 'loading';
-      readonly mediaUri: string | null;
-      readonly pauseReasons: readonly PauseReason[];
-    })
-  | (SlidePlaybackBase & {
-      readonly status: 'playing';
-      readonly mediaUri: string | null;
-      readonly pauseReasons: readonly [];
-    })
-  | (SlidePlaybackBase & {
-      readonly status: 'paused';
-      readonly mediaUri: string | null;
-      readonly pauseReasons: readonly [PauseReason, ...PauseReason[]];
-    })
-  | (SlidePlaybackBase & {
-      readonly status: 'failed';
-      readonly mediaUri: null;
-      readonly pauseReasons: readonly PauseReason[];
-    });
+export type SlideMediaState =
+  | (SlideMediaBase & { readonly status: 'loading' | 'ready'; readonly mediaUri: string | null })
+  | (SlideMediaBase & { readonly status: 'failed'; readonly mediaUri: null });
 
-export type SlidePlaybackEvent =
+export type SlideMediaEvent =
   | { readonly type: 'mediaLoaded'; readonly uri: string }
   | { readonly type: 'mediaFailed' }
   | { readonly type: 'retry' }
-  | { readonly type: 'videoLoaded'; readonly durationSeconds: number }
-  | { readonly type: 'pause'; readonly reason: PauseReason }
-  | { readonly type: 'resume'; readonly reason: PauseReason };
-
-function addPauseReason(
-  reasons: readonly PauseReason[],
-  reason: PauseReason,
-): readonly PauseReason[] {
-  return reasons.includes(reason) ? reasons : [...reasons, reason];
-}
-
-function removePauseReason(
-  reasons: readonly PauseReason[],
-  reason: PauseReason,
-): readonly PauseReason[] {
-  return reasons.filter(r => r !== reason);
-}
-
-type SlideMedia = Pick<SlidePlaybackState, 'slideId' | 'mediaType' | 'durationMs' | 'mediaUri'>;
-
-function toReadyState(
-  { slideId, mediaType, durationMs, mediaUri }: SlideMedia,
-  pauseReasons: readonly PauseReason[],
-): SlidePlaybackState {
-  const media = { slideId, mediaType, durationMs, mediaUri };
-  const [first, ...rest] = pauseReasons;
-  return first === undefined
-    ? { ...media, status: 'playing', pauseReasons: [] }
-    : { ...media, status: 'paused', pauseReasons: [first, ...rest] };
-}
+  | { readonly type: 'videoLoaded'; readonly durationSeconds: number };
 
 export function slideInitialDurationMs(slide: ViewerSlide): number {
   return slide.mediaType === 'video' ? DEFAULT_VIDEO_DURATION_MS : displayMs(slide.displayDuration);
 }
 
-export function initSlidePlayback(
-  slide: ViewerSlide,
-  cachedUri: string | null,
-  pauseReasons: readonly PauseReason[] = [],
-): SlidePlaybackState {
+export function initSlideMedia(slide: ViewerSlide, cachedUri: string | null): SlideMediaState {
   const { id: slideId, mediaType } = slide;
   const mediaUri = mediaType === null ? null : cachedUri;
-  const media = { slideId, mediaType, mediaUri, durationMs: slideInitialDurationMs(slide) };
   const ready = mediaType === null || (mediaType === 'photo' && mediaUri !== null);
-  return ready ? toReadyState(media, pauseReasons) : { ...media, status: 'loading', pauseReasons };
+  return {
+    slideId,
+    mediaType,
+    mediaUri,
+    durationMs: slideInitialDurationMs(slide),
+    status: ready ? 'ready' : 'loading',
+  };
 }
 
-export function transitionSlidePlayback(
-  state: SlidePlaybackState,
-  event: SlidePlaybackEvent,
-): SlidePlaybackState {
+export function transitionSlideMedia(
+  state: SlideMediaState,
+  event: SlideMediaEvent,
+): SlideMediaState {
   switch (event.type) {
-    case 'mediaLoaded': {
+    case 'mediaLoaded':
       if (state.status !== 'loading') return state;
-      const loaded = { ...state, mediaUri: event.uri };
-      return state.mediaType === 'video' ? loaded : toReadyState(loaded, state.pauseReasons);
-    }
+      return {
+        ...state,
+        mediaUri: event.uri,
+        status: state.mediaType === 'video' ? 'loading' : 'ready',
+      };
     case 'videoLoaded': {
       if (state.status !== 'loading' || state.mediaUri === null) return state;
       const known = Number.isFinite(event.durationSeconds) && event.durationSeconds > 0;
       const durationMs = known ? Math.round(event.durationSeconds * 1000) : state.durationMs;
-      return toReadyState({ ...state, durationMs }, state.pauseReasons);
+      return { ...state, durationMs, status: 'ready' };
     }
     case 'mediaFailed':
       return { ...state, status: 'failed', mediaUri: null };
     case 'retry':
       return state.status === 'failed' ? { ...state, status: 'loading' } : state;
-    case 'pause': {
-      const pauseReasons = addPauseReason(state.pauseReasons, event.reason);
-      if (state.status === 'playing' || state.status === 'paused') {
-        return toReadyState(state, pauseReasons);
-      }
-      return { ...state, pauseReasons };
-    }
-    case 'resume': {
-      const pauseReasons = removePauseReason(state.pauseReasons, event.reason);
-      if (state.status === 'playing') return state;
-      if (state.status === 'paused') return toReadyState(state, pauseReasons);
-      return { ...state, pauseReasons };
-    }
   }
 }
 
-/**
- * Whether the slide is actively displayed on screen and eligible to be marked seen.
- * Loading, failed, and paused slides never spend a view-once pix.
- */
-export function isSlideDisplayed(state: SlidePlaybackState): boolean {
-  return state.status === 'playing';
+export type PlaybackStatus = 'loading' | 'failed' | 'paused' | 'playing';
+
+/** Only a `'playing'` slide counts as displayed, and so may spend a view-once pix. */
+export function playbackStatus(media: SlideMediaState, paused: boolean): PlaybackStatus {
+  if (media.status !== 'ready') return media.status;
+  return paused ? 'paused' : 'playing';
 }

@@ -3,19 +3,19 @@ import { UNVERIFIED_IDENTITY, type Friend } from '../friends';
 import {
   DEFAULT_VIDEO_DURATION_MS,
   displayMs,
-  initSlidePlayback,
+  initSlideMedia,
   initialViewerCursor,
   ownStoryLabel,
-  isSlideDisplayed,
   pixToSlide,
   pixViewerGroups,
+  playbackStatus,
   resolveViewerCursor,
   slideInitialDurationMs,
   stepViewer,
   storyGroups,
   storyToSlide,
   storyViewerGroups,
-  transitionSlidePlayback,
+  transitionSlideMedia,
   type StoryItem,
   type ViewerGroup,
   type ViewerSlide,
@@ -224,15 +224,12 @@ describe('stepViewer', () => {
   });
 });
 
-describe('slide playback state machine', () => {
+describe('slide media & playback', () => {
   const textSlide = makeSlide('sText', { text: 'hello', displayDuration: 4 });
-  const photoSlide = makeSlide('sPhoto', {
-    mediaType: 'photo',
-    displayDuration: 7,
-  });
-  const videoSlide = makeSlide('sVideo', {
-    mediaType: 'video',
-  });
+  const photoSlide = makeSlide('sPhoto', { mediaType: 'photo', displayDuration: 7 });
+  const videoSlide = makeSlide('sVideo', { mediaType: 'video' });
+  const photoUri = 'file:///photo.jpg';
+  const videoUri = 'file:///clip.mp4';
 
   it('computes initial durations for photos and videos', () => {
     expect(slideInitialDurationMs(textSlide)).toBe(4_000);
@@ -240,198 +237,102 @@ describe('slide playback state machine', () => {
     expect(slideInitialDurationMs(videoSlide)).toBe(DEFAULT_VIDEO_DURATION_MS);
   });
 
-  it('initializes text, cached media, uncached media, and paused slides cleanly', () => {
-    const playingText = initSlidePlayback(textSlide, null);
-    expect(playingText).toEqual({
+  it('starts text and cached photos ready, and uncached media loading', () => {
+    expect(initSlideMedia(textSlide, null)).toEqual({
       slideId: 'sText',
       mediaType: null,
       durationMs: 4_000,
-      status: 'playing',
+      status: 'ready',
       mediaUri: null,
-      pauseReasons: [],
     });
-    expect(isSlideDisplayed(playingText)).toBe(true);
-
-    const loadingPhoto = initSlidePlayback(photoSlide, null);
-    expect(loadingPhoto).toEqual({
+    const loadingPhoto = {
       slideId: 'sPhoto',
       mediaType: 'photo',
       durationMs: 7_000,
       status: 'loading',
       mediaUri: null,
-      pauseReasons: [],
-    });
-    expect(isSlideDisplayed(loadingPhoto)).toBe(false);
-
-    const cachedPhoto = initSlidePlayback(photoSlide, 'file:///photo.jpg');
-    expect(cachedPhoto).toEqual({
-      slideId: 'sPhoto',
-      mediaType: 'photo',
-      durationMs: 7_000,
-      status: 'playing',
-      mediaUri: 'file:///photo.jpg',
-      pauseReasons: [],
-    });
-
-    const pausedPhoto = initSlidePlayback(photoSlide, 'file:///photo.jpg', ['background']);
-    expect(pausedPhoto).toEqual({
-      slideId: 'sPhoto',
-      mediaType: 'photo',
-      durationMs: 7_000,
-      status: 'paused',
-      mediaUri: 'file:///photo.jpg',
-      pauseReasons: ['background'],
-    });
-    expect(isSlideDisplayed(pausedPhoto)).toBe(false);
-  });
-
-  it('transitions loading -> playing/paused on mediaLoaded and ignores mediaLoaded when not loading', () => {
-    const loading = initSlidePlayback(photoSlide, null);
-    const playing = transitionSlidePlayback(loading, {
-      type: 'mediaLoaded',
-      uri: 'file:///photo.jpg',
-    });
-    expect(playing).toEqual({
-      slideId: 'sPhoto',
-      mediaType: 'photo',
-      durationMs: 7_000,
-      status: 'playing',
-      mediaUri: 'file:///photo.jpg',
-      pauseReasons: [],
-    });
-    expect(
-      transitionSlidePlayback(playing, { type: 'mediaLoaded', uri: 'file:///other.jpg' }),
-    ).toBe(playing);
-
-    const loadingWhileBg = initSlidePlayback(photoSlide, null, ['background']);
-    const pausedAfterLoad = transitionSlidePlayback(loadingWhileBg, {
-      type: 'mediaLoaded',
-      uri: 'file:///photo.jpg',
-    });
-    expect(pausedAfterLoad).toEqual({
-      slideId: 'sPhoto',
-      mediaType: 'photo',
-      durationMs: 7_000,
-      status: 'paused',
-      mediaUri: 'file:///photo.jpg',
-      pauseReasons: ['background'],
+    };
+    expect(initSlideMedia(photoSlide, null)).toEqual(loadingPhoto);
+    expect(initSlideMedia(photoSlide, photoUri)).toEqual({
+      ...loadingPhoto,
+      status: 'ready',
+      mediaUri: photoUri,
     });
   });
 
-  it('tracks overlapping pause reasons so playback only resumes when all reasons clear', () => {
-    const playing = initSlidePlayback(textSlide, null);
-    expect(transitionSlidePlayback(playing, { type: 'resume', reason: 'background' })).toBe(
-      playing,
+  it('readies a loading photo on mediaLoaded and ignores mediaLoaded when not loading', () => {
+    const ready = transitionSlideMedia(initSlideMedia(photoSlide, null), {
+      type: 'mediaLoaded',
+      uri: photoUri,
+    });
+    expect(ready).toEqual(initSlideMedia(photoSlide, photoUri));
+    expect(transitionSlideMedia(ready, { type: 'mediaLoaded', uri: 'file:///other.jpg' })).toBe(
+      ready,
     );
-
-    const pausedBg = transitionSlidePlayback(playing, { type: 'pause', reason: 'background' });
-    expect(pausedBg.status).toBe('paused');
-    expect(pausedBg.pauseReasons).toEqual(['background']);
-
-    // Adding the same reason twice is idempotent.
-    const pausedBgAgain = transitionSlidePlayback(pausedBg, {
-      type: 'pause',
-      reason: 'background',
-    });
-    expect(pausedBgAgain.pauseReasons).toEqual(['background']);
-
-    // Overlapping background + transition pause.
-    const pausedBoth = transitionSlidePlayback(pausedBg, { type: 'pause', reason: 'transition' });
-    expect(pausedBoth.pauseReasons).toEqual(['background', 'transition']);
-
-    // Clearing only transition keeps it paused for background.
-    const stillPausedBg = transitionSlidePlayback(pausedBoth, {
-      type: 'resume',
-      reason: 'transition',
-    });
-    expect(stillPausedBg.status).toBe('paused');
-    expect(stillPausedBg.pauseReasons).toEqual(['background']);
-
-    // Clearing background finally resumes playback.
-    const resumed = transitionSlidePlayback(stillPausedBg, {
-      type: 'resume',
-      reason: 'background',
-    });
-    expect(resumed.status).toBe('playing');
-    expect(resumed.pauseReasons).toEqual([]);
   });
 
-  it('tracks pause/resume while loading or failed without entering playing', () => {
-    const loading = initSlidePlayback(photoSlide, null);
-    const loadingBg = transitionSlidePlayback(loading, { type: 'pause', reason: 'background' });
-    expect(loadingBg.status).toBe('loading');
-    expect(loadingBg.pauseReasons).toEqual(['background']);
+  it('fails and retries, whether or not the media had been ready', () => {
+    const loading = initSlideMedia(videoSlide, null);
+    expect(transitionSlideMedia(loading, { type: 'retry' })).toBe(loading);
 
-    const loadingFg = transitionSlidePlayback(loadingBg, { type: 'resume', reason: 'background' });
-    expect(loadingFg.status).toBe('loading');
-    expect(loadingFg.pauseReasons).toEqual([]);
-  });
+    const failed = transitionSlideMedia(loading, { type: 'mediaFailed' });
+    expect(failed).toEqual({ ...loading, status: 'failed' });
+    expect(transitionSlideMedia(failed, { type: 'retry' })).toEqual(loading);
 
-  it('handles media failure and retry cleanly without ever marking failed slides displayed', () => {
-    const loading = initSlidePlayback(videoSlide, null);
-    // Retry is a no-op when not failed.
-    expect(transitionSlidePlayback(loading, { type: 'retry' })).toBe(loading);
-
-    const failed = transitionSlidePlayback(loading, {
-      type: 'mediaFailed',
-    });
-    expect(failed).toEqual({
-      slideId: 'sVideo',
-      mediaType: 'video',
-      durationMs: DEFAULT_VIDEO_DURATION_MS,
+    const ready = initSlideMedia(photoSlide, photoUri);
+    expect(transitionSlideMedia(ready, { type: 'mediaFailed' })).toMatchObject({
       status: 'failed',
       mediaUri: null,
-      pauseReasons: [],
-    });
-    expect(isSlideDisplayed(failed)).toBe(false);
-
-    const failedWhileBg = transitionSlidePlayback(failed, {
-      type: 'pause',
-      reason: 'background',
-    });
-    const retrying = transitionSlidePlayback(failedWhileBg, { type: 'retry' });
-    expect(retrying).toEqual({
-      slideId: 'sVideo',
-      mediaType: 'video',
-      durationMs: DEFAULT_VIDEO_DURATION_MS,
-      status: 'loading',
-      mediaUri: null,
-      pauseReasons: ['background'],
     });
   });
 
   it('holds a video back until its player has loaded it, then plays for its real length', () => {
-    const uri = 'file:///clip.mp4';
-    const downloading = initSlidePlayback(videoSlide, null);
+    const downloading = initSlideMedia(videoSlide, null);
     const loaded = { type: 'videoLoaded', durationSeconds: 6.25 } as const;
-    expect(transitionSlidePlayback(downloading, loaded)).toBe(downloading);
+    expect(transitionSlideMedia(downloading, loaded)).toBe(downloading);
 
-    const downloaded = transitionSlidePlayback(downloading, { type: 'mediaLoaded', uri });
-    expect(downloaded).toMatchObject({ status: 'loading', mediaUri: uri });
-    expect(initSlidePlayback(videoSlide, uri)).toEqual(downloaded);
-    expect(isSlideDisplayed(downloaded)).toBe(false);
+    const downloaded = transitionSlideMedia(downloading, { type: 'mediaLoaded', uri: videoUri });
+    expect(downloaded).toMatchObject({ status: 'loading', mediaUri: videoUri });
+    expect(initSlideMedia(videoSlide, videoUri)).toEqual(downloaded);
 
-    const playing = transitionSlidePlayback(downloaded, loaded);
-    expect(playing).toMatchObject({ status: 'playing', mediaUri: uri, durationMs: 6_250 });
-    expect(transitionSlidePlayback(playing, loaded)).toBe(playing);
-
-    const hidden = transitionSlidePlayback(downloaded, { type: 'pause', reason: 'background' });
-    expect(transitionSlidePlayback(hidden, loaded)).toMatchObject({
-      status: 'paused',
-      pauseReasons: ['background'],
-      durationMs: 6_250,
-    });
+    const ready = transitionSlideMedia(downloaded, loaded);
+    expect(ready).toMatchObject({ status: 'ready', mediaUri: videoUri, durationMs: 6_250 });
+    expect(transitionSlideMedia(ready, loaded)).toBe(ready);
   });
 
   it.each([0, -2, Number.NaN, Number.POSITIVE_INFINITY])(
     'plays for the default length when a video reports a duration of %p',
     durationSeconds => {
-      const loading = initSlidePlayback(videoSlide, 'file:///clip.mp4');
-      expect(
-        transitionSlidePlayback(loading, { type: 'videoLoaded', durationSeconds }),
-      ).toMatchObject({ status: 'playing', durationMs: DEFAULT_VIDEO_DURATION_MS });
+      const loading = initSlideMedia(videoSlide, videoUri);
+      expect(transitionSlideMedia(loading, { type: 'videoLoaded', durationSeconds })).toMatchObject(
+        { status: 'ready', durationMs: DEFAULT_VIDEO_DURATION_MS },
+      );
     },
   );
+
+  it('plays only ready media that nothing pauses', () => {
+    const loading = initSlideMedia(photoSlide, null);
+    const failed = transitionSlideMedia(loading, { type: 'mediaFailed' });
+    const ready = initSlideMedia(photoSlide, photoUri);
+    for (const paused of [true, false]) {
+      expect(playbackStatus(loading, paused)).toBe('loading');
+      expect(playbackStatus(failed, paused)).toBe('failed');
+    }
+    expect(playbackStatus(ready, true)).toBe('paused');
+    expect(playbackStatus(ready, false)).toBe('playing');
+  });
+
+  it('keeps a slide reset or loaded while the cube turns paused until the turn ends', () => {
+    const cached = initSlideMedia(photoSlide, photoUri);
+    const downloaded = transitionSlideMedia(initSlideMedia(photoSlide, null), {
+      type: 'mediaLoaded',
+      uri: photoUri,
+    });
+    for (const media of [initSlideMedia(textSlide, null), cached, downloaded]) {
+      expect(playbackStatus(media, true)).toBe('paused');
+      expect(playbackStatus(media, false)).toBe('playing');
+    }
+  });
 });
 
 describe('slide projections & viewer groups', () => {

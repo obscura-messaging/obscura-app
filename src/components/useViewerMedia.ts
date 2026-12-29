@@ -1,38 +1,26 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { OnLoadData } from 'react-native-video';
 import {
-  initSlidePlayback,
-  isSlideDisplayed,
-  transitionSlidePlayback,
-  type PauseReason,
-  type SlidePlaybackEvent,
-  type SlidePlaybackState,
+  initSlideMedia,
+  playbackStatus,
+  transitionSlideMedia,
+  type SlideMediaEvent,
+  type SlideMediaState,
   type ViewerGroup,
   type ViewerSlide,
 } from '../domain/viewer';
+import { useAppActive } from '../state/appState';
 import { loadAttachmentUri } from '../state/media';
 import { logError } from '../utils/log';
 
-type PlaybackAction =
-  | { readonly type: 'event'; readonly event: SlidePlaybackEvent; readonly slideId?: string }
-  | {
-      readonly type: 'reset';
-      readonly slide: ViewerSlide;
-      readonly cachedUri: string | null;
-      readonly pauseReasons: readonly PauseReason[];
-    };
+type MediaAction =
+  | { readonly type: 'event'; readonly slideId: string; readonly event: SlideMediaEvent }
+  | { readonly type: 'reset'; readonly slide: ViewerSlide; readonly cachedUri: string | null };
 
-function playbackReducer(
-  state: SlidePlaybackState | null,
-  action: PlaybackAction,
-): SlidePlaybackState | null {
-  if (action.type === 'reset') {
-    return initSlidePlayback(action.slide, action.cachedUri, action.pauseReasons);
-  }
-  if (!state) return null;
-  if (action.slideId !== undefined && state.slideId !== action.slideId) return state;
-  return transitionSlidePlayback(state, action.event);
+function mediaReducer(state: SlideMediaState | null, action: MediaAction): SlideMediaState | null {
+  if (action.type === 'reset') return initSlideMedia(action.slide, action.cachedUri);
+  if (state?.slideId !== action.slideId) return state;
+  return transitionSlideMedia(state, action.event);
 }
 
 export interface UseViewerMediaOptions {
@@ -54,31 +42,24 @@ export function useViewerMedia({
   transitioning,
   onSlideDisplayed,
 }: UseViewerMediaOptions) {
-  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+  const appActive = useAppActive();
   const [retryNonce, setRetryNonce] = useState(0);
-  const [playbackState, dispatchPlayback] = useReducer(playbackReducer, null);
+  const [mediaState, dispatchMedia] = useReducer(mediaReducer, null);
   const mediaUris = useRef(new Map<string, string>()).current;
 
   const onSlideDisplayedRef = useRef(onSlideDisplayed);
   onSlideDisplayedRef.current = onSlideDisplayed;
 
-  const pauseReasons = useMemo<readonly PauseReason[]>(() => {
-    const reasons: PauseReason[] = [];
-    if (!appActive) reasons.push('background');
-    if (transitioning) reasons.push('transition');
-    return reasons;
-  }, [appActive, transitioning]);
-  const pauseReasonsRef = useRef(pauseReasons);
-  pauseReasonsRef.current = pauseReasons;
-
   // Media is downloaded and cached by the id of the entry that carries it.
   const mediaEntryId = slide?.mediaType ? slide.id : undefined;
   const cachedUri = mediaEntryId !== undefined ? (mediaUris.get(mediaEntryId) ?? null) : null;
-  const playback: SlidePlaybackState | null = slide
-    ? playbackState && playbackState.slideId === slide.id
-      ? playbackState
-      : initSlidePlayback(slide, cachedUri, pauseReasons)
+  const media = slide
+    ? mediaState?.slideId === slide.id
+      ? mediaState
+      : initSlideMedia(slide, cachedUri)
     : null;
+  // Derived on every render, so the first render of a slide already knows what pauses it.
+  const status = media && playbackStatus(media, transitioning || !appActive);
 
   const slideId = slide?.id;
   const slideRef = useRef(slide);
@@ -88,29 +69,10 @@ export function useViewerMedia({
     const current = slideRef.current;
     if (!current || slideId === undefined) return;
     const uri = current.mediaType ? (mediaUris.get(current.id) ?? null) : null;
-    dispatchPlayback({
-      type: 'reset',
-      slide: current,
-      cachedUri: uri,
-      pauseReasons: pauseReasonsRef.current,
-    });
+    dispatchMedia({ type: 'reset', slide: current, cachedUri: uri });
   }, [slideId, mediaUris]);
 
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', nextState => {
-      const active = nextState === 'active';
-      setAppActive(active);
-      dispatchPlayback({
-        type: 'event',
-        event: active
-          ? { type: 'resume', reason: 'background' }
-          : { type: 'pause', reason: 'background' },
-      });
-    });
-    return () => sub.remove();
-  }, []);
-
-  const needsDownload = playback?.status === 'loading' && playback.mediaUri === null;
+  const needsDownload = media?.status === 'loading' && media.mediaUri === null;
   const downloadEntryId = needsDownload ? mediaEntryId : undefined;
 
   useEffect(() => {
@@ -120,7 +82,7 @@ export function useViewerMedia({
       try {
         const uri = await loadAttachmentUri(downloadEntryId, mediaUris);
         if (!cancelled) {
-          dispatchPlayback({
+          dispatchMedia({
             type: 'event',
             slideId: downloadEntryId,
             event: { type: 'mediaLoaded', uri },
@@ -129,7 +91,7 @@ export function useViewerMedia({
       } catch (e) {
         logError('storyMedia.load', e);
         if (!cancelled) {
-          dispatchPlayback({
+          dispatchMedia({
             type: 'event',
             slideId: downloadEntryId,
             event: { type: 'mediaFailed' },
@@ -157,12 +119,12 @@ export function useViewerMedia({
   }, [group, storyIdx, groups, groupIdx, mediaUris]);
 
   const isVideo = slide?.mediaType === 'video';
-  const displayed = playback !== null && isSlideDisplayed(playback);
+  const displayed = status === 'playing';
 
   const onVideoLoad = useCallback(
     (data: OnLoadData) => {
       if (slideId === undefined) return;
-      dispatchPlayback({
+      dispatchMedia({
         type: 'event',
         slideId,
         event: { type: 'videoLoaded', durationSeconds: data.duration },
@@ -175,7 +137,7 @@ export function useViewerMedia({
     (e: unknown) => {
       logError('storyVideo', e);
       if (slideId === undefined) return;
-      dispatchPlayback({
+      dispatchMedia({
         type: 'event',
         slideId,
         event: { type: 'mediaFailed' },
@@ -190,28 +152,19 @@ export function useViewerMedia({
     }
   }, [displayed, slideId]);
 
-  const pauseTransition = useCallback(() => {
-    dispatchPlayback({ type: 'event', event: { type: 'pause', reason: 'transition' } });
-  }, []);
-
-  const resumeTransition = useCallback(() => {
-    dispatchPlayback({ type: 'event', event: { type: 'resume', reason: 'transition' } });
-  }, []);
-
   const retryDownload = useCallback(() => {
     if (slideId === undefined) return;
     mediaUris.delete(slideId);
     setRetryNonce(n => n + 1);
-    dispatchPlayback({ type: 'event', slideId, event: { type: 'retry' } });
+    dispatchMedia({ type: 'event', slideId, event: { type: 'retry' } });
   }, [slideId, mediaUris]);
 
   return {
     isVideo,
-    playback,
+    media,
+    status,
     onVideoLoad,
     onVideoError,
-    pauseTransition,
-    resumeTransition,
     retryDownload,
   };
 }

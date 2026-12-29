@@ -1,5 +1,6 @@
 import { describeError } from '../errors';
-import { deviceLabel, linkProblem, orderDevices, type DeviceInfo } from '../devices';
+import type { DeviceInfo } from '../../domain/devices';
+import { deviceLabel, linkProblem, orderDevices } from '../devices';
 
 const device = (deviceId: string, name: string | null, isPrimary = false): DeviceInfo => ({
   deviceId,

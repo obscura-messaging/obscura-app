@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
-import { copyToClipboard } from '../state/store';
+import { copyToClipboard } from '../state/host';
 import { toast } from './Toast';
 import { Card } from './ui';
 import { encodeQR, type QRKind } from '../domain/qr';

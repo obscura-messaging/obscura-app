@@ -1,7 +1,8 @@
 import { UNVERIFIED_IDENTITY, type Friend } from '../../domain/friends';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
 import { getJsLog } from '../../utils/log';
-import { applyObscuraEvent, loadSession, resetSession, useStore } from '../store';
+import { applyObscuraEvent, loadSession } from '../session';
+import { resetSession, useStore } from '../store';
 import {
   acknowledgeIdentityChange,
   clearVerified,

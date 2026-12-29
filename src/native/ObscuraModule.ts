@@ -4,6 +4,7 @@ import type { ConversationItem, DeliveryStatus, DirectMessageItem, PixItem } fro
 import type { DeviceInfo } from '../domain/devices';
 import type { Friend, FriendIdentity, IdentityVerification, ProfileItem } from '../domain/friends';
 import type { MediaType } from '../domain/media';
+import type { ConnectionState } from '../domain/session';
 import type { StoryItem } from '../domain/viewer';
 
 export type {
@@ -78,7 +79,6 @@ export interface RawStoryItem {
   delivery: DeliveryStatus | null;
 }
 
-export type ConnectionState = 'disconnected' | 'connecting' | 'reconnecting' | 'connected';
 export type AuthState = 'loggedOut' | 'authenticated';
 export type AppLifecycleState = 'active' | 'background';
 

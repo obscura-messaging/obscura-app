@@ -62,7 +62,7 @@ describe('native exports match the bridge contract', () => {
 
   it.each([
     ['AuthState', 'src/native/ObscuraModule.ts'],
-    ['ConnectionState', 'src/native/ObscuraModule.ts'],
+    ['ConnectionState', 'src/domain/session.ts'],
     ['ContentKind', 'src/native/ObscuraModule.ts'],
     ['DeliveryStatus', 'src/domain/chats.ts'],
     ['FriendStatus', 'src/domain/friends.ts'],

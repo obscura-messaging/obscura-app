@@ -42,7 +42,7 @@ export function useCubeTransition() {
   const { width } = useWindowDimensions();
 
   const startTransition = useCallback(
-    (outgoing: CubeFaceSnapshot, direction: 1 | -1, onComplete?: () => void) => {
+    (outgoing: CubeFaceSnapshot, direction: 1 | -1) => {
       setTransition({ outgoing, direction });
       cube.setValue(0);
       Animated.timing(cube, {
@@ -52,7 +52,6 @@ export function useCubeTransition() {
         useNativeDriver: true,
       }).start(() => {
         setTransition(null);
-        onComplete?.();
       });
     },
     [cube],

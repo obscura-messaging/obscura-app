@@ -25,6 +25,8 @@ export interface SignedIn {
  */
 export type Session = { status: 'booting' } | { status: 'signedOut' } | SignedIn;
 
+export type ConnectionState = 'disconnected' | 'connecting' | 'reconnecting' | 'connected';
+
 export function deviceRole(isPrimary: boolean | null): DeviceRole {
   if (isPrimary === null) return 'unknown';
   return isPrimary ? 'primary' : 'linked';

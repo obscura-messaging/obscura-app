@@ -1,6 +1,7 @@
 import { Obscura } from '../native/ObscuraModule';
 import { logError } from '../utils/log';
-import { startSession, useStore } from './store';
+import { startSession } from './session';
+import { useStore } from './store';
 
 export const MIN_PASSWORD_LENGTH = 12;
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,50}$/;

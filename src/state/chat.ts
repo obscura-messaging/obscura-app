@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Obscura, onObscuraEvent, type ObscuraEvent } from '../native/ObscuraModule';
 import { logError } from '../utils/log';
-import { refreshMessages } from './store';
+import { refreshMessages } from './refresh';
 
-/** Real-time typing indicator and message sending for a 1:1 conversation. */
+/** A 1:1 conversation: typing indicators, sending, and seen receipts. */
 
 export async function notifyTyping(
   friendUserId: string,
@@ -21,6 +21,12 @@ export async function sendChatMessage(friendUserId: string, content: string): Pr
   // Not awaited: offline, the signal would hold the message back until it times out.
   Obscura.stopTyping(friendUserId).catch(e => logError('typing.stop', e));
   await Obscura.sendMessage(friendUserId, content);
+  await refreshMessages();
+}
+
+/** Send a seen receipt for an entry this user received. */
+export async function markSeen(entryId: string): Promise<void> {
+  await Obscura.markSeen(entryId);
   await refreshMessages();
 }
 

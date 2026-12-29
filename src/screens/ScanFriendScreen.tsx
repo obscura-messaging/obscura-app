@@ -2,7 +2,7 @@ import React, { useCallback } from 'react';
 import { useNavigation } from '@react-navigation/native';
 import { toast } from '../components/Toast';
 import { QRScanner } from '../components/QRScanner';
-import { addFriend } from '../state/store';
+import { addFriend } from '../state/friends';
 import { reportError } from '../utils/log';
 
 export function ScanFriendScreen() {

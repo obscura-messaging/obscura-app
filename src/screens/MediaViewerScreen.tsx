@@ -11,7 +11,8 @@ import {
   storyViewerGroups,
   type ViewerCursor,
 } from '../domain/viewer';
-import { useIdentity, useMessages, useStories, markSeen } from '../state/store';
+import { markSeen } from '../state/chat';
+import { useIdentity, useMessages, useStories } from '../state/store';
 import { logError } from '../utils/log';
 import type { RootStackScreenProps } from '../navigation/types';
 import { useTheme } from '../theme';
@@ -64,15 +65,7 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
   const storyIdx = resolved?.storyIdx ?? -1;
   const slideId = slide?.id;
 
-  const {
-    isVideo,
-    playback,
-    onVideoLoad,
-    onVideoError,
-    pauseTransition,
-    resumeTransition,
-    retryDownload,
-  } = useViewerMedia({
+  const { isVideo, media, status, onVideoLoad, onVideoError, retryDownload } = useViewerMedia({
     slide,
     group,
     storyIdx,
@@ -108,16 +101,15 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
     [navigation, markCurrentViewed],
   );
 
-  const mediaUri = playback?.mediaUri ?? null;
+  const mediaUri = media?.mediaUri ?? null;
 
   const turnTo = useCallback(
     (nextCursor: ViewerCursor, direction: 1 | -1) => {
       if (!group) return;
-      pauseTransition();
       setCursor(nextCursor);
-      startTransition({ group, storyIdx, mediaUri }, direction, resumeTransition);
+      startTransition({ group, storyIdx, mediaUri }, direction);
     },
-    [group, storyIdx, mediaUri, pauseTransition, resumeTransition, startTransition],
+    [group, storyIdx, mediaUri, startTransition],
   );
 
   const applyStep = useCallback(
@@ -152,8 +144,7 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
     retryDownload();
   }, [slideId, progress, retryDownload]);
 
-  const playbackStatus = playback?.status;
-  const playbackDurationMs = playback?.durationMs ?? 0;
+  const durationMs = media?.durationMs ?? 0;
 
   useEffect(() => {
     if (progressSlideId.current !== slideId) {
@@ -161,10 +152,10 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
       progressFraction.current = 0;
       progress.setValue(0);
     }
-    if (playbackStatus !== 'playing' || slideId === undefined) return;
+    if (status !== 'playing' || slideId === undefined) return;
     const capturedSlideId = slideId;
     const remaining = Math.max(0, 1 - progressFraction.current);
-    const remainingMs = Math.max(1, Math.round(playbackDurationMs * remaining));
+    const remainingMs = Math.max(1, Math.round(durationMs * remaining));
     const anim = Animated.timing(progress, {
       toValue: 1,
       duration: remainingMs,
@@ -181,7 +172,7 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
         }
       });
     };
-  }, [slideId, playbackStatus, playbackDurationMs, isVideo, advance, progress]);
+  }, [slideId, status, durationMs, isVideo, advance, progress]);
 
   const dismissY = useRef(new Animated.Value(0)).current;
   const dismissScale = useMemo(
@@ -222,7 +213,7 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
   }, [dismissY, navigation]);
 
   const containerStyle = [styles.container, { backgroundColor: colors.bg }];
-  if (!group || !slide || !playback) return <View style={containerStyle} />;
+  if (!group || !slide || !media) return <View style={containerStyle} />;
 
   return (
     <View style={containerStyle} {...dismissResponder.panHandlers}>
@@ -247,11 +238,11 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
         <ViewerFace
           group={group}
           storyIdx={storyIdx}
-          mediaUri={playback.mediaUri}
-          mediaLoading={playback.status === 'loading'}
-          mediaFailed={playback.status === 'failed'}
+          mediaUri={media.mediaUri}
+          mediaLoading={status === 'loading'}
+          mediaFailed={status === 'failed'}
           progress={progress}
-          paused={playback.status !== 'playing'}
+          paused={status !== 'playing'}
           onVideoLoad={onVideoLoad}
           onVideoEnd={advance}
           onVideoError={onVideoError}
@@ -264,7 +255,7 @@ export function MediaViewerScreen({ route, navigation }: RootStackScreenProps<'M
           <TouchableOpacity style={styles.tapRight} onPress={advance} activeOpacity={1} />
         </View>
 
-        {playback.status === 'failed' && <ViewerErrorOverlay onRetry={retryMedia} />}
+        {status === 'failed' && <ViewerErrorOverlay onRetry={retryMedia} />}
       </Animated.View>
     </View>
   );

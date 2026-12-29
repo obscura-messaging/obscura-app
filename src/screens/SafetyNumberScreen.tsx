@@ -3,14 +3,9 @@ import { Text, StyleSheet, Platform } from 'react-native';
 import { toast } from '../components/Toast';
 import { Button, Card, Screen } from '../components/ui';
 import { reportError } from '../utils/log';
-import { safetyNumberRows, verificationView } from '../domain/verification';
+import { safetyNumberRows, verificationView, type SafetyNumber } from '../domain/verification';
 import { useFriend } from '../state/store';
-import {
-  clearVerified,
-  loadSafetyNumber,
-  markVerified,
-  type SafetyNumber,
-} from '../state/verification';
+import { clearVerified, loadSafetyNumber, markVerified } from '../state/verification';
 import type { RootStackScreenProps } from '../navigation/types';
 import { useThemedStyles, type Theme } from '../theme';
 

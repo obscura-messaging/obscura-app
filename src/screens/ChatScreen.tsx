@@ -21,8 +21,8 @@ import {
   unseenVisibleMessageIds,
   type ChatTimelineItem,
 } from '../domain/chats';
-import { useSignedIn, useMessages, useAcceptedFriends, markSeen } from '../state/store';
-import { usePeerTyping, notifyTyping, sendChatMessage } from '../state/chat';
+import { useSignedIn, useMessages, useAcceptedFriends } from '../state/store';
+import { markSeen, usePeerTyping, notifyTyping, sendChatMessage } from '../state/chat';
 import { acknowledgeIdentityChange } from '../state/verification';
 import { identityChangeNotice } from '../domain/verification';
 import { useAppActive } from '../state/appState';
