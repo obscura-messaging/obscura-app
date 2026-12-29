@@ -98,26 +98,32 @@ pub fn accept(ctx: &DbContext<'_>, user_id: &str) -> Result<(), ObscuraError> {
     Ok(())
 }
 
-pub fn remove(ctx: &DbContext<'_>, user_id: &str) -> Result<(), ObscuraError> {
-    let changed = ctx
-        .conn
-        .execute("DELETE FROM friends WHERE user_id = ?1", params![user_id])?;
-    if changed > 0 {
-        outbox::cancel_recipient(ctx, user_id)?;
+pub fn remove(ctx: &DbContext<'_>, user_id: &str, now: i64) -> Result<(), ObscuraError> {
+    if forget(ctx, user_id, now)? {
         list_changed(ctx)?;
     }
     Ok(())
 }
 
+/// Drops a friend along with everything that was shared with them. Their devices and sessions
+/// stay: whatever they still send can only be acknowledged once it is decrypted.
+fn forget(ctx: &DbContext<'_>, user_id: &str, now: i64) -> Result<bool, ObscuraError> {
+    let known = ctx
+        .conn
+        .execute("DELETE FROM friends WHERE user_id = ?1", params![user_id])?
+        > 0;
+    if known {
+        outbox::cancel_recipient(ctx, user_id)?;
+        content_store::erase_user(ctx, user_id, now)?;
+    }
+    Ok(known)
+}
+
 /// Adopts the primary's list on a linked device.
-pub fn replace(ctx: &DbContext<'_>, list: &FriendList) -> Result<(), ObscuraError> {
+pub fn replace(ctx: &DbContext<'_>, list: &FriendList, now: i64) -> Result<(), ObscuraError> {
     for known in get_all(ctx.conn)? {
         if !list.friends.iter().any(|f| f.user_id == known.user_id) {
-            ctx.conn.execute(
-                "DELETE FROM friends WHERE user_id = ?1",
-                params![known.user_id],
-            )?;
-            outbox::cancel_recipient(ctx, &known.user_id)?;
+            forget(ctx, &known.user_id, now)?;
         }
     }
     for f in &list.friends {

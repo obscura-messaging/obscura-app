@@ -53,6 +53,8 @@ pub trait ClientEventListener: Send + Sync {
     fn on_content_received(&self, kind: ContentKind);
     /// The `delivery` of an entry changed; re-read entries of `kind`.
     fn on_delivery_changed(&self, kind: ContentKind);
+    /// Entries of `kind`, or a profile, were erased; re-read them.
+    fn on_content_erased(&self, kind: ContentKind);
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool);
 }
 

@@ -25,7 +25,7 @@ export interface ResizedImage {
   height: number;
 }
 
-/** One capture, uploaded once and sent to each recipient and optionally the story. */
+/** One capture, sent to each recipient and optionally the story. */
 export interface CaptureRequest {
   path: string;
   mediaType: MediaType;
@@ -37,7 +37,7 @@ export interface CaptureRequest {
   toStory: boolean;
 }
 
-/** The content kinds the core reports as changed, by events and `sweepExpired`. */
+/** The content kinds the core reports as changed, by its events. */
 export type ContentKind = 'directMessage' | 'pix' | 'seen' | 'story' | 'profile';
 
 export interface RawDirectMessageItem {
@@ -134,13 +134,12 @@ export interface ObscuraBridge extends TurboModule, EventModule {
 
   getConversationItems(): Promise<RawConversationItem[]>;
   sendMessage(peerUserId: string, content: string): Promise<string>;
-  /** Resolves once uploaded and queued for every recipient; rejects, queueing nothing, if the upload fails. */
+  /** Resolves once stored for every recipient, to be uploaded and sent from there; rejects storing nothing. */
   sendCapture(capture: CaptureRequest): Promise<void>;
   markSeen(entryId: string): Promise<void>;
   getStories(): Promise<RawStoryItem[]>;
   getProfiles(): Promise<ProfileItem[]>;
   updateProfile(displayName: string, bio: string): Promise<void>;
-  sweepExpired(): Promise<ContentKind[]>;
 
   sendTyping(peerUserId: string): Promise<void>;
   stopTyping(peerUserId: string): Promise<void>;
@@ -250,6 +249,8 @@ export type ObscuraEvent =
   | { type: 'contentReceived'; kind: ContentKind }
   /** The `delivery` of an own entry of this kind changed. */
   | { type: 'deliveryChanged'; kind: ContentKind }
+  /** Expired, or erased along with a removed friend. */
+  | { type: 'contentErased'; kind: ContentKind }
   | { type: 'typingChanged'; peerUserId: string; typing: boolean }
   | { type: 'pushTokenReceived'; token: string };
 

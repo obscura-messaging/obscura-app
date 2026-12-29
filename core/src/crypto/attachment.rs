@@ -262,14 +262,14 @@ pub fn purge_all_cached(cache_dir: &Path) -> Result<(), ObscuraError> {
     }
 }
 
-/// Best-effort removal of orphaned regular files in `processed_dir` whose
+/// Best-effort removal of orphaned regular files in `dir` whose
 /// modification time is older than `max_age_secs`. Skips directories and
-/// symlinks, and treats a missing `processed_dir` as a clean no-op.
-pub fn sweep_processed_cache(processed_dir: &Path, max_age_secs: u64) {
+/// symlinks, and treats a missing `dir` as a clean no-op.
+pub fn sweep_temp_files(dir: &Path, max_age_secs: u64) {
     let Some(cutoff) = SystemTime::now().checked_sub(Duration::from_secs(max_age_secs)) else {
         return;
     };
-    let Ok(entries) = fs::read_dir(processed_dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -296,7 +296,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn sweep_processed_cache_removes_only_old_regular_files() {
+    fn sweep_temp_files_removes_only_old_regular_files() {
         let dir = tempdir().unwrap();
         let old_file = dir.path().join("old.jpg");
         let recent_file = dir.path().join("recent.jpg");
@@ -322,7 +322,7 @@ mod tests {
             link
         };
 
-        sweep_processed_cache(dir.path(), 3600);
+        sweep_temp_files(dir.path(), 3600);
 
         assert!(!old_file.exists(), "old regular file should be deleted");
         assert!(recent_file.exists(), "recent regular file should be kept");
@@ -339,10 +339,10 @@ mod tests {
     }
 
     #[test]
-    fn sweep_processed_cache_missing_dir_is_noop() {
+    fn sweep_temp_files_missing_dir_is_noop() {
         let dir = tempdir().unwrap();
         let missing = dir.path().join("does-not-exist");
-        sweep_processed_cache(&missing, 3600);
+        sweep_temp_files(&missing, 3600);
         assert!(!missing.exists());
     }
 }

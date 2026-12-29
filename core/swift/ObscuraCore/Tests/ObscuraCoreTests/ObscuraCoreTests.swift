@@ -44,6 +44,7 @@ private final class NoopListener: ClientEventListener, @unchecked Sendable {
     func onFriendRequestReceived() {}
     func onContentReceived(kind: ContentKind) {}
     func onDeliveryChanged(kind: ContentKind) {}
+    func onContentErased(kind: ContentKind) {}
     func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {}
 }
 

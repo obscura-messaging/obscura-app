@@ -21,6 +21,7 @@ private final class NseEventListener: ClientEventListener, @unchecked Sendable {
     func onFriendRequestReceived() {}
     func onContentReceived(kind: ContentKind) {}
     func onDeliveryChanged(kind: ContentKind) {}
+    func onContentErased(kind: ContentKind) {}
     func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {}
 }
 
@@ -61,6 +62,9 @@ private final class NseAccountStorageHost: AccountStorageHost, @unchecked Sendab
         try? FileManager.default.removeItem(at: userDir)
         DatabaseSecret.delete(userId: account, accessGroup: SharedContainer.keychainAccessGroup)
     }
+
+    /// Only the app sweeps signed-out accounts; it has the attachment cache.
+    func storedAccounts() -> [String] { [] }
 
     func onDatabaseOpened(path: String) {
         try? FileManager.default.setAttributes(Self.protection, ofItemAtPath: path)

@@ -195,31 +195,9 @@ const REFRESH_FOR_KIND: Record<ContentKind, () => Promise<void>> = {
   profile: refreshProfiles,
 };
 
-/** Refresh each slice the given kinds live in, once. */
-async function refreshSlicesForKinds(kinds: Iterable<ContentKind>): Promise<void> {
-  const refreshers = new Set(Array.from(kinds, kind => REFRESH_FOR_KIND[kind]));
-  await Promise.all(Array.from(refreshers, refresh => refresh()));
-}
-
 export async function refreshAll(): Promise<void> {
   await Promise.all([refreshMessages(), refreshStories(), refreshProfiles()]);
 }
-
-export const sweepAndRefresh: () => Promise<void> = coalesce(async () => {
-  try {
-    const touched = await Obscura.sweepExpired();
-    await refreshSlicesForKinds(touched);
-  } catch (e) {
-    logError('expiry.sweep', e);
-  }
-});
-
-/** Everything "the network or the app came back" means: receive and expire. */
-async function syncAll(): Promise<void> {
-  await Promise.all([refreshAll(), sweepAndRefresh()]);
-}
-
-const SWEEP_INTERVAL_MS = 30 * 1000;
 
 // ─── Writes ──────────────────────────────────────────────
 
@@ -300,7 +278,7 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
     case 'connectionChanged':
       useStore.setState({ connState: event.state });
       // The server redelivers anything unacknowledged on reconnect.
-      if (event.state === 'connected') await syncAll();
+      if (event.state === 'connected') await refreshAll();
       return;
     case 'authStateChanged':
       if (event.state === 'loggedOut') resetSession();
@@ -308,7 +286,7 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
       return;
     case 'appStateChanged':
       // Native code may have stored rows while JS was suspended.
-      if (event.state === 'active') await syncAll();
+      if (event.state === 'active') await refreshAll();
       return;
     case 'pushTokenReceived':
       if (useStore.getState().session.status === 'signedIn') {
@@ -317,7 +295,8 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
       return;
     case 'contentReceived':
     case 'deliveryChanged':
-      await refreshSlicesForKinds([event.kind]);
+    case 'contentErased':
+      if (useStore.getState().session.status === 'signedIn') await REFRESH_FOR_KIND[event.kind]();
       return;
   }
 }
@@ -353,8 +332,8 @@ export async function loadSession(): Promise<boolean> {
     connState,
     friends,
   });
-  // Push can store rows with no JS running and `contentReceived` may be dropped, so cold start syncs.
-  await syncAll();
+  // Push can store rows with no JS running and `contentReceived` may be dropped, so cold start refreshes.
+  await refreshAll();
   return true;
 }
 
@@ -387,7 +366,7 @@ export function shouldRequestStartupPermissions(
   return signedIn && connState === 'connected' && !alreadyRequested;
 }
 
-/** Mounted once at the app root: the auth check, the event subscription and the signed-in loops. */
+/** Mounted once at the app root: the auth check, the event subscription and the startup permissions. */
 /* istanbul ignore next */
 export function ObscuraBootstrap(): null {
   useEffect(() => {
@@ -403,14 +382,6 @@ export function ObscuraBootstrap(): null {
   );
 
   const signedIn = useStore(s => s.session.status === 'signedIn');
-  useEffect(() => {
-    if (!signedIn) return;
-    const timer = setInterval(() => {
-      sweepAndRefresh();
-    }, SWEEP_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [signedIn]);
-
   // Once per session, after the first connect. Android drops concurrent permission prompts.
   const connState = useStore(s => s.connState);
   const permissionsRequested = useRef(false);

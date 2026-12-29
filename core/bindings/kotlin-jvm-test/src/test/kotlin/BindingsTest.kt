@@ -67,6 +67,7 @@ private class RecordingListener : ClientEventListener {
     override fun onFriendRequestReceived() {}
     override fun onContentReceived(kind: ContentKind) { kinds += kind }
     override fun onDeliveryChanged(kind: ContentKind) {}
+    override fun onContentErased(kind: ContentKind) {}
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
 }
 

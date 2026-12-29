@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rand::Rng;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
@@ -11,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::auth::{AuthManager, Credentials, TokenStatus};
 use crate::crypto::prekeys;
 use crate::error::ObscuraError;
-use crate::lifecycle::{AppLifecycle, GenericNotice, PushDrainOutcome};
+use crate::lifecycle::{AppLifecycle, PushDrainOutcome};
 use crate::messaging::messenger::Messenger;
 use crate::messaging::sender::MessageSender;
 use crate::network::api::APIClient;
@@ -21,6 +22,7 @@ use crate::redact::{RedactingLogger, redact};
 use crate::store::content_store;
 use crate::store::device_store;
 use crate::store::friend_store;
+use crate::store::outbox::{self, Lane};
 use crate::store::{DbHandle, EffectDispatcher, PostCommitEffect, identity_store};
 use crate::types::{
     AuthState, ConnectionState, ContentKind, ConversationItem, DeviceInfo, Friend, LinkRequest,
@@ -40,12 +42,12 @@ mod receive;
 mod session;
 
 pub(crate) use linking::LinkTicket;
-pub use media::AttachmentUpload;
 
 use delivery::Delivery;
 use interruptible::Interruptible;
 use linking::LinkCoordinator;
 
+const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 const DEBUG_LOG_SIZE: usize = 200;
 
 /// Queued by an effect for the platform, which must not be called from inside the operation that
@@ -57,6 +59,7 @@ enum ListenerEvent {
     FriendRequestReceived,
     ContentReceived(ContentKind),
     DeliveryChanged(ContentKind),
+    ContentErased(ContentKind),
 }
 
 #[derive(uniffi::Object)]
@@ -247,9 +250,9 @@ impl ObscuraClient {
     }
 
     pub async fn register_push_token(&self, token: String) -> Result<(), ObscuraError> {
-        self.require_fresh_token().await?;
-        self.api
-            .register_push_token(&token, self.push_platform)
+        self.auth.require_credentials()?;
+        self.db
+            .write_tx(move |ctx| outbox::owe_push_token(ctx, &token))
             .await
     }
 
@@ -366,10 +369,6 @@ impl ObscuraClient {
         self.update_profile_impl(display_name, bio).await
     }
 
-    pub async fn sweep_expired(&self) -> Result<Vec<ContentKind>, ObscuraError> {
-        self.sweep_expired_at((self.clock)()).await
-    }
-
     pub async fn send_typing(
         &self,
         peer_user_id: String,
@@ -446,18 +445,14 @@ impl ObscuraClient {
         let dispatcher: EffectDispatcher = Arc::new(move |effect| match effect {
             PostCommitEffect::IdentityChanged(_) => queue(ListenerEvent::IdentityChanged),
             PostCommitEffect::FriendsChanged => queue(ListenerEvent::FriendsChanged),
-            PostCommitEffect::FriendRequestReceived => {
-                lifecycle_for_eff.update(|lc| lc.observe(GenericNotice::NewFriendRequest));
-                queue(ListenerEvent::FriendRequestReceived);
-            }
-            PostCommitEffect::ContentReceived(kind) => {
-                if let Some(notice) = GenericNotice::for_content(kind) {
-                    lifecycle_for_eff.update(|lc| lc.observe(notice));
-                }
-                queue(ListenerEvent::ContentReceived(kind));
+            PostCommitEffect::FriendRequestReceived => queue(ListenerEvent::FriendRequestReceived),
+            PostCommitEffect::ContentReceived(kind) => queue(ListenerEvent::ContentReceived(kind)),
+            PostCommitEffect::ContentErased(kind) => queue(ListenerEvent::ContentErased(kind)),
+            PostCommitEffect::Notice(notice) => {
+                lifecycle_for_eff.update(|lc| lc.observe(notice));
             }
             PostCommitEffect::DeliveryChanged(kind) => queue(ListenerEvent::DeliveryChanged(kind)),
-            PostCommitEffect::DeliveryOwed => delivery_for_eff.wake(),
+            PostCommitEffect::DeliveryOwed(lane) => delivery_for_eff.wake(lane),
         });
         let db = DbHandle::open(
             config.database_path.as_deref(),
@@ -526,7 +521,8 @@ impl ObscuraClient {
                     before_connect,
                     Arc::new(move |st| {
                         if st == ConnectionState::Connected {
-                            delivery_for_gw.wake();
+                            delivery_for_gw.wake(Lane::Server);
+                            delivery_for_gw.wake(Lane::Devices);
                         }
                         listener_for_gw.on_connection_state_changed(st);
                     }),
@@ -622,6 +618,9 @@ impl ObscuraClient {
                     Some(ListenerEvent::DeliveryChanged(kind)) => {
                         listener_for_disp.on_delivery_changed(kind);
                     }
+                    Some(ListenerEvent::ContentErased(kind)) => {
+                        listener_for_disp.on_content_erased(kind);
+                    }
                     None => event_queued.notified().await,
                 }
             }
@@ -663,9 +662,19 @@ impl ObscuraClient {
             }
             timer.abort();
         });
-        let delivery_job = delivery.spawn_worker(Arc::downgrade(&client));
-        *client.jobs.lock().unwrap_or_else(|p| p.into_inner()) =
-            vec![disp_job, recv_job, pk_job, delivery_job];
+        let weak_for_sweep = Arc::downgrade(&client);
+        let sweep_job = crate::runtime::spawn(async move {
+            while let Some(c) = weak_for_sweep.upgrade() {
+                c.sweep_expired().await;
+                drop(c);
+                tokio::time::sleep(SWEEP_INTERVAL).await;
+            }
+        });
+        let [device_job, server_job] = [Lane::Devices, Lane::Server]
+            .map(|lane| Arc::clone(&delivery).spawn_worker(lane, Arc::downgrade(&client)));
+        *client.jobs.lock().unwrap_or_else(|p| p.into_inner()) = vec![
+            disp_job, recv_job, pk_job, sweep_job, device_job, server_job,
+        ];
 
         Ok(client)
     }

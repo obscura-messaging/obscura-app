@@ -628,33 +628,25 @@ async fn token_refresh_retries_401_handles_429_and_rejects_invalid_refresh() {
     let alice_dev = alice.client.device_id().unwrap();
     server.invalidate_access_token(&alice_dev);
     server.push_override(
-        "/v1/push-token",
+        "/v1/devices",
         HttpResponse {
             status: 429,
             body: b"rate limited".to_vec(),
             retry_after: Some("0".to_owned()),
         },
     );
-    alice
-        .client
-        .register_push_token("fcm_tok_1".to_owned())
-        .await
-        .unwrap();
+    alice.client.devices().await.unwrap();
 
     // Retry-After > 10s throws immediately without waiting
     server.push_override(
-        "/v1/push-token",
+        "/v1/devices",
         HttpResponse {
             status: 429,
             body: b"long wait".to_vec(),
             retry_after: Some("60".to_owned()),
         },
     );
-    let rate_err = alice
-        .client
-        .register_push_token("fcm_tok_2".to_owned())
-        .await
-        .unwrap_err();
+    let rate_err = alice.client.devices().await.unwrap_err();
     assert!(matches!(rate_err, ObscuraError::Http { status: 429, .. }));
 
     // Malformed reset_account response preserves local data
@@ -680,11 +672,7 @@ async fn token_refresh_retries_401_handles_429_and_rejects_invalid_refresh() {
     // Rejected refresh signs out and transitions to LoggedOut
     server.set_reject_refresh(true);
     server.invalidate_access_token(&alice_dev);
-    let auth_err = alice
-        .client
-        .register_push_token("fcm_tok_3".to_owned())
-        .await
-        .unwrap_err();
+    let auth_err = alice.client.devices().await.unwrap_err();
     assert_eq!(auth_err, ObscuraError::NotAuthenticated);
     assert_eq!(alice.client.auth_state(), AuthState::LoggedOut);
 
@@ -1227,7 +1215,7 @@ async fn attachment_that_expires_during_download_leaves_no_cached_file() {
 }
 
 #[tokio::test]
-async fn sweep_retains_pending_media_purge_on_delete_failure_and_retries() {
+async fn sweep_retries_an_attachment_whose_cached_file_was_not_deleted() {
     let server = FakeServerTransport::default();
     let temp = tempfile::tempdir().unwrap();
     let cache_dir = temp.path().join("cache");
@@ -1303,20 +1291,19 @@ async fn sweep_retains_pending_media_purge_on_delete_failure_and_retries() {
     std::fs::remove_dir(&first_path).unwrap();
     std::fs::write(&first_path, b"retry-payload").unwrap();
 
-    // The next sweep must retry the retained pending_media_purges entry.
+    // The next sweep must retry the attachment, which is still known.
     alice.client.sweep_expired_at(far_future + 1).await.unwrap();
     assert!(
         !first_path.exists(),
         "subsequent sweep must retry and delete the previously failed ref"
     );
 
-    // Once purged, the pending marker is removed so a later sweep does not
-    // touch a file at the same path.
+    // Once purged it is forgotten, so a later sweep does not touch a file at the same path.
     std::fs::write(&first_path, b"after-purge").unwrap();
     alice.client.sweep_expired_at(far_future + 2).await.unwrap();
     assert!(
         first_path.exists(),
-        "pending_media_purges marker must be removed after a successful purge"
+        "an attachment must be forgotten once its file is gone"
     );
 
     alice.client.shutdown().await;

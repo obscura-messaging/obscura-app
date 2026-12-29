@@ -3,8 +3,6 @@ package dev.barrelmaker.obscura
 import java.io.File
 
 internal object AppFiles {
-    const val PROCESSED_DIR_NAME = "processed"
-
     /**
      * Canonicalize candidate root directories, dropping missing/unresolvable entries
      * and duplicates.

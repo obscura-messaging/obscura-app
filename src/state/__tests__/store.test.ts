@@ -12,7 +12,6 @@ import {
   refreshFriends,
   resetSession,
   logout,
-  sweepAndRefresh,
   subscribeToLaunchScreen,
   loadDebugLog,
   copyToClipboard,
@@ -293,8 +292,7 @@ describe('slice refresh & coalescing', () => {
     expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_race']);
   });
 
-  it('coalesces concurrent refreshStories, refreshProfiles, and sweepAndRefresh calls into at most one in-flight + one trailing pass', async () => {
-    bridge.__setSweepResult(['story']);
+  it('coalesces concurrent refreshStories and refreshProfiles calls into at most one in-flight + one trailing pass', async () => {
     bridge.__calls.length = 0;
 
     await Promise.all([refreshStories(), refreshStories(), refreshStories()]);
@@ -303,21 +301,16 @@ describe('slice refresh & coalescing', () => {
     bridge.__calls.length = 0;
     await Promise.all([refreshProfiles(), refreshProfiles(), refreshProfiles()]);
     expect(bridge.__calls.filter(c => c === 'getProfiles')).toHaveLength(2);
-
-    bridge.__calls.length = 0;
-    await Promise.all([sweepAndRefresh(), sweepAndRefresh(), sweepAndRefresh()]);
-    expect(bridge.__calls.filter(c => c === 'sweepExpired')).toHaveLength(2);
   });
 
-  it('swallows refresh, sweepExpired, event handler, and bootstrap failures rather than rejecting', async () => {
+  it('swallows refresh, event handler, and bootstrap failures rather than rejecting', async () => {
     session();
     bridge.__failNext('getConversationItems', 'STORAGE_ERROR');
     bridge.__failNext('getStories', 'STORAGE_ERROR');
     bridge.__failNext('getProfiles', 'STORAGE_ERROR');
-    bridge.__failNext('sweepExpired', 'STORAGE_ERROR');
 
     await expect(
-      Promise.all([refreshMessages(), refreshStories(), refreshProfiles(), sweepAndRefresh()]),
+      Promise.all([refreshMessages(), refreshStories(), refreshProfiles()]),
     ).resolves.toBeDefined();
 
     bridge.__failNext('getFriends', 'STORAGE_ERROR');
@@ -339,7 +332,7 @@ describe('slice refresh & coalescing', () => {
 });
 
 describe('event and lifecycle sync triggers', () => {
-  it('refreshes all slices and sweeps expired on reconnect', async () => {
+  it('refreshes all slices on reconnect', async () => {
     session();
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
 
@@ -347,7 +340,6 @@ describe('event and lifecycle sync triggers', () => {
 
     expect(useStore.getState().connState).toBe('connected');
     expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_1']);
-    expect(bridge.__calls).toContain('sweepExpired');
   });
 
   it.each<ConnectionState>(['disconnected', 'connecting', 'reconnecting'])(
@@ -363,7 +355,7 @@ describe('event and lifecycle sync triggers', () => {
     },
   );
 
-  it('refreshes and sweeps on foreground, connected or not', async () => {
+  it('refreshes on foreground, connected or not', async () => {
     session();
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
 
@@ -371,7 +363,6 @@ describe('event and lifecycle sync triggers', () => {
     bridge.__calls.length = 0;
     await applyObscuraEvent({ type: 'appStateChanged', state: 'active' });
     expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_1']);
-    expect(bridge.__calls).toContain('sweepExpired');
   });
 
   it('does not sync on background', async () => {
@@ -395,7 +386,7 @@ describe('event and lifecycle sync triggers', () => {
     bridge.__deliverStory({ id: 's_1', authorUserId: BOB, content: 'story' });
     bridge.__deliverProfile({ userId: BOB, displayName: 'Bobby' });
 
-    for (const type of ['contentReceived', 'deliveryChanged'] as const) {
+    for (const type of ['contentReceived', 'deliveryChanged', 'contentErased'] as const) {
       bridge.__calls.length = 0;
       await applyObscuraEvent({ type, kind });
       expect(bridge.__calls).toEqual([expectedCall]);
@@ -409,6 +400,12 @@ describe('event and lifecycle sync triggers', () => {
     expect(useStore.getState().profiles.map(p => p.displayName)).toEqual(
       expectedCall === 'getProfiles' ? ['Bobby'] : [],
     );
+  });
+
+  it('reads nothing for content that changed while signed out', async () => {
+    bridge.__calls.length = 0;
+    await applyObscuraEvent({ type: 'contentErased', kind: 'story' });
+    expect(bridge.__calls).toEqual([]);
   });
 
   it('loads identity, friends, and all slices on cold start, falling back on individual pull failures', async () => {

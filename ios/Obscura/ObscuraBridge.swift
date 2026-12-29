@@ -86,7 +86,7 @@ private extension MediaType {
 @objc(ObscuraBridge)
 final class ObscuraBridge: RCTEventEmitter {
     private static weak var shared: ObscuraBridge?
-    private static var didSweepProcessedCache = false
+    private static var didSweepTempFiles = false
 
     private var hasListeners = false
     private var authenticating = false
@@ -124,6 +124,9 @@ final class ObscuraBridge: RCTEventEmitter {
         ObscuraSession.shared.onDeliveryChangedCallback = { [weak self] kind in
             self?.emit(.deliveryChanged, ["kind": kind.jsValue])
         }
+        ObscuraSession.shared.onContentErasedCallback = { [weak self] kind in
+            self?.emit(.contentErased, ["kind": kind.jsValue])
+        }
         ObscuraSession.shared.onPeerTypingChangedCallback = { [weak self] peerUserId, isTyping in
             self?.emit(.typingChanged, ["peerUserId": peerUserId, "typing": isTyping])
         }
@@ -140,11 +143,12 @@ final class ObscuraBridge: RCTEventEmitter {
             self?.bindEvents(client)
         }
         bindEvents(ObscuraSession.shared.client)
-        if !ObscuraBridge.didSweepProcessedCache {
-            ObscuraBridge.didSweepProcessedCache = true
-            let processedDir = ObscuraBridge.processedCacheDirectory().path
+        // Captures and resized photos left by a process that died before sending or discarding them.
+        if !ObscuraBridge.didSweepTempFiles {
+            ObscuraBridge.didSweepTempFiles = true
+            let tempDir = FileManager.default.temporaryDirectory.path
             Task.detached(priority: .utility) {
-                ObscuraCore.sweepProcessedCache(processedDir: processedDir, maxAgeSecs: 3600)
+                ObscuraCore.sweepTempFiles(dir: tempDir, maxAgeSecs: 3600)
             }
         }
     }
@@ -169,7 +173,7 @@ final class ObscuraBridge: RCTEventEmitter {
     private enum BridgeEvent: String {
         case connectionChanged, authStateChanged, appStateChanged
         case launchedFrom, friendsChanged, identityChanged, contentReceived, deliveryChanged
-        case typingChanged, pushTokenReceived
+        case contentErased, typingChanged, pushTokenReceived
     }
 
     /// Emit one `ObscuraEvent`. Folds `type` into the payload, matching Android's
@@ -628,15 +632,6 @@ extension ObscuraBridge {
         }
     }
 
-    @objc(sweepExpired:rejecter:)
-    func sweepExpired(_ resolve: @escaping RCTPromiseResolveBlock,
-                      rejecter reject: @escaping RCTPromiseRejectBlock) {
-        settle(resolve, reject, fallbackCode: "SWEEP_EXPIRED_ERROR") {
-            let touched = try await self.client.sweepExpired()
-            return touched.map(\.jsValue)
-        }
-    }
-
     /// JS holds local ids as strings, since its numbers cannot represent every Int64.
     static func localId(_ id: String) throws -> Int64 {
         guard let id = Int64(id) else { throw ObscuraError.InvalidArgument(reason: "Invalid entry id") }
@@ -872,15 +867,8 @@ extension ObscuraBridge {
         return URL(fileURLWithPath: resolvedPath)
     }
 
-    nonisolated private static func processedCacheDirectory() -> URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("processed", isDirectory: true)
-    }
-
     nonisolated private static func outputImageURL() -> URL {
-        let dir = processedCacheDirectory()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("\(UUID().uuidString).jpg")
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jpg")
     }
 
     /// Re-encode the image at `srcPath` as JPEG so its largest side is ≤ `maxDim`.

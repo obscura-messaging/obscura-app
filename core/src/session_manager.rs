@@ -10,13 +10,16 @@ use crate::auth::validate_username;
 use crate::client::ObscuraClient;
 use crate::crypto::attachment;
 use crate::error::ObscuraError;
+use crate::expiry;
 use crate::lifecycle::PushDrainOutcome;
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
 use crate::redact::RedactingLogger;
+use crate::store::DbHandle;
 use crate::types::{AuthState, ObscuraClientConfig, PushPlatform};
 
-/// How long a suspend waits for deliveries under way, within the host's background task.
-const SUSPEND_DELIVERY_GRACE: Duration = Duration::from_secs(5);
+/// How long a suspend waits for deliveries under way: long enough for most uploads, and within the
+/// 30 seconds or so that iOS gives a background task.
+const SUSPEND_DELIVERY_GRACE: Duration = Duration::from_secs(20);
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct SessionManagerConfig {
@@ -41,6 +44,10 @@ pub trait AccountStorageHost: Send + Sync {
 
     /// Deletes the database files and key material for `account` during recovery.
     fn discard_account_storage(&self, account: String);
+
+    /// Every account with a database on this device, signed in or not, so that what expires in
+    /// one nobody is signed in to is erased too.
+    fn stored_accounts(&self) -> Vec<String>;
 
     /// Invoked immediately after the database at `path` is opened (e.g. to apply iOS file
     /// protection attributes).
@@ -286,6 +293,32 @@ impl SessionManagerInner {
         Some(opened)
     }
 
+    async fn sweep_closed_accounts_locked(&self, cancel: &CancellationToken) {
+        let live = self.live_entry().map(|entry| entry.username);
+        for account in self.storage_host.stored_accounts() {
+            if cancel.is_cancelled() {
+                return;
+            }
+            if live.as_ref() != Some(&account)
+                && let Err(e) = self.sweep_closed_account(account).await
+            {
+                self.logger
+                    .log(format!("Sweeping a signed-out account failed: {e}"));
+            }
+        }
+    }
+
+    async fn sweep_closed_account(&self, account: String) -> Result<(), ObscuraError> {
+        let path = self.storage_host.database_path(account.clone())?;
+        let key = self.storage_host.database_key(account)?;
+        let db = DbHandle::open(Some(&path), &key, None)?;
+        self.storage_host.on_database_opened(path);
+        let cache_dir = self.config.attachment_cache_dir.as_deref().map(Path::new);
+        let swept = expiry::sweep(&db, cache_dir, (self.clock)(), |m| self.logger.log(m)).await;
+        db.shutdown().await;
+        swept
+    }
+
     async fn cancel_and_wait_restore(&self) {
         let handle = self
             .restore_handle
@@ -364,9 +397,11 @@ impl SessionManager {
 
         let inner = Arc::clone(&self.inner);
         crate::runtime::spawn(async move {
-            let _done = RestoreDoneGuard(done_tx);
+            let done = RestoreDoneGuard(done_tx);
             let _guard = inner.lifecycle_mutex.lock().await;
             let _ = inner.restore_locked(Some(&cancel)).await;
+            drop(done);
+            inner.sweep_closed_accounts_locked(&cancel).await;
         });
     }
 
@@ -472,6 +507,7 @@ impl SessionManager {
         }
         if let Some(prev) = self.inner.take_live() {
             let auth_state = prev.client.auth_state();
+            prev.client.sweep_expired().await;
             prev.client.shutdown().await;
             match auth_state {
                 AuthState::Authenticated => {
@@ -559,13 +595,14 @@ mod tests {
     use tempfile::TempDir;
     use tokio::sync::Notify;
 
+    use crate::entry::{Entry, EntryBody};
     use crate::network::transport::{
         HttpRequest, HttpResponse, PersistedSession, WebSocketHandle, WebSocketSink,
     };
-    use crate::store::DbHandle;
+    use crate::store::content_store;
     use crate::store::device_store::{self, LocalDevice};
     use crate::store::signal_store::SignalStore;
-    use crate::types::{ConnectionState, ContentKind};
+    use crate::types::{ConnectionState, ContentKind, MAX_EPHEMERAL_AGE_MS};
 
     struct NoopLogger;
     impl ObscuraLogger for NoopLogger {
@@ -588,6 +625,7 @@ mod tests {
         fn on_friend_request_received(&self) {}
         fn on_content_received(&self, _: ContentKind) {}
         fn on_delivery_changed(&self, _: ContentKind) {}
+        fn on_content_erased(&self, _: ContentKind) {}
         fn on_peer_typing_changed(&self, _: String, _: bool) {}
     }
 
@@ -760,6 +798,12 @@ mod tests {
             let _ = fs::remove_file(format!("{}-shm", path.display()));
         }
 
+        fn stored_accounts(&self) -> Vec<String> {
+            let mut accounts: Vec<_> = self.keys.lock().unwrap().keys().cloned().collect();
+            accounts.retain(|account| self.db_path_for(account).exists());
+            accounts
+        }
+
         fn on_database_opened(&self, path: String) {
             self.opened_paths.lock().unwrap().push(path);
         }
@@ -887,6 +931,66 @@ mod tests {
         assert_eq!(host.opened_paths.lock().unwrap().len(), 1);
 
         mgr.discard_client().await;
+    }
+
+    async fn entry_count(path: &Path, key: &[u8]) -> i64 {
+        let db = DbHandle::open(Some(&path.to_string_lossy()), key, None).unwrap();
+        let count = db
+            .read(|conn| Ok(conn.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        db.shutdown().await;
+        count
+    }
+
+    #[tokio::test]
+    async fn starting_the_app_erases_what_expired_in_every_account() {
+        let dir = TempDir::new().unwrap();
+        let host = TestStorageHost::new(dir.path().to_path_buf());
+        let key = vec![0x42; 32];
+        for (account, digit) in [("alice", "1"), ("bob", "2")] {
+            host.set_key(account, key.clone());
+            let path = host.db_path_for(account);
+            let device_id = format!("{digit}2222222-2222-4222-8222-222222222222");
+            let user_id = format!("{digit}1111111-1111-4111-8111-111111111111");
+            seed_local_device(&path, &key, &user_id, &device_id).await;
+            let db = DbHandle::open(Some(&path.to_string_lossy()), &key, None).unwrap();
+            db.write_tx(move |ctx| {
+                let entry = Entry {
+                    wire_id: "story".to_owned(),
+                    author_user_id: user_id,
+                    sent_at: 1,
+                    body: EntryBody::Story {
+                        content: "x".to_owned(),
+                        attachment: None,
+                        caption_meta: None,
+                    },
+                };
+                content_store::insert_entry(ctx.conn, &entry)
+            })
+            .await
+            .unwrap();
+            db.shutdown().await;
+            assert_eq!(entry_count(&path, &key).await, 1);
+        }
+
+        let now_ms = 2 * MAX_EPHEMERAL_AGE_MS;
+        let mgr = make_manager(
+            &dir,
+            Arc::clone(&host),
+            MemorySessionStorage::new(Some(sample_session("Alice", now_ms + 3_600_000))),
+            MockTransport::new(),
+            RecordingListener::new(),
+            now_ms,
+        );
+        mgr.start_restore();
+        mgr.wait_for_restore().await;
+        // Held until the signed-out accounts have been swept.
+        drop(mgr.inner.lifecycle_mutex.lock().await);
+        assert_eq!(entry_count(&host.db_path_for("bob"), &key).await, 0);
+        // Suspending sweeps the live one, should its own job not have run yet.
+        mgr.suspend_client().await;
+        assert_eq!(entry_count(&host.db_path_for("alice"), &key).await, 0);
     }
 
     #[tokio::test]
