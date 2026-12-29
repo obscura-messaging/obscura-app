@@ -5,6 +5,7 @@ import {
   displayMs,
   initSlidePlayback,
   initialViewerCursor,
+  ownStoryLabel,
   isSlideDisplayed,
   pixToSlide,
   pixViewerGroups,
@@ -26,7 +27,7 @@ function makeSlide(id: string, overrides: Partial<ViewerSlide> = {}): ViewerSlid
     sentAt: 100,
     text: '',
     captionMeta: null,
-    attachment: null,
+    mediaType: null,
     ...overrides,
   };
 }
@@ -226,11 +227,11 @@ describe('stepViewer', () => {
 describe('slide playback state machine', () => {
   const textSlide = makeSlide('sText', { text: 'hello', displayDuration: 4 });
   const photoSlide = makeSlide('sPhoto', {
-    attachment: { id: 'att1', mediaType: 'photo' },
+    mediaType: 'photo',
     displayDuration: 7,
   });
   const videoSlide = makeSlide('sVideo', {
-    attachment: { id: 'att2', mediaType: 'video' },
+    mediaType: 'video',
   });
 
   it('computes initial durations for photos and videos', () => {
@@ -443,24 +444,27 @@ describe('slide projections & viewer groups', () => {
       authorUserId: BOB.userId,
       sentAt: 100,
       content: 'hello story',
-      attachment: { id: 'att_s', mediaType: 'photo' },
+      mediaType: 'photo',
       captionMeta: { style: 'bar', y: 0.5 },
+      delivery: null,
     };
     const storyNewer: StoryItem = {
       id: 's2',
       authorUserId: BOB.userId,
       sentAt: 200,
       content: 'second story',
-      attachment: null,
+      mediaType: null,
       captionMeta: null,
+      delivery: null,
     };
     const carolStory: StoryItem = {
       id: 's3',
       authorUserId: CAROL.userId,
       sentAt: 300,
       content: 'carol story',
-      attachment: null,
+      mediaType: null,
       captionMeta: null,
+      delivery: null,
     };
 
     const grouped = storyGroups([storyNewer, storyOlder, carolStory], identity);
@@ -474,7 +478,8 @@ describe('slide projections & viewer groups', () => {
       authorUserId: BOB.userId,
       sentAt: 100,
       viewedAt: null,
-      attachment: { id: 'att_p', mediaType: 'video' },
+      delivery: null,
+      mediaType: 'video',
       caption: 'watch this',
       captionMeta: null,
       displayDuration: 10,
@@ -497,6 +502,7 @@ describe('slide projections & viewer groups', () => {
       authorUserId: BOB.userId,
       sentAt: 50,
       viewedAt: null,
+      delivery: null,
       content: 'not a pix',
     };
 
@@ -505,14 +511,14 @@ describe('slide projections & viewer groups', () => {
       sentAt: 100,
       text: 'hello story',
       captionMeta: { style: 'bar', y: 0.5 },
-      attachment: storyOlder.attachment,
+      mediaType: storyOlder.mediaType,
     });
     expect(pixToSlide(pix1)).toEqual({
       id: 'p1',
       sentAt: 100,
       text: 'watch this',
       captionMeta: null,
-      attachment: pix1.attachment,
+      mediaType: pix1.mediaType,
       displayDuration: 10,
     });
 
@@ -535,6 +541,14 @@ describe('slide projections & viewer groups', () => {
       mine: { userId: 'uMe', username: 'me', stories: [] },
       others: [],
     });
+
+    const ownStory: StoryItem = { ...storyOlder, id: 's_own', authorUserId: 'uMe' };
+    const labelFor = (...stories: StoryItem[]) =>
+      ownStoryLabel(storyGroups(stories, identity).mine);
+    expect(labelFor()).toBe('My story');
+    expect(labelFor(ownStory)).toBe('My story');
+    expect(labelFor(ownStory, { ...ownStory, id: 's_own2', delivery: 'sending' })).toBe('Sending…');
+    expect(labelFor({ ...ownStory, delivery: 'failed' })).toBe('Not delivered');
 
     expect(
       pixViewerGroups(

@@ -1,27 +1,23 @@
 /**
- * Stories grouping, media attachment projection, and cursor state machine for the story and
+ * Stories grouping, slide projection, and cursor state machine for the story and
  * view-once pix viewer.
  */
 
 import type { CaptionMeta } from './caption';
-import type { ConversationItem, PixItem } from './chats';
+import type { ConversationItem, DeliveryStatus, PixItem } from './chats';
 import { displayNameFor, type Friend, type Identity } from './friends';
 
 export type MediaType = 'photo' | 'video';
-
-/** The decryption keys stay in the native core; the app downloads an attachment by its entry id. */
-export interface MediaAttachment {
-  id: string;
-  mediaType: MediaType;
-}
 
 export interface StoryItem {
   id: string;
   authorUserId: string;
   sentAt: number;
   content: string;
-  attachment: MediaAttachment | null;
+  /** `null` without an attachment, which is otherwise downloaded by entry id. */
+  mediaType: MediaType | null;
   captionMeta: CaptionMeta | null;
+  delivery: DeliveryStatus | null;
 }
 
 export interface ViewerSlide {
@@ -29,7 +25,8 @@ export interface ViewerSlide {
   sentAt: number;
   text: string;
   captionMeta: CaptionMeta | null;
-  attachment: MediaAttachment | null;
+  /** `null` without an attachment, which is otherwise downloaded by entry id. */
+  mediaType: MediaType | null;
   displayDuration?: number;
 }
 
@@ -55,7 +52,7 @@ export function storyToSlide(story: StoryItem): ViewerSlide {
     sentAt: story.sentAt,
     text: story.content,
     captionMeta: story.captionMeta,
-    attachment: story.attachment,
+    mediaType: story.mediaType,
   };
 }
 
@@ -65,7 +62,7 @@ export function pixToSlide(pix: PixItem): ViewerSlide {
     sentAt: pix.sentAt,
     text: pix.caption ?? '',
     captionMeta: pix.captionMeta,
-    attachment: pix.attachment,
+    mediaType: pix.mediaType,
     displayDuration: pix.displayDuration,
   };
 }
@@ -105,6 +102,11 @@ export function storyGroups<E extends StoryItem = StoryItem>(
     mine: groupOf(identity.myUserId, identity.myUsername),
     others: others.sort((a, b) => newest(b) - newest(a)),
   };
+}
+
+export function ownStoryLabel(mine: ViewerGroup): string {
+  if (mine.stories.some(s => s.delivery === 'sending')) return 'Sending…';
+  return mine.stories.some(s => s.delivery === 'failed') ? 'Not delivered' : 'My story';
 }
 
 export function pixViewerGroups(
@@ -339,9 +341,7 @@ function toReadyState(
 }
 
 export function slideInitialDurationMs(slide: ViewerSlide): number {
-  return slide.attachment?.mediaType === 'video'
-    ? DEFAULT_VIDEO_DURATION_MS
-    : displayMs(slide.displayDuration);
+  return slide.mediaType === 'video' ? DEFAULT_VIDEO_DURATION_MS : displayMs(slide.displayDuration);
 }
 
 export function initSlidePlayback(
@@ -350,7 +350,7 @@ export function initSlidePlayback(
   pauseReasons: readonly PauseReason[] = [],
 ): SlidePlaybackState {
   const durationMs = slideInitialDurationMs(slide);
-  if (slide.attachment !== null && cachedUri === null) {
+  if (slide.mediaType !== null && cachedUri === null) {
     return {
       slideId: slide.id,
       durationMs,
@@ -362,7 +362,7 @@ export function initSlidePlayback(
   return toReadyState(
     slide.id,
     durationMs,
-    slide.attachment !== null ? cachedUri : null,
+    slide.mediaType !== null ? cachedUri : null,
     pauseReasons,
   );
 }

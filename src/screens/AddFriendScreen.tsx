@@ -31,7 +31,7 @@ export function AddFriendScreen() {
     try {
       await addFriend(codeInput);
       setCodeInput('');
-      toast.success('Friend request sent');
+      toast.success('Friend requested');
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {

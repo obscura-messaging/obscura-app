@@ -1,8 +1,15 @@
 import type { CaptionMeta } from './caption';
 import type { Friend } from './friends';
-import type { MediaAttachment, MediaType } from './viewer';
+import type { MediaType } from './viewer';
 
-export type { MediaAttachment, MediaType };
+export type { MediaType };
+
+/**
+ * What became of an entry this device sent: still on its way, accepted by the server, or neither
+ * because the server refused it or the friend was removed. `null` for an entry that arrived from
+ * another device, own devices included, as only the sender knows.
+ */
+export type DeliveryStatus = 'sending' | 'sent' | 'failed';
 
 export interface DirectMessageItem {
   kind: 'message';
@@ -11,6 +18,7 @@ export interface DirectMessageItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
+  delivery: DeliveryStatus | null;
   content: string;
 }
 
@@ -21,7 +29,8 @@ export interface PixItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
-  attachment: MediaAttachment;
+  delivery: DeliveryStatus | null;
+  mediaType: MediaType;
   caption: string | null;
   captionMeta: CaptionMeta | null;
   displayDuration: number;
@@ -30,18 +39,34 @@ export interface PixItem {
 export type ConversationItem = DirectMessageItem | PixItem;
 
 /** How a pix looks from this user's side of the conversation. */
-export type PixStatus = 'received_new' | 'received_viewed' | 'sent_pending' | 'sent_opened';
+export type PixStatus =
+  'received_new' | 'received_viewed' | DeliveryStatus | 'sent_elsewhere' | 'opened';
 
 export function pixStatus(
-  pix: { authorUserId: string; viewedAt: number | null },
+  pix: Pick<PixItem, 'authorUserId' | 'viewedAt' | 'delivery'>,
   myUserId: string,
 ): PixStatus {
   const viewed = pix.viewedAt !== null;
-  if (pix.authorUserId === myUserId) return viewed ? 'sent_opened' : 'sent_pending';
+  if (pix.authorUserId === myUserId) {
+    // One of the friend's devices can open a pix while it is still owed to another.
+    if (viewed) return 'opened';
+    return pix.delivery ?? 'sent_elsewhere';
+  }
   return viewed ? 'received_viewed' : 'received_new';
 }
 
 export type ActivePixStatus = Exclude<PixStatus, 'received_viewed'>;
+
+/** How a text message looks from this user's side of the conversation. */
+export type MessageStatus = 'received' | DeliveryStatus;
+
+export function messageStatus(
+  message: Pick<DirectMessageItem, 'authorUserId' | 'delivery'>,
+  myUserId: string,
+): MessageStatus {
+  if (message.authorUserId !== myUserId) return 'received';
+  return message.delivery ?? 'sent';
+}
 
 export type PixBadge =
   | { readonly kind: 'new'; readonly count: number }
@@ -54,14 +79,13 @@ export type ChatTimelineItem =
       readonly kind: 'message';
       readonly id: string;
       readonly sentAt: number;
-      readonly authorUserId: string;
       readonly content: string;
+      readonly status: MessageStatus;
     }
   | {
       readonly kind: 'pix';
       readonly id: string;
       readonly sentAt: number;
-      readonly authorUserId: string;
       readonly status: ActivePixStatus;
     };
 
@@ -97,8 +121,8 @@ export function unseenVisibleMessageIds(
  * Chronological chat timeline for one conversation, oldest first.
  *
  * - Received pix that have been seen (`received_viewed`) are omitted so they never appear in chat.
- * - Pix timeline items carry only metadata (`id`, `sentAt`, `authorUserId`, `status`), never the
- *   viewer payload (`caption`, `mediaRef`, etc.), making caption leaks in chat impossible.
+ * - Pix timeline items carry only metadata (`id`, `sentAt`, `status`), never the viewer
+ *   payload (`caption`, `mediaRef`, etc.), making caption leaks in chat impossible.
  */
 export function chatTimeline(
   items: readonly ConversationItem[],
@@ -112,8 +136,8 @@ export function chatTimeline(
           kind: 'message',
           id: item.id,
           sentAt: item.sentAt,
-          authorUserId: item.authorUserId,
           content: item.content,
+          status: messageStatus(item, myUserId),
         },
       ];
     }
@@ -124,7 +148,6 @@ export function chatTimeline(
         kind: 'pix',
         id: item.id,
         sentAt: item.sentAt,
-        authorUserId: item.authorUserId,
         status,
       },
     ];
@@ -146,8 +169,8 @@ export interface FriendActivity {
 
 export function pixBadgeFor(unopenedCount: number, latestPix: PixStatus | undefined): PixBadge {
   if (unopenedCount > 0) return { kind: 'new', count: unopenedCount };
-  if (latestPix === 'sent_pending') return { kind: 'sent' };
-  if (latestPix === 'received_viewed' || latestPix === 'sent_opened') return { kind: 'opened' };
+  if (latestPix === 'sent') return { kind: 'sent' };
+  if (latestPix === 'received_viewed' || latestPix === 'opened') return { kind: 'opened' };
   return null;
 }
 
@@ -180,6 +203,13 @@ export function friendActivities(
     .sort((a, b) => b.latestAt - a.latestAt);
 }
 
+const MESSAGE_PREFIX: Record<MessageStatus, string> = {
+  received: '',
+  sending: 'Sending: ',
+  sent: 'You: ',
+  failed: 'Not delivered: ',
+};
+
 /** Subtitle and emphasis for a conversation row in the chat list. */
 export function activityPreview(
   activity: FriendActivity,
@@ -193,27 +223,25 @@ export function activityPreview(
     };
   }
   const msg = activity.lastMessage;
-  const content = msg?.content ?? '';
-  if (msg && msg.sentAt >= activity.latestAt && content !== '') {
-    return {
-      text: `${msg.authorUserId === myUserId ? 'You: ' : ''}${content}`,
-      highlight: false,
-    };
-  }
+  const messagePreview =
+    msg && msg.content !== ''
+      ? { text: `${MESSAGE_PREFIX[messageStatus(msg, myUserId)]}${msg.content}`, highlight: false }
+      : null;
+  if (msg && messagePreview && msg.sentAt >= activity.latestAt) return messagePreview;
   switch (activity.latestPix) {
-    case 'sent_pending':
-      return { text: 'Pix delivered', highlight: false };
-    case 'sent_opened':
+    case 'sending':
+      return { text: 'Pix sending…', highlight: false };
+    case 'sent':
+      return { text: 'Pix sent', highlight: false };
+    case 'failed':
+      return { text: 'Pix not delivered', highlight: false };
+    case 'sent_elsewhere':
+      return { text: 'Pix sent from another device', highlight: false };
+    case 'opened':
       return { text: 'Pix opened', highlight: false };
     case 'received_viewed':
       return { text: 'Pix viewed', highlight: false };
     default:
-      if (msg && content !== '') {
-        return {
-          text: `${msg.authorUserId === myUserId ? 'You: ' : ''}${content}`,
-          highlight: false,
-        };
-      }
-      return { text: 'Tap to chat', highlight: false };
+      return messagePreview ?? { text: 'Tap to chat', highlight: false };
   }
 }

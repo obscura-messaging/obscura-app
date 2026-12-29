@@ -29,7 +29,7 @@
       </activity>
 
       <!-- FCM silent push receiver. Service receives data-only wake-up pings
-           from obscura-server and asks the kit to drain queued envelopes,
+           from obscura-server and asks the core to drain queued envelopes,
            then posts a hardcoded generic local notification. -->
       <service
         android:name=".ObscuraMessagingService"

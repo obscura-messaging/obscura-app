@@ -30,7 +30,7 @@ describe('sendChatMessage', () => {
     await sendChatMessage(BOB.userId, 'hello bob');
 
     expect(bridge.__calls).toContain('stopTyping');
-    expect(await Obscura.getMessages()).toEqual([
+    expect(await Obscura.getConversationItems()).toEqual([
       expect.objectContaining({ peerUserId: BOB.userId, kind: 'message', content: 'hello bob' }),
     ]);
     expect(useStore.getState().messages).toEqual([
@@ -49,6 +49,29 @@ describe('sendChatMessage', () => {
     expect(useStore.getState().messages).toEqual([
       expect.objectContaining({ peerUserId: BOB.userId, kind: 'message', content: 'still sent' }),
     ]);
+  });
+});
+
+describe('sendChatMessage offline', () => {
+  it('stores the message as sending without waiting for the typing signal', async () => {
+    bridge.__setFriends([BOB]);
+    await loadSession();
+    bridge.__setUnreachable([BOB.userId]);
+    const releaseTyping = bridge.__deferNext('stopTyping');
+
+    await sendChatMessage(BOB.userId, 'later');
+
+    expect(useStore.getState().messages).toEqual([
+      expect.objectContaining({ content: 'later', delivery: 'sending' }),
+    ]);
+    releaseTyping();
+  });
+
+  it('rejects a message to someone who is not a friend and stores nothing', async () => {
+    await expect(sendChatMessage(BOB.userId, 'hi')).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+    });
+    expect(await Obscura.getConversationItems()).toEqual([]);
   });
 });
 
@@ -94,16 +117,22 @@ describe('notifyTyping & nextPeerTypingState', () => {
     ).toBe(false);
     expect(
       nextPeerTypingState(true, BOB.userId, {
-        type: 'messageReceived',
-        model: 'story',
+        type: 'contentReceived',
+        kind: 'story',
       }),
     ).toBe(true);
     expect(
       nextPeerTypingState(true, BOB.userId, {
-        type: 'messageReceived',
-        model: 'directMessage',
+        type: 'contentReceived',
+        kind: 'directMessage',
       }),
     ).toBe(false);
+    expect(
+      nextPeerTypingState(true, BOB.userId, {
+        type: 'deliveryChanged',
+        kind: 'directMessage',
+      }),
+    ).toBe(true);
     expect(
       nextPeerTypingState(true, BOB.userId, {
         type: 'friendsChanged',

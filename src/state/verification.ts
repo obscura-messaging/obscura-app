@@ -5,7 +5,7 @@ import { refreshFriends } from './store';
 
 export type { SafetyNumber };
 
-/** Rejects when no session with the friend exists yet, or the kit returns a malformed number. */
+/** Rejects when no session with the friend exists yet, or the core returns a malformed number. */
 export async function loadSafetyNumber(userId: string): Promise<SafetyNumber> {
   const number = parseSafetyNumber(await Obscura.getSafetyNumber(userId));
   if (number === null) throw new Error('Malformed safety number');

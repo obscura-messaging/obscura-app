@@ -6,22 +6,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, Row};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::ObscuraError;
-use crate::types::EntryModel;
+use crate::types::{ContentKind, EXPIRE_AFTER_VIEW_MS, MAX_EPHEMERAL_AGE_MS, STORY_MAX_AGE_MS};
 
 pub mod content_store;
 pub mod device_store;
 pub mod friend_store;
 pub mod history_sync;
 pub mod identity_store;
+pub mod outbox;
 pub mod signal_store;
 
-/// `SCHEMA` runs on every open, so a new table needs no bump: an existing database gains it.
+/// The schema runs on every open, so a new table needs no bump: an existing database gains it.
 /// Bump only for a change an existing database cannot absorb, which forces a reset.
-pub const CORE_SCHEMA_VERSION: i64 = 100;
+pub const CORE_SCHEMA_VERSION: i64 = 101;
 
 static OPEN_DB_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
@@ -84,9 +85,13 @@ pub enum PostCommitEffect {
     IdentityChanged(String),
     FriendsChanged,
     FriendRequestReceived,
-    EntryInboxed(EntryModel),
+    ContentReceived(ContentKind),
+    /// What became of an entry this device sent changed.
+    DeliveryChanged(ContentKind),
+    DeliveryOwed,
 }
 
+/// Runs on the database thread, so it must neither block nor call into the platform.
 pub type EffectDispatcher = Arc<dyn Fn(PostCommitEffect) + Send + Sync>;
 
 pub struct DbContext<'a> {
@@ -253,34 +258,26 @@ impl DbHandle {
         F: FnOnce(&mut DbContext<'_>) -> Result<T, E> + Send + 'static,
     {
         let (reply_tx, reply_rx) = oneshot::channel();
+        let dispatcher = self.dispatcher.clone();
         self.tx
             .send(ActorMsg::Task(Box::new(move |conn| {
-                let res = run_transaction_with(conn, f);
+                let res = run_transaction_with(conn, f).map(|done| {
+                    done.map(|(val, effects)| {
+                        // Here rather than in the caller, which may be cancelled, and before
+                        // anyone can read what was committed.
+                        if let Some(dispatch) = dispatcher {
+                            effects.into_iter().for_each(|effect| dispatch(effect));
+                        }
+                        val
+                    })
+                });
                 let _ = reply_tx.send(res);
             })))
             .await
             .map_err(|_| ObscuraError::storage("Database actor is shut down"))?;
-        match reply_rx
+        reply_rx
             .await
-            .map_err(|_| ObscuraError::storage("Database actor dropped write response"))??
-        {
-            Ok((val, effects)) => {
-                self.dispatch_effects(effects);
-                Ok(Ok(val))
-            }
-            Err(err) => Ok(Err(err)),
-        }
-    }
-
-    fn dispatch_effects(&self, effects: Vec<PostCommitEffect>) {
-        if effects.is_empty() {
-            return;
-        }
-        if let Some(ref dispatcher) = self.dispatcher {
-            for effect in effects {
-                dispatcher(effect);
-            }
-        }
+            .map_err(|_| ObscuraError::storage("Database actor dropped write response"))?
     }
 
     pub async fn truncate_wal(&self) -> Result<(), ObscuraError> {
@@ -293,29 +290,17 @@ impl DbHandle {
             let existed_friends: i64 =
                 ctx.conn
                     .query_row("SELECT count(*) FROM friends", [], |r| r.get(0))?;
-            ctx.conn.execute_batch(
-                "DELETE FROM friends;
-                 DELETE FROM friend_list_version;
-                 DELETE FROM devices;
-                 DELETE FROM device_identity;
-                 DELETE FROM signal_local_identity;
-                 DELETE FROM signal_identities;
-                 DELETE FROM verified_identities;
-                 DELETE FROM identity_change_notices;
-                 DELETE FROM signal_prekeys;
-                 DELETE FROM signal_signed_prekeys;
-                 DELETE FROM signal_kyber_prekeys;
-                 DELETE FROM signal_last_resort_key_uses;
-                 DELETE FROM signal_prekey_state;
-                 DELETE FROM signal_sessions;
-                 DELETE FROM processed_envelopes;
-                 DELETE FROM pending_friend_replies;
-                 DELETE FROM conversation_entries;
-                 DELETE FROM story_entries;
-                 DELETE FROM profile_entries;
-                 DELETE FROM erased_entries;
-                 DELETE FROM pending_media_purges;",
-            )?;
+            let tables = ctx
+                .conn
+                .prepare(
+                    "SELECT name FROM sqlite_master
+                     WHERE type = 'table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!'",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            for table in tables {
+                ctx.conn.execute(&format!("DELETE FROM {table}"), [])?;
+            }
             if existed_friends > 0 {
                 ctx.push_effect(PostCommitEffect::FriendsChanged);
             }
@@ -455,32 +440,50 @@ fn init_connection(path: Option<&str>, key: &[u8]) -> Result<Connection, Obscura
         }
     };
 
-    conn.execute_batch(SCHEMA).map_err(ObscuraError::from)?;
+    conn.execute_batch(&schema()).map_err(ObscuraError::from)?;
     Ok(conn)
 }
 
-pub const SCHEMA: &str = "
+/// Reads a text column holding an enum.
+fn parsed<T>(
+    r: &Row<'_>,
+    column: &str,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
+    let value: String = r.get(column)?;
+    parse(&value).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            r.as_ref().column_index(column).unwrap_or_default(),
+            rusqlite::types::Type::Text,
+            format!("Invalid {column}: {value}").into(),
+        )
+    })
+}
+
+fn schema() -> String {
+    format!(
+        "
 CREATE TABLE IF NOT EXISTS friends (
     user_id TEXT NOT NULL PRIMARY KEY,
     username TEXT NOT NULL,
-    status TEXT NOT NULL
-);
+    status TEXT NOT NULL CHECK (status IN ('pending_sent', 'pending_received', 'accepted'))
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS friend_list_version (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS device_identity (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     device_id TEXT NOT NULL,
     primary_device_id TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS devices (
     device_id TEXT NOT NULL PRIMARY KEY,
     user_id TEXT NOT NULL
-);
+) STRICT;
 
 CREATE INDEX IF NOT EXISTS devices_user_id ON devices(user_id);
 
@@ -488,49 +491,49 @@ CREATE TABLE IF NOT EXISTS signal_local_identity (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     key_pair BLOB NOT NULL,
     registration_id INTEGER NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_identities (
     user_id TEXT NOT NULL PRIMARY KEY,
     identity_key BLOB NOT NULL
-);
+) STRICT;
 
 -- The identity key a friend was verified against. A row's key differing from the friend's
 -- current key in signal_identities is what makes them ChangedSinceVerified.
 CREATE TABLE IF NOT EXISTS verified_identities (
     user_id TEXT NOT NULL PRIMARY KEY,
     identity_key BLOB NOT NULL
-);
+) STRICT;
 
 -- Identity changes the user has not acknowledged yet.
 CREATE TABLE IF NOT EXISTS identity_change_notices (
     user_id TEXT NOT NULL PRIMARY KEY
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_prekeys (
     id INTEGER NOT NULL PRIMARY KEY,
     record BLOB NOT NULL,
     stale_at INTEGER NOT NULL DEFAULT 0
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_signed_prekeys (
     id INTEGER NOT NULL PRIMARY KEY,
     record BLOB NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_kyber_prekeys (
     id INTEGER NOT NULL PRIMARY KEY,
     record BLOB NOT NULL,
     last_resort INTEGER NOT NULL,
     stale_at INTEGER NOT NULL DEFAULT 0
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_last_resort_key_uses (
     kyber_id INTEGER NOT NULL,
     signed_id INTEGER NOT NULL,
     base_key BLOB NOT NULL,
     PRIMARY KEY (kyber_id, signed_id, base_key)
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_prekey_state (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
@@ -541,79 +544,107 @@ CREATE TABLE IF NOT EXISTS signal_prekey_state (
     active_last_resort_id INTEGER NOT NULL,
     rotated_at INTEGER NOT NULL,
     synced_at INTEGER NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_sessions (
-    address TEXT NOT NULL PRIMARY KEY,
+    device_id TEXT NOT NULL PRIMARY KEY REFERENCES devices(device_id) ON DELETE CASCADE,
     record BLOB NOT NULL
-);
+) STRICT;
 
+-- Kept until the server has dropped its own copy and can no longer deliver it again.
 CREATE TABLE IF NOT EXISTS processed_envelopes (
-    envelope_id TEXT NOT NULL PRIMARY KEY
-);
-
-CREATE TABLE IF NOT EXISTS pending_friend_replies (
     envelope_id TEXT NOT NULL PRIMARY KEY,
-    peer_user_id TEXT NOT NULL,
-    action TEXT NOT NULL
-);
+    received_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS conversation_entries (
-    id TEXT NOT NULL PRIMARY KEY,
-    peer_user_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
+CREATE INDEX IF NOT EXISTS processed_envelopes_received_at ON processed_envelopes(received_at);
+
+-- Authors choose wire ids, so one is unique only among its author's entries.
+CREATE TABLE IF NOT EXISTS entries (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
     author_user_id TEXT NOT NULL,
+    wire_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'pix', 'story')),
+    peer_user_id TEXT,
     sent_at INTEGER NOT NULL,
     viewed_at INTEGER,
-    expires_at INTEGER NOT NULL,
-    content TEXT NOT NULL,
+    expires_at INTEGER NOT NULL GENERATED ALWAYS AS (CASE
+        WHEN kind = 'story' THEN sent_at + {STORY_MAX_AGE_MS}
+        WHEN viewed_at IS NULL THEN sent_at + {MAX_EPHEMERAL_AGE_MS}
+        ELSE min(sent_at + {MAX_EPHEMERAL_AGE_MS}, viewed_at + {EXPIRE_AFTER_VIEW_MS})
+    END) STORED,
+    content TEXT,
+    caption_meta TEXT,
+    display_duration INTEGER,
     media_ref TEXT,
     content_key BLOB,
     nonce BLOB,
     media_type TEXT,
-    caption TEXT,
-    caption_meta TEXT,
-    display_duration INTEGER NOT NULL,
-    undelivered INTEGER NOT NULL DEFAULT 0
-);
+    UNIQUE (author_user_id, wire_id),
+    CHECK ((kind = 'story') = (peer_user_id IS NULL)),
+    CHECK (kind != 'story' OR viewed_at IS NULL),
+    CHECK (kind = 'pix' OR content IS NOT NULL),
+    CHECK (kind != 'message' OR caption_meta IS NULL),
+    CHECK ((kind = 'pix') = (display_duration IS NOT NULL)),
+    CHECK (CASE kind WHEN 'message' THEN media_ref IS NULL
+                     WHEN 'pix' THEN media_ref IS NOT NULL ELSE TRUE END),
+    CHECK ((media_ref IS NULL) = (content_key IS NULL)
+       AND (media_ref IS NULL) = (nonce IS NULL)
+       AND (media_ref IS NULL) = (media_type IS NULL))
+) STRICT;
 
-CREATE INDEX IF NOT EXISTS conversation_entries_expires_at ON conversation_entries(expires_at);
+CREATE INDEX IF NOT EXISTS entries_expires_at ON entries(expires_at);
 
-CREATE TABLE IF NOT EXISTS story_entries (
-    id TEXT NOT NULL PRIMARY KEY,
+-- Stops a late copy of an erased entry from bringing it back.
+CREATE TABLE IF NOT EXISTS erased_entries (
     author_user_id TEXT NOT NULL,
-    sent_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    content TEXT NOT NULL,
-    media_ref TEXT,
-    content_key BLOB,
-    nonce BLOB,
-    media_type TEXT,
-    caption_meta TEXT,
-    undelivered INTEGER NOT NULL DEFAULT 0
-);
+    wire_id TEXT NOT NULL,
+    erased_at INTEGER NOT NULL,
+    PRIMARY KEY (author_user_id, wire_id)
+) STRICT, WITHOUT ROWID;
 
-CREATE INDEX IF NOT EXISTS story_entries_expires_at ON story_entries(expires_at);
+CREATE TABLE IF NOT EXISTS pending_media_purges (
+    media_ref TEXT NOT NULL PRIMARY KEY
+) STRICT, WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS profile_entries (
+CREATE TABLE IF NOT EXISTS profiles (
     user_id TEXT NOT NULL PRIMARY KEY,
     author_device_id TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     display_name TEXT NOT NULL,
-    bio TEXT NOT NULL,
-    undelivered INTEGER NOT NULL DEFAULT 0
-);
+    bio TEXT NOT NULL
+) STRICT;
 
-CREATE TABLE IF NOT EXISTS erased_entries (
-    id TEXT NOT NULL PRIMARY KEY,
-    erased_at INTEGER NOT NULL
-);
+-- What became of each entry this device sent, for everyone it was sent to.
+CREATE TABLE IF NOT EXISTS deliveries (
+    entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    recipient_user_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'refused', 'cancelled')),
+    PRIMARY KEY (entry_id, recipient_user_id)
+) STRICT, WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS pending_media_purges (
-    media_ref TEXT NOT NULL PRIMARY KEY
-);
-";
+CREATE INDEX IF NOT EXISTS deliveries_owed ON deliveries(recipient_user_id)
+    WHERE state IN ('waiting', 'refused');
 
+-- Apart from deliveries, because the entry seen is erased long before its receipt expires.
+CREATE TABLE IF NOT EXISTS owed_receipts (
+    author_user_id TEXT NOT NULL,
+    wire_id TEXT NOT NULL,
+    recipient_user_id TEXT NOT NULL,
+    viewed_at INTEGER NOT NULL,
+    PRIMARY KEY (author_user_id, wire_id, recipient_user_id)
+) STRICT, WITHOUT ROWID;
+
+-- A fact owed again gets a new seq, so sending the old version does not settle it.
+CREATE TABLE IF NOT EXISTS owed_facts (
+    seq INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    fact TEXT NOT NULL CHECK (fact IN ('friendship', 'friend_list', 'profile')),
+    recipient_user_id TEXT NOT NULL,
+    UNIQUE (fact, recipient_user_id)
+) STRICT;
+"
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

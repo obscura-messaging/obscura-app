@@ -6,7 +6,7 @@ import {
   pendingFriendSubtitle,
   removeFriendPrompt,
   sendButtonLabel,
-  sendOutcomeToast,
+  sendingMessage,
   UNVERIFIED_IDENTITY,
   type Friend,
   type ProfileItem,
@@ -61,19 +61,19 @@ describe('displayNameFor', () => {
 describe('friendProfileEntries', () => {
   it('projects friend profiles only for accepted friends, never self or strangers', () => {
     const profiles: ProfileItem[] = [
-      { userId: ME, authorDeviceId: 'd', updatedAt: 1, displayName: 'Me', bio: '' },
-      { userId: BOB.userId, authorDeviceId: 'd', updatedAt: 1, displayName: 'Bobby', bio: 'hi' },
-      { userId: DAVE.userId, authorDeviceId: 'd', updatedAt: 1, displayName: 'Dave', bio: '' },
-      { userId: 'uStranger', authorDeviceId: 'd', updatedAt: 1, displayName: 'Who', bio: '' },
+      { userId: ME, updatedAt: 1, displayName: 'Me', bio: '' },
+      { userId: BOB.userId, updatedAt: 1, displayName: 'Bobby', bio: 'hi' },
+      { userId: DAVE.userId, updatedAt: 1, displayName: 'Dave', bio: '' },
+      { userId: 'uStranger', updatedAt: 1, displayName: 'Who', bio: '' },
     ];
 
     expect(friendProfileEntries(profiles, identity)).toEqual([{ entry: profiles[1], name: 'bob' }]);
   });
 });
 
-describe('pendingFriendSubtitle, removeFriendPrompt, sendOutcomeToast & sendButtonLabel', () => {
+describe('pendingFriendSubtitle, removeFriendPrompt, sendingMessage & sendButtonLabel', () => {
   it('derives pending row subtitles from relationship status and primary authority', () => {
-    expect(pendingFriendSubtitle(SENT, 'primary')).toBe('Request sent');
+    expect(pendingFriendSubtitle(SENT, 'primary')).toBe('Requested');
     expect(pendingFriendSubtitle(DAVE, 'primary')).toBe('Wants to be friends');
     expect(pendingFriendSubtitle(DAVE, 'unknown')).toBe('Wants to be friends');
     expect(pendingFriendSubtitle(DAVE, 'linked')).toBe(
@@ -99,19 +99,11 @@ describe('pendingFriendSubtitle, removeFriendPrompt, sendOutcomeToast & sendButt
     });
   });
 
-  it('formats recipient picker send outcomes and button labels', () => {
-    expect(sendOutcomeToast(2, true, ['bob'])).toEqual({
-      kind: 'error',
-      message: 'Not delivered to bob',
-    });
-    expect(sendOutcomeToast(1, false, [])).toEqual({
-      kind: 'success',
-      message: 'Sent to 1 friend',
-    });
-    expect(sendOutcomeToast(2, true, [])).toEqual({
-      kind: 'success',
-      message: 'Sent to 2 friends + story',
-    });
+  it('formats recipient picker confirmations and button labels', () => {
+    expect(sendingMessage(1, false)).toBe('Sending to 1 friend');
+    expect(sendingMessage(2, false)).toBe('Sending to 2 friends');
+    expect(sendingMessage(2, true)).toBe('Sending to 2 friends + story');
+    expect(sendingMessage(0, true)).toBe('Sending to your story');
     expect(sendButtonLabel(0, false, false)).toBe('Select recipients');
     expect(sendButtonLabel(2, true, false)).toBe('Send to 3');
     expect(sendButtonLabel(1, false, true)).toBe('Sending…');

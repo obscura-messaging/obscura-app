@@ -54,7 +54,7 @@ export function ViewerFace({
   const { width: W, height: H } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const slide = group.stories[storyIdx];
-  const isVideo = slide.attachment?.mediaType === 'video';
+  const isVideo = slide.mediaType === 'video';
   const { text, captionMeta } = slide;
 
   return (

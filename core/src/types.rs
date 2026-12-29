@@ -13,14 +13,6 @@ pub fn display_duration_from_wire(secs: u32) -> i32 {
     secs.min(MAX_DISPLAY_DURATION_SECS) as i32
 }
 
-pub fn expires_at(sent_at: i64, viewed_at: Option<i64>) -> i64 {
-    let max_expiry = sent_at.saturating_add(MAX_EPHEMERAL_AGE_MS);
-    match viewed_at {
-        None => max_expiry,
-        Some(v) => max_expiry.min(v.saturating_add(EXPIRE_AFTER_VIEW_MS)),
-    }
-}
-
 pub fn clamp_future_timestamp(sent_at: u64, now_ms: i64) -> i64 {
     let cap = now_ms.saturating_add(60_000);
     match i64::try_from(sent_at) {
@@ -99,50 +91,13 @@ impl MediaType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConversationKind {
-    Message,
-    Pix,
-}
-
-impl ConversationKind {
-    pub fn from_wire(value: &str) -> Result<Self, ObscuraError> {
-        match value {
-            "message" => Ok(ConversationKind::Message),
-            "pix" => Ok(ConversationKind::Pix),
-            other => Err(ObscuraError::invalid_arg(format!(
-                "Invalid conversation item kind: {other}"
-            ))),
-        }
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ConversationKind::Message => "message",
-            ConversationKind::Pix => "pix",
-        }
-    }
-}
-
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EntryModel {
+pub enum ContentKind {
     DirectMessage,
     Pix,
     Seen,
     Story,
     Profile,
-}
-
-impl EntryModel {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            EntryModel::DirectMessage => "directMessage",
-            EntryModel::Pix => "pix",
-            EntryModel::Seen => "seen",
-            EntryModel::Story => "story",
-            EntryModel::Profile => "profile",
-        }
-    }
 }
 
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,12 +200,6 @@ pub struct DeviceInfo {
     pub is_this_device: bool,
 }
 
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentRef {
-    pub id: String,
-    pub media_type: MediaType,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredAttachment {
     pub id: String,
@@ -260,13 +209,6 @@ pub struct StoredAttachment {
 }
 
 impl StoredAttachment {
-    pub fn as_ref(&self) -> AttachmentRef {
-        AttachmentRef {
-            id: self.id.clone(),
-            media_type: self.media_type,
-        }
-    }
-
     pub fn to_proto(&self) -> client::AttachmentPointer {
         client::AttachmentPointer {
             id: self.id.clone(),
@@ -296,213 +238,61 @@ pub enum ConversationContent {
         text: String,
     },
     Pix {
-        attachment: AttachmentRef,
+        media_type: MediaType,
         caption: Option<String>,
         caption_meta: Option<String>,
         display_duration: i32,
     },
 }
 
+/// What became of an entry this device sent to other people.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryStatus {
+    /// Still on its way to at least one of them.
+    Sending,
+    /// The server took it for at least one of them, and nobody is still waiting.
+    Sent,
+    /// It reached none of them: the server refused it or the friend was removed. One that was
+    /// refused is still retried.
+    Failed,
+}
+
+impl DeliveryStatus {
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "sending" => Some(Self::Sending),
+            "sent" => Some(Self::Sent),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct ConversationItem {
-    pub id: String,
+    /// Local to this device.
+    pub id: i64,
     pub peer_user_id: String,
     pub author_user_id: String,
     pub sent_at: i64,
     pub viewed_at: Option<i64>,
     pub content: ConversationContent,
-}
-
-impl ConversationItem {
-    pub fn message(
-        id: String,
-        peer_user_id: String,
-        author_user_id: String,
-        sent_at: i64,
-        text: String,
-        viewed_at: Option<i64>,
-    ) -> Self {
-        Self {
-            id,
-            peer_user_id,
-            author_user_id,
-            sent_at,
-            viewed_at,
-            content: ConversationContent::Message { text },
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn pix(
-        id: String,
-        peer_user_id: String,
-        author_user_id: String,
-        sent_at: i64,
-        attachment: AttachmentRef,
-        caption: Option<String>,
-        caption_meta: Option<String>,
-        display_duration: i32,
-        viewed_at: Option<i64>,
-    ) -> Self {
-        Self {
-            id,
-            peer_user_id,
-            author_user_id,
-            sent_at,
-            viewed_at,
-            content: ConversationContent::Pix {
-                attachment,
-                caption,
-                caption_meta,
-                display_duration,
-            },
-        }
-    }
-
-    pub fn expires_at(&self) -> i64 {
-        expires_at(self.sent_at, self.viewed_at)
-    }
-
-    pub fn kind(&self) -> ConversationKind {
-        match self.content {
-            ConversationContent::Message { .. } => ConversationKind::Message,
-            ConversationContent::Pix { .. } => ConversationKind::Pix,
-        }
-    }
-
-    pub fn to_client_message(
-        &self,
-        attachment: Option<&StoredAttachment>,
-    ) -> client::ClientMessage {
-        let payload = match &self.content {
-            ConversationContent::Pix {
-                caption,
-                caption_meta,
-                display_duration,
-                ..
-            } => client::client_message::Payload::Pix(client::PixMessage {
-                id: self.id.clone(),
-                peer_user_id: self.peer_user_id.clone(),
-                attachment: attachment.map(StoredAttachment::to_proto),
-                caption: caption.clone().unwrap_or_default(),
-                caption_meta: caption_meta.clone().unwrap_or_default(),
-                display_duration_secs: (*display_duration).max(0) as u32,
-            }),
-            ConversationContent::Message { text } => {
-                client::client_message::Payload::DirectMessage(client::DirectMessage {
-                    id: self.id.clone(),
-                    peer_user_id: self.peer_user_id.clone(),
-                    content: text.clone(),
-                })
-            }
-        };
-        client::ClientMessage {
-            timestamp: self.sent_at.max(0) as u64,
-            payload: Some(payload),
-        }
-    }
-
-    pub fn to_snapshot_record(
-        &self,
-        attachment: Option<&StoredAttachment>,
-    ) -> client::StoredMessageRecord {
-        match &self.content {
-            ConversationContent::Message { text } => client::StoredMessageRecord {
-                id: self.id.clone(),
-                peer_user_id: self.peer_user_id.clone(),
-                kind: ConversationKind::Message.as_str().to_owned(),
-                author_user_id: self.author_user_id.clone(),
-                sent_at: self.sent_at.max(0) as u64,
-                viewed_at: self.viewed_at.unwrap_or(0).max(0) as u64,
-                content: text.clone(),
-                attachment: None,
-                caption: String::new(),
-                caption_meta: String::new(),
-                display_duration_secs: 0,
-            },
-            ConversationContent::Pix {
-                caption,
-                caption_meta,
-                display_duration,
-                ..
-            } => client::StoredMessageRecord {
-                id: self.id.clone(),
-                peer_user_id: self.peer_user_id.clone(),
-                kind: ConversationKind::Pix.as_str().to_owned(),
-                author_user_id: self.author_user_id.clone(),
-                sent_at: self.sent_at.max(0) as u64,
-                viewed_at: self.viewed_at.unwrap_or(0).max(0) as u64,
-                content: String::new(),
-                attachment: attachment.map(StoredAttachment::to_proto),
-                caption: caption.clone().unwrap_or_default(),
-                caption_meta: caption_meta.clone().unwrap_or_default(),
-                display_duration_secs: (*display_duration).max(0) as u32,
-            },
-        }
-    }
+    /// `None` for an entry this device did not send, even if the account did.
+    pub delivery: Option<DeliveryStatus>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct StoryItem {
-    pub id: String,
+    /// Local to this device.
+    pub id: i64,
     pub author_user_id: String,
     pub sent_at: i64,
     pub content: String,
-    pub attachment: Option<AttachmentRef>,
+    /// `None` for a story without an attachment.
+    pub media_type: Option<MediaType>,
     pub caption_meta: Option<String>,
-}
-
-impl StoryItem {
-    pub fn new(
-        id: String,
-        author_user_id: String,
-        sent_at: i64,
-        content: String,
-        attachment: Option<AttachmentRef>,
-        caption_meta: Option<String>,
-    ) -> Self {
-        Self {
-            id,
-            author_user_id,
-            sent_at,
-            content,
-            attachment,
-            caption_meta,
-        }
-    }
-
-    pub fn expires_at(&self) -> i64 {
-        self.sent_at.saturating_add(STORY_MAX_AGE_MS)
-    }
-
-    pub fn to_client_message(
-        &self,
-        attachment: Option<&StoredAttachment>,
-    ) -> client::ClientMessage {
-        client::ClientMessage {
-            timestamp: self.sent_at.max(0) as u64,
-            payload: Some(client::client_message::Payload::Story(client::StoryPost {
-                id: self.id.clone(),
-                content: self.content.clone(),
-                attachment: attachment.map(StoredAttachment::to_proto),
-                caption_meta: self.caption_meta.clone().unwrap_or_default(),
-            })),
-        }
-    }
-
-    pub fn to_snapshot_record(
-        &self,
-        attachment: Option<&StoredAttachment>,
-    ) -> client::StoredStoryRecord {
-        client::StoredStoryRecord {
-            id: self.id.clone(),
-            author_user_id: self.author_user_id.clone(),
-            sent_at: self.sent_at.max(0) as u64,
-            content: self.content.clone(),
-            attachment: attachment.map(StoredAttachment::to_proto),
-            caption_meta: self.caption_meta.clone().unwrap_or_default(),
-        }
-    }
+    /// `None` for a story this device did not send, or that had no friends to go to.
+    pub delivery: Option<DeliveryStatus>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
@@ -536,27 +326,6 @@ impl ProfileItem {
             bio: self.bio.clone(),
         }
     }
-}
-
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
-pub struct CaptureResult {
-    pub undelivered_peer_user_ids: Vec<String>,
-    pub story_undelivered: bool,
-}
-
-#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubmissionStatus {
-    Accepted,
-    Rejected,
-    Unknown,
-}
-
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
-pub struct SubmissionResult {
-    pub user_id: String,
-    pub device_id: Option<String>,
-    pub status: SubmissionStatus,
-    pub error: Option<String>,
 }
 
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]

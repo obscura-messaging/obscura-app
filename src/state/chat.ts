@@ -18,12 +18,10 @@ export async function notifyTyping(
 }
 
 export async function sendChatMessage(friendUserId: string, content: string): Promise<void> {
-  await Obscura.stopTyping(friendUserId).catch(e => logError('typing.stop', e));
-  try {
-    await Obscura.sendMessage(friendUserId, content);
-  } finally {
-    await refreshMessages();
-  }
+  // Not awaited: offline, the signal would hold the message back until it times out.
+  Obscura.stopTyping(friendUserId).catch(e => logError('typing.stop', e));
+  await Obscura.sendMessage(friendUserId, content);
+  await refreshMessages();
 }
 
 export function nextPeerTypingState(
@@ -31,7 +29,7 @@ export function nextPeerTypingState(
   friendUserId: string,
   event: ObscuraEvent,
 ): boolean {
-  if (event.type === 'messageReceived' && event.model === 'directMessage') {
+  if (event.type === 'contentReceived' && event.kind === 'directMessage') {
     return false;
   }
   if (event.type === 'typingChanged' && event.peerUserId === friendUserId) {

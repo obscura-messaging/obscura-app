@@ -1,5 +1,5 @@
 plugins {
-    // Same Kotlin as the app and the kit (React Native pins it).
+    // Same Kotlin as the app (React Native pins it).
     kotlin("jvm") version "2.2.0"
 }
 

@@ -27,7 +27,17 @@ private extension AuthState {
     }
 }
 
-private extension EntryModel {
+private extension DeliveryStatus {
+    var jsValue: String {
+        switch self {
+        case .sending: return "sending"
+        case .sent: return "sent"
+        case .failed: return "failed"
+        }
+    }
+}
+
+private extension ContentKind {
     var jsValue: String {
         switch self {
         case .directMessage: return "directMessage"
@@ -108,8 +118,11 @@ final class ObscuraBridge: RCTEventEmitter {
         ObscuraSession.shared.onIdentityChangedCallback = { [weak self] in
             self?.emit(.identityChanged)
         }
-        ObscuraSession.shared.onMessageReceivedCallback = { [weak self] model in
-            self?.emit(.messageReceived, ["model": model.jsValue])
+        ObscuraSession.shared.onContentReceivedCallback = { [weak self] kind in
+            self?.emit(.contentReceived, ["kind": kind.jsValue])
+        }
+        ObscuraSession.shared.onDeliveryChangedCallback = { [weak self] kind in
+            self?.emit(.deliveryChanged, ["kind": kind.jsValue])
         }
         ObscuraSession.shared.onPeerTypingChangedCallback = { [weak self] peerUserId, isTyping in
             self?.emit(.typingChanged, ["peerUserId": peerUserId, "typing": isTyping])
@@ -155,7 +168,7 @@ final class ObscuraBridge: RCTEventEmitter {
     /// Matches the event union in `src/native/ObscuraModule.ts`.
     private enum BridgeEvent: String {
         case connectionChanged, authStateChanged, appStateChanged
-        case launchedFrom, friendsChanged, identityChanged, messageReceived
+        case launchedFrom, friendsChanged, identityChanged, contentReceived, deliveryChanged
         case typingChanged, pushTokenReceived
     }
 
@@ -170,8 +183,8 @@ final class ObscuraBridge: RCTEventEmitter {
 
     /// Reject a promise, preferring an `ObscuraError`'s stable `errorCode` over the
     /// per-method `fallbackCode` so JS can branch on *what* failed (e.g. "NOT_PRIMARY")
-    /// rather than parse a message. Mirrors Android's `Promise.rejectKit`.
-    nonisolated static func rejectKit(_ reject: @escaping RCTPromiseRejectBlock, _ fallbackCode: String, _ error: Error) {
+    /// rather than parse a message. Mirrors Android's `Promise.rejectCore`.
+    nonisolated static func rejectCore(_ reject: @escaping RCTPromiseRejectBlock, _ fallbackCode: String, _ error: Error) {
         if let err = error as? ObscuraError {
             reject(errorCode(err: err), errorMessage(err: err), err)
         } else {
@@ -179,8 +192,8 @@ final class ObscuraBridge: RCTEventEmitter {
         }
     }
 
-    nonisolated func rejectKit(_ reject: @escaping RCTPromiseRejectBlock, _ fallbackCode: String, _ error: Error) {
-        Self.rejectKit(reject, fallbackCode, error)
+    nonisolated func rejectCore(_ reject: @escaping RCTPromiseRejectBlock, _ fallbackCode: String, _ error: Error) {
+        Self.rejectCore(reject, fallbackCode, error)
     }
 
     // MARK: - Core event stream -> JS
@@ -214,7 +227,7 @@ final class ObscuraBridge: RCTEventEmitter {
     }
 
     /// Run `operation` on the main actor and settle the promise with its result,
-    /// rejecting through `rejectKit` with `fallbackCode` if it throws.
+    /// rejecting through `rejectCore` with `fallbackCode` if it throws.
     /// Mirrors Android's `Promise.settle`.
     @discardableResult
     private func settle(_ resolve: @escaping RCTPromiseResolveBlock,
@@ -224,7 +237,7 @@ final class ObscuraBridge: RCTEventEmitter {
         Task {
             do { resolve(try await operation()) }
             catch where Task.isCancelled { reject("CANCELLED", "Cancelled", error) }
-            catch { rejectKit(reject, fallbackCode, error) }
+            catch { rejectCore(reject, fallbackCode, error) }
         }
     }
 
@@ -234,7 +247,7 @@ final class ObscuraBridge: RCTEventEmitter {
                               _ code: String,
                               _ operation: @escaping @MainActor () async throws -> Any?) -> Task<Void, Never>? {
         guard !authenticating else {
-            rejectKit(reject, code, ObscuraError.InvalidArgument(reason: "Authentication already in progress"))
+            rejectCore(reject, code, ObscuraError.InvalidArgument(reason: "Authentication already in progress"))
             return nil
         }
         authenticating = true
@@ -242,7 +255,7 @@ final class ObscuraBridge: RCTEventEmitter {
             defer { authenticating = false }
             do { resolve(try await operation()) }
             catch where Task.isCancelled { reject("CANCELLED", "Cancelled", error) }
-            catch { rejectKit(reject, code, error) }
+            catch { rejectCore(reject, code, error) }
         }
     }
 }
@@ -308,7 +321,7 @@ extension ObscuraBridge {
         let pending = pendingLink
         pendingLink = nil
         guard let pending, pending.client === ObscuraSession.shared.client else {
-            rejectKit(reject, "LINK_ERROR", ObscuraError.InvalidArgument(reason: "No link in progress"))
+            rejectCore(reject, "LINK_ERROR", ObscuraError.InvalidArgument(reason: "No link in progress"))
             return
         }
         linkTask = authenticate(resolve, reject, "LINK_ERROR") {
@@ -420,7 +433,7 @@ extension ObscuraBridge {
                             resolver resolve: @escaping RCTPromiseResolveBlock,
                             rejecter reject: @escaping RCTPromiseRejectBlock) {
         do { resolve(try ObscuraCore.linkCodeDeviceName(code: code)) }
-        catch { rejectKit(reject, "LINK_CODE_ERROR", error) }
+        catch { rejectCore(reject, "LINK_CODE_ERROR", error) }
     }
 
     @objc(approveLink:resolver:rejecter:)
@@ -559,11 +572,11 @@ extension ObscuraBridge {
 
 extension ObscuraBridge {
 
-    @objc(getMessages:rejecter:)
-    func getMessages(_ resolve: @escaping RCTPromiseResolveBlock,
+    @objc(getConversationItems:rejecter:)
+    func getConversationItems(_ resolve: @escaping RCTPromiseResolveBlock,
                      rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "GET_MESSAGES_ERROR") {
-            let items = try await self.client.getMessages()
+            let items = try await self.client.getConversationItems()
             return items.map(ObscuraBridge.conversationItemDict)
         }
     }
@@ -573,7 +586,7 @@ extension ObscuraBridge {
                      resolver resolve: @escaping RCTPromiseResolveBlock,
                      rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "SEND_MESSAGE_ERROR") {
-            try await self.client.sendMessage(peerUserId: peerUserId, content: content)
+            String(try await self.client.sendMessage(peerUserId: peerUserId, content: content))
         }
     }
 
@@ -582,7 +595,7 @@ extension ObscuraBridge {
                   resolver resolve: @escaping RCTPromiseResolveBlock,
                   rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "MARK_SEEN_ERROR") {
-            try await self.client.markSeen(entryId: entryId)
+            try await self.client.markSeen(entryId: ObscuraBridge.localId(entryId))
             return nil
         }
     }
@@ -615,14 +628,6 @@ extension ObscuraBridge {
         }
     }
 
-    @objc(flushOutbox:rejecter:)
-    func flushOutbox(_ resolve: @escaping RCTPromiseResolveBlock,
-                     rejecter reject: @escaping RCTPromiseRejectBlock) {
-        settle(resolve, reject, fallbackCode: "FLUSH_OUTBOX_ERROR") {
-            try await self.client.flushOutbox()
-        }
-    }
-
     @objc(sweepExpired:rejecter:)
     func sweepExpired(_ resolve: @escaping RCTPromiseResolveBlock,
                       rejecter reject: @escaping RCTPromiseRejectBlock) {
@@ -632,37 +637,37 @@ extension ObscuraBridge {
         }
     }
 
-    static func attachmentDict(_ att: AttachmentRef) -> [String: Any] {
-        [
-            "id": att.id,
-            "mediaType": att.mediaType.jsValue,
-        ]
+    /// JS holds local ids as strings, since its numbers cannot represent every Int64.
+    static func localId(_ id: String) throws -> Int64 {
+        guard let id = Int64(id) else { throw ObscuraError.InvalidArgument(reason: "Invalid entry id") }
+        return id
     }
 
     static func conversationItemDict(_ item: ConversationItem) -> [String: Any] {
         switch item.content {
-        case let .pix(attachment, caption, captionMeta, displayDuration):
+        case let .pix(mediaType, caption, captionMeta, displayDuration):
             return [
-                "id": item.id,
+                "id": String(item.id),
                 "peerUserId": item.peerUserId,
                 "kind": "pix",
                 "authorUserId": item.authorUserId,
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
-                "content": "",
-                "attachment": attachmentDict(attachment),
+                "delivery": item.delivery?.jsValue as Any,
+                "mediaType": mediaType.jsValue,
                 "caption": caption as Any,
                 "captionMeta": captionMeta as Any,
                 "displayDuration": displayDuration,
             ]
         case let .message(text):
             return [
-                "id": item.id,
+                "id": String(item.id),
                 "peerUserId": item.peerUserId,
                 "kind": "message",
                 "authorUserId": item.authorUserId,
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
+                "delivery": item.delivery?.jsValue as Any,
                 "content": text,
             ]
         }
@@ -670,19 +675,19 @@ extension ObscuraBridge {
 
     static func storyItemDict(_ item: StoryItem) -> [String: Any] {
         [
-            "id": item.id,
+            "id": String(item.id),
             "authorUserId": item.authorUserId,
             "sentAt": Double(item.sentAt),
             "content": item.content,
-            "attachment": item.attachment.map(attachmentDict) as Any,
+            "mediaType": item.mediaType?.jsValue as Any,
             "captionMeta": item.captionMeta as Any,
+            "delivery": item.delivery?.jsValue as Any,
         ]
     }
 
     static func profileItemDict(_ item: ProfileItem) -> [String: Any] {
         [
             "userId": item.userId,
-            "authorDeviceId": item.authorDeviceId,
             "updatedAt": Double(item.updatedAt),
             "displayName": item.displayName,
             "bio": item.bio,
@@ -757,14 +762,11 @@ extension ObscuraBridge {
         let recipients = capture["recipientUserIds"] as? [String] ?? []
         let toStory = (capture["toStory"] as? NSNumber)?.boolValue ?? false
         settle(resolve, reject, fallbackCode: "SEND_CAPTURE_ERROR") {
-            let result = try await self.client.sendCapture(
+            try await self.client.sendCapture(
                 filePath: fileURL.path, mediaType: mediaType, caption: caption, captionMeta: captionMeta,
                 displayDuration: displayDuration, peerUserIds: recipients, toStory: toStory
             )
-            return [
-                "undeliveredUserIds": result.undeliveredPeerUserIds,
-                "storyUndelivered": result.storyUndelivered,
-            ] as [String: Any]
+            return nil
         }
     }
 
@@ -773,7 +775,7 @@ extension ObscuraBridge {
                             resolver resolve: @escaping RCTPromiseResolveBlock,
                             rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "DOWNLOAD_ERROR") {
-            try await self.client.downloadAttachmentToCache(entryId: entryId)
+            try await self.client.downloadAttachmentToCache(entryId: ObscuraBridge.localId(entryId))
         }
     }
 }
@@ -948,7 +950,7 @@ extension ObscuraBridge {
             try data.write(to: outURL, options: .atomic)
             resolve(["path": outURL.path, "width": width, "height": height])
         } catch {
-            rejectKit(reject, "TEST_IMAGE_ERROR", error)
+            rejectCore(reject, "TEST_IMAGE_ERROR", error)
         }
     }
 }
@@ -1018,7 +1020,7 @@ extension ObscuraBridge {
             } catch CocoaError.fileNoSuchFile {
                 // Concurrent delete; treat as already gone.
             } catch {
-                rejectKit(reject, "DELETE_FAILED", error)
+                rejectCore(reject, "DELETE_FAILED", error)
                 return
             }
         }
@@ -1040,7 +1042,7 @@ extension ObscuraBridge {
                 try session.setActive(true)
                 resolve(nil)
             } catch {
-                ObscuraBridge.rejectKit(reject, "PREWARM_ERROR", error)
+                ObscuraBridge.rejectCore(reject, "PREWARM_ERROR", error)
             }
         }
     }
@@ -1055,7 +1057,7 @@ extension ObscuraBridge {
                                rejecter reject: @escaping RCTPromiseRejectBlock) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, error in
             if let error = error {
-                ObscuraBridge.rejectKit(reject, "PUSH_PERMISSION_ERROR", error); return
+                ObscuraBridge.rejectCore(reject, "PUSH_PERMISSION_ERROR", error); return
             }
             // Only request an APNs token after notification permission is granted.
             if granted {

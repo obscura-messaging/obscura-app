@@ -1,11 +1,10 @@
-use crate::proto::client::{self, client_message::Payload};
-use crate::types::{Friend, TypingState};
+use crate::proto::client::client_message::Payload;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadDisposition {
     Content,
-    KitInternal,
-    Droppable,
+    Friendship,
+    Ephemeral,
 }
 
 pub fn payload_disposition(payload: Option<&Payload>) -> PayloadDisposition {
@@ -18,9 +17,26 @@ pub fn payload_disposition(payload: Option<&Payload>) -> PayloadDisposition {
             | Payload::Profile(_),
         ) => PayloadDisposition::Content,
         Some(Payload::FriendRequest(_) | Payload::FriendAccept(_) | Payload::FriendListSync(_)) => {
-            PayloadDisposition::KitInternal
+            PayloadDisposition::Friendship
         }
-        Some(Payload::TypingSignal(_)) | None => PayloadDisposition::Droppable,
+        Some(Payload::TypingSignal(_)) | None => PayloadDisposition::Ephemeral,
+    }
+}
+
+/// Whether a message raises a push on the recipient's devices. The rest arrive over the socket or
+/// wait for the next connection.
+pub fn alerts(payload: Option<&Payload>) -> bool {
+    match payload {
+        Some(Payload::DirectMessage(_) | Payload::Pix(_) | Payload::FriendRequest(_)) => true,
+        Some(
+            Payload::FriendAccept(_)
+            | Payload::FriendListSync(_)
+            | Payload::Profile(_)
+            | Payload::SeenReceipt(_)
+            | Payload::Story(_)
+            | Payload::TypingSignal(_),
+        )
+        | None => false,
     }
 }
 
@@ -37,20 +53,4 @@ pub fn kind(payload: Option<&Payload>) -> &'static str {
         Some(Payload::Profile(_)) => "PROFILE",
         None => "UNKNOWN",
     }
-}
-
-pub fn decode_typing_state(raw: i32) -> Option<TypingState> {
-    TypingState::from_proto(raw)
-}
-
-pub fn encode_typing_state(state: TypingState) -> i32 {
-    state.to_proto()
-}
-
-pub fn encode_friend(friend: &Friend) -> client::FriendRecord {
-    friend.to_proto()
-}
-
-pub fn decode_friend(record: &client::FriendRecord) -> Option<Friend> {
-    Friend::from_proto(record)
 }

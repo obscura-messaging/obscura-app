@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use libsignal_protocol::{
     GenericSignedPreKey, IdentityKeyPair, KeyPair, KyberPreKeyRecord, PreKeyRecord, PrivateKey,
@@ -14,8 +16,8 @@ use crate::store::signal_store::{PreKeyState, SignalStore, map_signal_error};
 pub const BATCH_SIZE: u32 = 100;
 pub const ONE_TIME_MINIMUM: u32 = 10;
 pub const REFRESH_INTERVAL_MS: i64 = 2 * 24 * 60 * 60 * 1000;
-pub const CHECK_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
-pub const SYNC_SPACING_MS: u64 = 30 * 1000;
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const SYNC_SPACING: Duration = Duration::from_secs(30);
 pub const MEDIUM_MAX_VALUE: u32 = 0xFFFFFF;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -289,16 +289,14 @@ impl ObscuraClient {
             )
             .await?;
 
-        let post_provision_res: Result<(), ObscuraError> = async {
-            if let Some(ref history) = bundle.history {
-                self.restore_history_snapshot(history).await?;
-            }
-            self.connect().await
-        }
-        .await;
-
+        let restored = match bundle.history {
+            Some(ref history) => self.restore_history_snapshot(history).await,
+            None => Ok(()),
+        };
+        // The device is installed whatever became of its history, so it must come online.
+        let connected = self.connect().await;
         self.auth.publish_authenticated();
-        post_provision_res
+        restored.and(connected)
     }
 
     async fn await_approval(
@@ -332,7 +330,14 @@ impl ObscuraClient {
     }
 
     async fn upload_history_snapshot(&self) -> Result<Option<HistorySnapshot>, ObscuraError> {
-        let Some(snapshot) = self.db.read(history_sync::export_snapshot).await? else {
+        let Some(snapshot) = self
+            .db
+            .read({
+                let now = (self.clock)();
+                move |conn| history_sync::export_snapshot(conn, now)
+            })
+            .await?
+        else {
             return Ok(None);
         };
         let uploaded = self
@@ -358,8 +363,9 @@ impl ObscuraClient {
             .await?;
         let snapshot = EntrySnapshot::decode(&plaintext[..])
             .map_err(|_| ObscuraError::protocol("Invalid history snapshot"))?;
+        let now = (self.clock)();
         self.db
-            .write_tx(move |ctx| history_sync::import_snapshot(ctx.conn, &snapshot))
+            .write_tx(move |ctx| history_sync::import_snapshot(ctx.conn, snapshot, now))
             .await
     }
 }

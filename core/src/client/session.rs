@@ -124,32 +124,9 @@ impl ObscuraClient {
         self.gateway.disconnect();
         self.auth.stop_background_tasks();
         self.typing.clear();
-        let recv_job = self
-            .receive_job
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        if let Some(j) = recv_job {
-            j.abort();
-            let _ = j.await;
-        }
-        let pk_job = self
-            .prekey_sync_job
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        if let Some(j) = pk_job {
-            j.abort();
-            let _ = j.await;
-        }
-        let disp_job = self
-            .entry_dispatcher_job
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        if let Some(j) = disp_job {
-            j.abort();
-            let _ = j.await;
+        for job in self.take_jobs() {
+            job.abort();
+            let _ = job.await;
         }
         self.db.shutdown().await;
     }
@@ -280,6 +257,8 @@ impl ObscuraClient {
         let end_res = self.auth.end(None, None);
         if self.auth.credentials().is_none() {
             self.gateway.disconnect();
+            self.delivery.pass.interrupt().await;
+            self.prekey_sync.interrupt().await;
             let _ = self.session_task_mutex.lock().await;
             self.typing.clear();
         }

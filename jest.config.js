@@ -3,7 +3,7 @@
  *
  * `src/domain` is pure application logic (`docs/DOMAIN_CONTRACT.md`), with
  * no React Native imports or mocks. `src/native` is the bridge wrapper and `src/state` the
- * effects that drive it, both tested against the in-memory kit double
+ * effects that drive it, both tested against the in-memory core double
  * (`src/native/__fixtures__/FakeObscuraBridge.ts`) that `jest.setup.ts` installs in place of the
  * real native module.
  *

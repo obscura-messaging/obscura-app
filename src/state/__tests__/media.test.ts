@@ -44,17 +44,17 @@ beforeEach(() => {
 
 describe('sendCapture', () => {
   it('uploads once, sends a pix per recipient and a story, then deletes the capture', async () => {
-    expect(await sendCapture(CAPTURE, [BOB, CAROL], true)).toEqual([]);
+    await sendCapture(CAPTURE, [BOB, CAROL], true);
 
     expect(bridge.__calls.filter(c => c === 'sendCapture')).toHaveLength(1);
-    expect(await Obscura.getMessages()).toEqual([
+    expect(await Obscura.getConversationItems()).toEqual([
       expect.objectContaining({
         kind: 'pix',
         peerUserId: BOB.userId,
         caption: 'hi',
         displayDuration: 3,
         captionMeta: null,
-        attachment: expect.objectContaining({ mediaType: 'photo' }),
+        mediaType: 'photo',
       }),
       expect.objectContaining({
         kind: 'pix',
@@ -62,7 +62,7 @@ describe('sendCapture', () => {
         caption: 'hi',
         displayDuration: 3,
         captionMeta: null,
-        attachment: expect.objectContaining({ mediaType: 'photo' }),
+        mediaType: 'photo',
       }),
     ]);
     expect(await Obscura.getStories()).toEqual([expect.objectContaining({ content: 'hi' })]);
@@ -71,25 +71,25 @@ describe('sendCapture', () => {
     expect(bridge.deletedFiles).toContain(CAPTURE.path);
   });
 
-  it('reports recipients it could not reach and keeps their pix; the story still reaches the others', async () => {
+  it('succeeds with unreachable recipients, showing only their pix and the story as sending', async () => {
     bridge.__setUnreachable([CAROL.userId]);
 
-    expect(await sendCapture(CAPTURE, [BOB, CAROL], true)).toEqual(['carol']);
+    await sendCapture(CAPTURE, [BOB, CAROL], true);
 
-    expect(await Obscura.getMessages()).toHaveLength(2);
-    expect(useStore.getState().messages).toHaveLength(2);
+    const { messages, stories } = useStore.getState();
+    expect(messages.map(m => [m.peerUserId, m.delivery])).toEqual([
+      [BOB.userId, 'sent'],
+      [CAROL.userId, 'sending'],
+    ]);
+    expect(stories.map(s => s.delivery)).toEqual(['sending']);
+    expect(bridge.deletedFiles).toContain(CAPTURE.path);
   });
 
-  it('reports an undelivered story, keeps it in the outbox, and still deletes temp files', async () => {
-    bridge.__setUnreachable([BOB.userId, CAROL.userId]);
+  it('refreshes only the slices it wrote to', async () => {
     bridge.__calls.length = 0;
-
-    expect(await sendCapture(CAPTURE, [], true)).toEqual(['My story']);
-
-    expect(bridge.__calls).not.toContain('getMessages');
-    expect(await Obscura.getStories()).toHaveLength(1);
+    await sendCapture(CAPTURE, [], true);
+    expect(bridge.__calls).not.toContain('getConversationItems');
     expect(useStore.getState().stories).toHaveLength(1);
-    expect(bridge.__calls).toContain('deleteFile');
   });
 
   it('rejects and keeps the capture when the upload fails', async () => {
@@ -133,14 +133,14 @@ describe('sendCapture', () => {
     await expect(sendCapture(CAPTURE, [BOB], true)).rejects.toMatchObject({ code: 'RESIZE_ERROR' });
     expect(bridge.__calls).not.toContain('sendCapture');
     expect(bridge.deletedFiles).not.toContain(CAPTURE.path);
-    expect(await Obscura.getMessages()).toEqual([]);
+    expect(await Obscura.getConversationItems()).toEqual([]);
     expect(await Obscura.getStories()).toEqual([]);
   });
 
   it('supports capture helpers', async () => {
     bridge.__failNext('deleteFile', 'STORAGE_ERROR');
 
-    expect(await sendCapture(CAPTURE, [BOB], false)).toEqual([]);
+    await sendCapture(CAPTURE, [BOB], false);
     expect(bridge.__calls).toContain('sendCapture');
 
     const testPath = await createTestCapture();

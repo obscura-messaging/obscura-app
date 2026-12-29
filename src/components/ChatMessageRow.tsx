@@ -43,19 +43,36 @@ export function TypingIndicatorRow() {
   );
 }
 
+const MESSAGE_NOTE = {
+  received: null,
+  sending: 'Sending…',
+  sent: null,
+  failed: 'Not delivered',
+} as const;
+
+const SENT_PIX_LABEL = {
+  sending: 'Pix sending…',
+  sent: 'Pix sent',
+  failed: 'Pix not delivered',
+  sent_elsewhere: 'Pix sent from another device',
+  opened: 'Pix opened',
+} as const;
+
 export interface ChatMessageRowProps {
   item: ChatTimelineItem;
-  myUserId: string;
   onOpenPix: () => void;
 }
 
-export function ChatMessageRow({ item, myUserId, onOpenPix }: ChatMessageRowProps) {
+export function ChatMessageRow({ item, onOpenPix }: ChatMessageRowProps) {
   const { colors } = useTheme();
 
   if (item.kind === 'message') {
-    const mine = item.authorUserId === myUserId;
+    const mine = item.status !== 'received';
+    const note = MESSAGE_NOTE[item.status];
     return (
-      <View style={[styles.msgRow, mine ? styles.msgRowRight : styles.msgRowLeft]}>
+      <View style={[styles.msgRow, mine ? styles.ownMsgRow : styles.msgRowLeft]}>
+        {/* Beside the bubble, so the list does not jump when it goes away. */}
+        {note !== null && <Text style={[styles.noteText, { color: colors.textDim }]}>{note}</Text>}
         <View
           style={[
             styles.msgBubble,
@@ -89,7 +106,11 @@ export function ChatMessageRow({ item, myUserId, onOpenPix }: ChatMessageRowProp
           </TouchableOpacity>
         </View>
       );
-    case 'sent_pending':
+    case 'sending':
+    case 'sent':
+    case 'failed':
+    case 'sent_elsewhere':
+    case 'opened':
       return (
         <View style={[styles.msgRow, styles.msgRowRight]}>
           <View
@@ -98,20 +119,9 @@ export function ChatMessageRow({ item, myUserId, onOpenPix }: ChatMessageRowProp
               { backgroundColor: colors.surface, borderColor: colors.border },
             ]}
           >
-            <Text style={[styles.pixSentText, { color: colors.textSecondary }]}>Pix delivered</Text>
-          </View>
-        </View>
-      );
-    case 'sent_opened':
-      return (
-        <View style={[styles.msgRow, styles.msgRowRight]}>
-          <View
-            style={[
-              styles.pixSentPill,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-            ]}
-          >
-            <Text style={[styles.pixSentText, { color: colors.textSecondary }]}>Pix opened</Text>
+            <Text style={[styles.pixSentText, { color: colors.textSecondary }]}>
+              {SENT_PIX_LABEL[item.status]}
+            </Text>
           </View>
         </View>
       );
@@ -121,6 +131,8 @@ export function ChatMessageRow({ item, myUserId, onOpenPix }: ChatMessageRowProp
 const styles = StyleSheet.create({
   msgRow: { marginVertical: 3 },
   msgRowRight: { alignItems: 'flex-end' },
+  ownMsgRow: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6 },
+  noteText: { fontSize: 11 },
   msgRowLeft: { alignItems: 'flex-start' },
   msgBubble: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, maxWidth: '78%' },
   theirBubble: { borderWidth: 1 },

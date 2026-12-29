@@ -74,17 +74,8 @@ export function useViewerMedia({
   pauseReasonsRef.current = pauseReasons;
 
   // Media is downloaded and cached by the id of the entry that carries it.
-  const mediaEntryId = slide?.attachment ? slide.id : undefined;
-  const attMediaType = slide?.attachment?.mediaType;
-  const attachment = useMemo(
-    () =>
-      mediaEntryId !== undefined && attMediaType !== undefined
-        ? { entryId: mediaEntryId, mediaType: attMediaType }
-        : null,
-    [mediaEntryId, attMediaType],
-  );
-
-  const cachedUri = attachment ? (mediaUris.get(attachment.entryId) ?? null) : null;
+  const mediaEntryId = slide?.mediaType ? slide.id : undefined;
+  const cachedUri = mediaEntryId !== undefined ? (mediaUris.get(mediaEntryId) ?? null) : null;
   const playback: SlidePlaybackState | null = slide
     ? playbackState && playbackState.slideId === slide.id
       ? playbackState
@@ -99,7 +90,7 @@ export function useViewerMedia({
     setLoadedVideoSlideId(null);
     const current = slideRef.current;
     if (!current || slideId === undefined) return;
-    const uri = current.attachment ? (mediaUris.get(current.id) ?? null) : null;
+    const uri = current.mediaType ? (mediaUris.get(current.id) ?? null) : null;
     dispatchPlayback({
       type: 'reset',
       slide: current,
@@ -122,8 +113,8 @@ export function useViewerMedia({
     return () => sub.remove();
   }, []);
 
-  const needsDownload = playback?.status === 'loading' && attachment !== null;
-  const downloadEntryId = needsDownload ? attachment.entryId : undefined;
+  const needsDownload = playback?.status === 'loading';
+  const downloadEntryId = needsDownload ? mediaEntryId : undefined;
 
   useEffect(() => {
     if (downloadEntryId === undefined) return;
@@ -162,13 +153,13 @@ export function useViewerMedia({
       groups[groupIdx - 1]?.stories[0],
     ];
     for (const candidate of candidates) {
-      if (candidate?.attachment && !mediaUris.has(candidate.id)) {
+      if (candidate?.mediaType && !mediaUris.has(candidate.id)) {
         loadAttachmentUri(candidate.id, mediaUris).catch(e => logError('storyMedia.prefetch', e));
       }
     }
   }, [group, storyIdx, groups, groupIdx, mediaUris]);
 
-  const isVideo = attachment?.mediaType === 'video';
+  const isVideo = slide?.mediaType === 'video';
   const displayed = playback !== null && isSlideDisplayed(playback);
   const videoReady = !isVideo || loadedVideoSlideId === slideId;
 

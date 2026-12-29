@@ -13,7 +13,7 @@ import org.junit.jupiter.api.io.TempDir
 import uniffi.obscura_core.AuthState
 import uniffi.obscura_core.ClientEventListener
 import uniffi.obscura_core.ConnectionState
-import uniffi.obscura_core.EntryModel
+import uniffi.obscura_core.ContentKind
 import uniffi.obscura_core.FriendStatus
 import uniffi.obscura_core.HttpRequest
 import uniffi.obscura_core.HttpResponse
@@ -59,13 +59,14 @@ private class RecordingLogger : ObscuraLogger {
 private class RecordingListener : ClientEventListener {
     val authStates = Collections.synchronizedList(mutableListOf<AuthState>())
     val connStates = Collections.synchronizedList(mutableListOf<ConnectionState>())
-    val models = Collections.synchronizedList(mutableListOf<EntryModel>())
+    val kinds = Collections.synchronizedList(mutableListOf<ContentKind>())
     override fun onConnectionStateChanged(state: ConnectionState) { connStates += state }
     override fun onAuthStateChanged(state: AuthState) { authStates += state }
     override fun onFriendsChanged() {}
     override fun onIdentityChanged() {}
     override fun onFriendRequestReceived() {}
-    override fun onMessageReceived(model: EntryModel) { models += model }
+    override fun onContentReceived(kind: ContentKind) { kinds += kind }
+    override fun onDeliveryChanged(kind: ContentKind) {}
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
 }
 

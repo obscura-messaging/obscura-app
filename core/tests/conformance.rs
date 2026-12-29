@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use libsignal_protocol::{IdentityKey, IdentityKeyPair, KeyPair, PrivateKey, PublicKey};
 use obscura_core::crypto::{attachment, link};
+use obscura_core::entry::EntryKind;
 use obscura_core::error::{ObscuraError, error_code};
 use obscura_core::proto::client::{
     AttachmentPointer, ClientMessage, DirectMessage, FriendRecord, HistorySnapshot, LinkBundle,
     LinkCode, LinkEnvelope, PixMessage, client_message::Payload,
 };
 use obscura_core::types::{
-    ConversationKind, Friend, FriendIdentity, FriendStatus, MAX_DISPLAY_DURATION_SECS, MediaType,
+    Friend, FriendIdentity, FriendStatus, MAX_DISPLAY_DURATION_SECS, MediaType,
     ObscuraClientConfig, PushPlatform, TypingState, display_duration_from_wire,
 };
 use obscura_core::wire::{codec, friend_code, typing::TypingTracker, uuid_codec};
@@ -60,11 +61,11 @@ fn wire_conformance_vectors() {
             ),
             _ => panic!("unexpected typingState vector: {wire_str} / {app_str}"),
         };
-        assert_eq!(codec::decode_typing_state(wire_val), Some(expected_app));
-        assert_eq!(codec::encode_typing_state(expected_app), wire_val);
+        assert_eq!(TypingState::from_proto(wire_val), Some(expected_app));
+        assert_eq!(expected_app.to_proto(), wire_val);
     }
-    assert_eq!(codec::decode_typing_state(0), None);
-    assert_eq!(codec::decode_typing_state(999), None);
+    assert_eq!(TypingState::from_proto(0), None);
+    assert_eq!(TypingState::from_proto(999), None);
 
     for item in v["mediaTypes"].as_array().unwrap() {
         let wire_str = item["wire"].as_str().unwrap();
@@ -79,10 +80,10 @@ fn wire_conformance_vectors() {
     for item in v["conversationKinds"].as_array().unwrap() {
         let wire_str = item["wire"].as_str().unwrap();
         let app_str = item["app"].as_str().unwrap();
-        let decoded = ConversationKind::from_wire(wire_str).unwrap();
+        let decoded = EntryKind::parse(wire_str).unwrap();
         assert_eq!(decoded.as_str(), app_str);
     }
-    assert!(ConversationKind::from_wire("invalid").is_err());
+    assert!(EntryKind::parse("invalid").is_none());
 
     for case in v["roundTrip"].as_array().unwrap() {
         if let Some(dm) = case.get("directMessage") {
@@ -144,7 +145,7 @@ fn wire_conformance_vectors() {
     }
 
     assert!(
-        codec::decode_friend(&FriendRecord {
+        Friend::from_proto(&FriendRecord {
             user_id: "019f025a-0000-7de6-84b6-000000000002".to_owned(),
             username: "alice".to_owned(),
             status: 999,
@@ -152,7 +153,7 @@ fn wire_conformance_vectors() {
         .is_none()
     );
     assert!(
-        codec::decode_friend(&FriendRecord {
+        Friend::from_proto(&FriendRecord {
             user_id: "   ".to_owned(),
             username: "alice".to_owned(),
             status: obscura_core::proto::client::FriendStatus::Accepted as i32,
@@ -260,7 +261,7 @@ fn link_conformance_vectors() {
         let decoded_friends: Vec<Friend> = bundle
             .friends
             .iter()
-            .map(|r| codec::decode_friend(r).unwrap())
+            .map(|r| Friend::from_proto(r).unwrap())
             .collect();
         assert_eq!(decoded_friends, expected_friends);
 
@@ -299,7 +300,7 @@ fn link_conformance_vectors() {
             primary_device_id: expected["primaryDeviceId"].as_str().unwrap().to_owned(),
             username: expected["username"].as_str().unwrap().to_owned(),
             friend_list_version: expected["friendListVersion"].as_u64().unwrap(),
-            friends: expected_friends.iter().map(codec::encode_friend).collect(),
+            friends: expected_friends.iter().map(Friend::to_proto).collect(),
             history: own_history,
         };
         assert_eq!(bundle, own_bundle);
@@ -552,4 +553,23 @@ fn display_duration_from_wire_is_bounded_and_never_negative() {
     // Above i32::MAX an `as i32` cast would wrap to a negative duration.
     assert_eq!(display_duration_from_wire(u32::MAX), max);
     assert_eq!(display_duration_from_wire(i32::MAX as u32 + 1), max);
+}
+
+#[test]
+fn only_messages_pixes_and_friend_requests_raise_a_push() {
+    use obscura_core::proto::client::client_message::Payload as P;
+    for (payload, alerts) in [
+        (P::DirectMessage(Default::default()), true),
+        (P::Pix(Default::default()), true),
+        (P::FriendRequest(Default::default()), true),
+        (P::FriendAccept(Default::default()), false),
+        (P::FriendListSync(Default::default()), false),
+        (P::Profile(Default::default()), false),
+        (P::SeenReceipt(Default::default()), false),
+        (P::Story(Default::default()), false),
+        (P::TypingSignal(Default::default()), false),
+    ] {
+        assert_eq!(codec::alerts(Some(&payload)), alerts, "{payload:?}");
+    }
+    assert!(!codec::alerts(None));
 }

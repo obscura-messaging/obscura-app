@@ -6,7 +6,7 @@ import {
   type Friend,
   type ConnectionState,
   type ObscuraEvent,
-  type EntryModel,
+  type ContentKind,
   type ConversationItem,
   type StoryItem,
   type ProfileItem,
@@ -183,11 +183,11 @@ function sliceRefresher<K extends Slice>(
   });
 }
 
-export const refreshMessages = sliceRefresher('messages', () => Obscura.getMessages());
+export const refreshMessages = sliceRefresher('messages', () => Obscura.getConversationItems());
 export const refreshStories = sliceRefresher('stories', () => Obscura.getStories());
 export const refreshProfiles = sliceRefresher('profiles', () => Obscura.getProfiles());
 
-const REFRESH_FOR_MODEL: Record<EntryModel, () => Promise<void>> = {
+const REFRESH_FOR_KIND: Record<ContentKind, () => Promise<void>> = {
   directMessage: refreshMessages,
   pix: refreshMessages,
   seen: refreshMessages,
@@ -195,9 +195,9 @@ const REFRESH_FOR_MODEL: Record<EntryModel, () => Promise<void>> = {
   profile: refreshProfiles,
 };
 
-/** Refresh each slice the given models live in, once. */
-async function refreshSlicesForModels(models: Iterable<EntryModel>): Promise<void> {
-  const refreshers = new Set(Array.from(models, model => REFRESH_FOR_MODEL[model]));
+/** Refresh each slice the given kinds live in, once. */
+async function refreshSlicesForKinds(kinds: Iterable<ContentKind>): Promise<void> {
+  const refreshers = new Set(Array.from(kinds, kind => REFRESH_FOR_KIND[kind]));
   await Promise.all(Array.from(refreshers, refresh => refresh()));
 }
 
@@ -205,27 +205,18 @@ export async function refreshAll(): Promise<void> {
   await Promise.all([refreshMessages(), refreshStories(), refreshProfiles()]);
 }
 
-/** Retry entries whose send reached nobody. */
-export const flushOutboxFromStore: () => Promise<void> = coalesce(async () => {
-  try {
-    await Obscura.flushOutbox();
-  } catch (e) {
-    logError('outbox.flush', e);
-  }
-});
-
 export const sweepAndRefresh: () => Promise<void> = coalesce(async () => {
   try {
     const touched = await Obscura.sweepExpired();
-    await refreshSlicesForModels(touched);
+    await refreshSlicesForKinds(touched);
   } catch (e) {
     logError('expiry.sweep', e);
   }
 });
 
-/** Everything "the network or the app came back" means: receive, retry and expire. */
+/** Everything "the network or the app came back" means: receive and expire. */
 async function syncAll(): Promise<void> {
-  await Promise.all([refreshAll(), flushOutboxFromStore(), sweepAndRefresh()]);
+  await Promise.all([refreshAll(), sweepAndRefresh()]);
 }
 
 const SWEEP_INTERVAL_MS = 30 * 1000;
@@ -234,19 +225,13 @@ const SWEEP_INTERVAL_MS = 30 * 1000;
 
 /** Send a seen receipt for an entry this user received. */
 export async function markSeen(entryId: string): Promise<void> {
-  try {
-    await Obscura.markSeen(entryId);
-  } finally {
-    await refreshMessages();
-  }
+  await Obscura.markSeen(entryId);
+  await refreshMessages();
 }
 
 export async function saveOwnProfile(displayName: string, bio: string): Promise<void> {
-  try {
-    await Obscura.updateProfile(displayName, bio);
-  } finally {
-    await refreshProfiles();
-  }
+  await Obscura.updateProfile(displayName, bio);
+  await refreshProfiles();
 }
 
 // ─── Session & Friends ───────────────────────────────────
@@ -322,24 +307,17 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
       else if (useStore.getState().session.status !== 'signedIn') await loadSession();
       return;
     case 'appStateChanged':
-      // Native code may have stored rows while JS was suspended; only flush the outbox if connected.
-      if (event.state === 'active') {
-        await Promise.all([
-          refreshAll(),
-          useStore.getState().connState === 'connected'
-            ? flushOutboxFromStore()
-            : Promise.resolve(),
-          sweepAndRefresh(),
-        ]);
-      }
+      // Native code may have stored rows while JS was suspended.
+      if (event.state === 'active') await syncAll();
       return;
     case 'pushTokenReceived':
       if (useStore.getState().session.status === 'signedIn') {
         await Obscura.registerPushToken(event.token).catch(e => logError('push.register', e));
       }
       return;
-    case 'messageReceived':
-      await refreshSlicesForModels([event.model]);
+    case 'contentReceived':
+    case 'deliveryChanged':
+      await refreshSlicesForKinds([event.kind]);
       return;
   }
 }
@@ -375,7 +353,7 @@ export async function loadSession(): Promise<boolean> {
     connState,
     friends,
   });
-  // Push can store rows with no JS running and `messageReceived` may be dropped, so cold start syncs.
+  // Push can store rows with no JS running and `contentReceived` may be dropped, so cold start syncs.
   await syncAll();
   return true;
 }

@@ -1,9 +1,9 @@
 import { NativeEventEmitter, TurboModuleRegistry, type TurboModule } from 'react-native';
 import { parseCaptionMeta, type CaptionMeta } from '../domain/caption';
-import type { ConversationItem, DirectMessageItem, PixItem } from '../domain/chats';
+import type { ConversationItem, DeliveryStatus, DirectMessageItem, PixItem } from '../domain/chats';
 import type { DeviceInfo } from '../domain/devices';
 import type { Friend, FriendIdentity, IdentityVerification, ProfileItem } from '../domain/friends';
-import type { MediaAttachment, MediaType, StoryItem } from '../domain/viewer';
+import type { MediaType, StoryItem } from '../domain/viewer';
 
 export type {
   CaptionMeta,
@@ -13,7 +13,6 @@ export type {
   Friend,
   FriendIdentity,
   IdentityVerification,
-  MediaAttachment,
   MediaType,
   PixItem,
   ProfileItem,
@@ -24,12 +23,6 @@ export interface ResizedImage {
   path: string;
   width: number;
   height: number;
-}
-
-/** An attachment as the core describes it. Its key material stays native; download it by entry id. */
-export interface RawAttachment {
-  id: string;
-  mediaType: string;
 }
 
 /** One capture, uploaded once and sent to each recipient and optionally the story. */
@@ -44,14 +37,8 @@ export interface CaptureRequest {
   toStory: boolean;
 }
 
-/** What could not be delivered; the core stored those entries and retries them from the outbox. */
-export interface CaptureResult {
-  undeliveredUserIds: string[];
-  storyUndelivered: boolean;
-}
-
-/** The content models the core reports as changed, by `messageReceived` and `sweepExpired`. */
-export type EntryModel = 'directMessage' | 'pix' | 'seen' | 'story' | 'profile';
+/** The content kinds the core reports as changed, by events and `sweepExpired`. */
+export type ContentKind = 'directMessage' | 'pix' | 'seen' | 'story' | 'profile';
 
 export interface RawDirectMessageItem {
   kind: 'message';
@@ -60,6 +47,7 @@ export interface RawDirectMessageItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
+  delivery: DeliveryStatus | null;
   content: string;
 }
 
@@ -70,7 +58,8 @@ export interface RawPixItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
-  attachment: RawAttachment;
+  delivery: DeliveryStatus | null;
+  mediaType: string;
   caption: string | null;
   captionMeta: string | null;
   displayDuration: number;
@@ -83,8 +72,10 @@ export interface RawStoryItem {
   authorUserId: string;
   sentAt: number;
   content: string;
-  attachment?: RawAttachment | null;
+  /** `null` for a story without an attachment. */
+  mediaType: string | null;
   captionMeta: string | null;
+  delivery: DeliveryStatus | null;
 }
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'reconnecting' | 'connected';
@@ -154,16 +145,15 @@ export interface ObscuraBridge extends TurboModule, EventModule {
   clearVerified(userId: string): Promise<void>;
   acknowledgeIdentityChange(userId: string): Promise<void>;
 
-  getMessages(): Promise<RawConversationItem[]>;
+  getConversationItems(): Promise<RawConversationItem[]>;
   sendMessage(peerUserId: string, content: string): Promise<string>;
-  /** Rejects only if the upload fails; per-recipient failures are in the result. */
-  sendCapture(capture: CaptureRequest): Promise<CaptureResult>;
+  /** Resolves once uploaded and queued for every recipient; rejects, queueing nothing, if the upload fails. */
+  sendCapture(capture: CaptureRequest): Promise<void>;
   markSeen(entryId: string): Promise<void>;
   getStories(): Promise<RawStoryItem[]>;
   getProfiles(): Promise<ProfileItem[]>;
   updateProfile(displayName: string, bio: string): Promise<void>;
-  flushOutbox(): Promise<number>;
-  sweepExpired(): Promise<EntryModel[]>;
+  sweepExpired(): Promise<ContentKind[]>;
 
   sendTyping(peerUserId: string): Promise<void>;
   stopTyping(peerUserId: string): Promise<void>;
@@ -189,20 +179,16 @@ export interface ObscuraBridge extends TurboModule, EventModule {
 }
 
 /** The bridge with its content reads normalized into domain types. */
-export interface ObscuraClient extends Omit<ObscuraBridge, 'getMessages' | 'getStories'> {
-  getMessages(): Promise<ConversationItem[]>;
+export interface ObscuraClient extends Omit<ObscuraBridge, 'getConversationItems' | 'getStories'> {
+  getConversationItems(): Promise<ConversationItem[]>;
   getStories(): Promise<StoryItem[]>;
 }
 
-function normalizeMediaType(mediaType: string | null | undefined): MediaType {
+function normalizeMediaType(mediaType: string): MediaType {
   if (mediaType === 'photo' || mediaType === 'video') {
     return mediaType;
   }
-  throw new Error(`Invalid media type: ${String(mediaType)}`);
-}
-
-function normalizeAttachment(raw: RawAttachment): MediaAttachment {
-  return { id: raw.id, mediaType: normalizeMediaType(raw.mediaType) };
+  throw new Error(`Invalid media type: ${mediaType}`);
 }
 
 function toConversationItem(raw: RawConversationItem): ConversationItem {
@@ -214,6 +200,7 @@ function toConversationItem(raw: RawConversationItem): ConversationItem {
       authorUserId: raw.authorUserId,
       sentAt: raw.sentAt,
       viewedAt: raw.viewedAt,
+      delivery: raw.delivery,
       content: raw.content,
     };
   }
@@ -224,7 +211,8 @@ function toConversationItem(raw: RawConversationItem): ConversationItem {
     authorUserId: raw.authorUserId,
     sentAt: raw.sentAt,
     viewedAt: raw.viewedAt,
-    attachment: normalizeAttachment(raw.attachment),
+    delivery: raw.delivery,
+    mediaType: normalizeMediaType(raw.mediaType),
     caption: raw.caption,
     captionMeta: parseCaptionMeta(raw.captionMeta),
     displayDuration: raw.displayDuration,
@@ -237,8 +225,9 @@ function toStoryItem(raw: RawStoryItem): StoryItem {
     authorUserId: raw.authorUserId,
     sentAt: raw.sentAt,
     content: raw.content,
-    attachment: raw.attachment ? normalizeAttachment(raw.attachment) : null,
+    mediaType: raw.mediaType === null ? null : normalizeMediaType(raw.mediaType),
     captionMeta: parseCaptionMeta(raw.captionMeta),
+    delivery: raw.delivery,
   };
 }
 
@@ -249,9 +238,9 @@ const rawBridge = TurboModuleRegistry.getEnforcing<ObscuraBridge>('ObscuraBridge
 export const Obscura: ObscuraClient = new Proxy(rawBridge, {
   get(target, prop, receiver) {
     switch (prop) {
-      case 'getMessages':
+      case 'getConversationItems':
         return async (): Promise<ConversationItem[]> =>
-          (await target.getMessages()).map(toConversationItem);
+          (await target.getConversationItems()).map(toConversationItem);
       case 'getStories':
         return async (): Promise<StoryItem[]> => (await target.getStories()).map(toStoryItem);
       default: {
@@ -271,7 +260,9 @@ export type ObscuraEvent =
   | { type: 'friendsChanged' }
   /** A user's identity key changed; content-free, so re-read friends. */
   | { type: 'identityChanged' }
-  | { type: 'messageReceived'; model: EntryModel }
+  | { type: 'contentReceived'; kind: ContentKind }
+  /** The `delivery` of an own entry of this kind changed. */
+  | { type: 'deliveryChanged'; kind: ContentKind }
   | { type: 'typingChanged'; peerUserId: string; typing: boolean }
   | { type: 'pushTokenReceived'; token: string };
 

@@ -10,7 +10,7 @@ export interface SafetyNumber {
   readonly __brand: 'SafetyNumber';
 }
 
-/** The kit's 60-digit string as a `SafetyNumber`, or null when it is anything else. */
+/** The core's 60-digit string as a `SafetyNumber`, or null when it is anything else. */
 export function parseSafetyNumber(raw: string): SafetyNumber | null {
   if (raw.length !== DIGITS || !/^\d+$/.test(raw)) return null;
   const groups: string[] = [];

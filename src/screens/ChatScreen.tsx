@@ -191,9 +191,7 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
             contentContainerStyle={cs.listContent}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
-            renderItem={({ item }) => (
-              <ChatMessageRow item={item} myUserId={myUserId} onOpenPix={handleOpenPix} />
-            )}
+            renderItem={({ item }) => <ChatMessageRow item={item} onOpenPix={handleOpenPix} />}
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={VIEWABILITY}
             // In an inverted FlatList, ListHeaderComponent renders at the visual bottom (offset 0).

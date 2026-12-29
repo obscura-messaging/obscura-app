@@ -12,7 +12,7 @@ import {
 import { logIn, linkThisDevice } from '../login';
 import { sendCapture, type Capture } from '../media';
 import { activityPreview, chatTimeline, friendActivities } from '../../domain/chats';
-import type { Friend } from '../../native/ObscuraModule';
+import { onObscuraEvent, type Friend, type ObscuraEvent } from '../../native/ObscuraModule';
 import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
 import { role } from './support';
@@ -80,8 +80,8 @@ describe('Scenario 1: device relink + friend handshake', () => {
   });
 });
 
-describe('Scenario 2: offline capture -> reconnect sync -> peer seen receipt -> expiry sweep refresh', () => {
-  it('reports undelivered capture targets, deletes temp files, updates activity on seen receipt, and refreshes slices touched by sweepExpired', async () => {
+describe('Scenario 2: offline capture -> delivery -> peer seen receipt -> expiry sweep refresh', () => {
+  it('shows an offline capture as sending until delivered, deletes temp files, updates activity on seen receipt, and refreshes slices touched by sweepExpired', async () => {
     bridge.__setFriends([BOB]);
     await loadSession();
 
@@ -93,12 +93,11 @@ describe('Scenario 2: offline capture -> reconnect sync -> peer seen receipt -> 
       caption: 'secret',
       displayDuration: 5,
     };
-    const undelivered = await sendCapture(capture, [BOB], true);
+    await sendCapture(capture, [BOB], true);
 
-    expect(undelivered).toEqual(['bob', 'My story']);
     expect(bridge.deletedFiles).toContain('/fake/shot.jpg');
     expect(useStore.getState().messages).toHaveLength(1);
-    expect(useStore.getState().stories).toHaveLength(1);
+    expect(useStore.getState().stories).toEqual([expect.objectContaining({ delivery: 'sending' })]);
 
     const [pixEntry] = useStore.getState().messages;
     if (pixEntry.kind !== 'pix') throw new Error('Expected pix entry');
@@ -108,17 +107,32 @@ describe('Scenario 2: offline capture -> reconnect sync -> peer seen receipt -> 
       useStore.getState().messages,
     );
     expect(activityPreview(bobActivity, ALICE)).toEqual({
-      text: 'Pix delivered',
+      text: 'Pix sending…',
       highlight: false,
     });
 
-    // 2. Network reconnects: store triggers flushOutbox and sweepExpired.
+    // 2. Bob becomes reachable: the core delivers and reports each kind.
+    const events: ObscuraEvent[] = [];
+    const off = onObscuraEvent(e => events.push(e));
     bridge.__setUnreachable([]);
-    bridge.__calls.length = 0;
-    await applyObscuraEvent({ type: 'connectionChanged', state: 'connected' });
+    bridge.__deliverOwed();
+    off();
+    expect(events).toEqual([
+      { type: 'deliveryChanged', kind: 'pix' },
+      { type: 'deliveryChanged', kind: 'story' },
+    ]);
+    await Promise.all(events.map(applyObscuraEvent));
 
-    expect(bridge.__calls).toContain('flushOutbox');
-    expect(bridge.__calls).toContain('sweepExpired');
+    expect(useStore.getState().stories).toEqual([expect.objectContaining({ delivery: 'sent' })]);
+    [bobActivity] = friendActivities(
+      useStore.getState().friends,
+      ALICE,
+      useStore.getState().messages,
+    );
+    expect(activityPreview(bobActivity, ALICE)).toEqual({
+      text: 'Pix sent',
+      highlight: false,
+    });
 
     // 3. Bob opens the pix and his seen receipt arrives for Alice.
     const viewedAt = pixEntry.sentAt + 5_000;
@@ -128,7 +142,7 @@ describe('Scenario 2: offline capture -> reconnect sync -> peer seen receipt -> 
       viewedAt,
       sentAt: viewedAt,
     });
-    await applyObscuraEvent({ type: 'messageReceived', model: 'seen' });
+    await applyObscuraEvent({ type: 'contentReceived', kind: 'seen' });
 
     expect(useStore.getState().messages[0].viewedAt).toBe(viewedAt);
     [bobActivity] = friendActivities(
@@ -156,11 +170,11 @@ describe('Scenario 3: incoming pix viewed locally', () => {
       id: 'pix_in_1',
       peerUserId: BOB.userId,
       authorUserId: BOB.userId,
-      attachment: { id: 'att_1', mediaType: 'photo' },
+      mediaType: 'photo',
       caption: 'look!',
       displayDuration: 5,
     });
-    await applyObscuraEvent({ type: 'messageReceived', model: 'pix' });
+    await applyObscuraEvent({ type: 'contentReceived', kind: 'pix' });
 
     let [activity] = friendActivities(
       useStore.getState().friends,
@@ -177,7 +191,6 @@ describe('Scenario 3: incoming pix viewed locally', () => {
         kind: 'pix',
         id: 'pix_in_1',
         sentAt: expect.any(Number),
-        authorUserId: BOB.userId,
         status: 'received_new',
       },
     ]);
