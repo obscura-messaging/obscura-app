@@ -2,22 +2,22 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use rand::Rng;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::{AuthManager, Credentials, TokenStatus};
-use crate::crypto::prekeys;
+use crate::auth::{AuthManager, Credentials};
 use crate::error::ObscuraError;
 use crate::lifecycle::AppLifecycle;
 use crate::log::Log;
 use crate::messaging::messenger::Messenger;
 use crate::messaging::sender::MessageSender;
-use crate::network::api::APIClient;
+use crate::network::auth_api::AuthApi;
 use crate::network::gateway::Gateway;
+use crate::network::http::HttpClient;
+use crate::network::session_api::SessionApi;
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
 use crate::runtime::Clock;
 use crate::store::device_store;
@@ -29,6 +29,7 @@ use crate::wire::typing::TypingTracker;
 mod delivery;
 mod friends;
 mod interruptible;
+mod jobs;
 mod linking;
 mod media;
 mod messaging;
@@ -40,8 +41,6 @@ pub use linking::LinkRequest;
 use delivery::Delivery;
 use interruptible::Interruptible;
 use linking::LinkCoordinator;
-
-const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Queued by an effect for the platform, which must not be called from inside the operation that
 /// caused it. Events carry no content, so one that is already waiting covers a repeat.
@@ -59,7 +58,7 @@ enum ListenerEvent {
 pub struct ObscuraClient {
     pub(crate) db: DbHandle,
     pub(crate) auth: Arc<AuthManager>,
-    pub(crate) api: APIClient,
+    pub(crate) api: SessionApi,
     pub(crate) gateway: Gateway,
     pub(crate) messenger: Messenger,
     pub(crate) sender: MessageSender,
@@ -199,80 +198,32 @@ impl ObscuraClient {
         }));
 
         let listener_for_auth = Arc::clone(&listener);
-        let (auth, (api, gateway)) = AuthManager::new(
+        let http = HttpClient::new(&config.api_url, Arc::clone(&transport));
+        let auth = AuthManager::new(
             db.clone(),
             session_storage,
             config.device_name.clone(),
             Arc::clone(log.host()),
             Arc::new(move |st| listener_for_auth.on_auth_state_changed(st)),
             Arc::clone(&clock),
-            |weak_auth| {
-                let weak_for_refresh = weak_auth.clone();
-                let refresh_cb: crate::network::api::RefreshCallback = Arc::new(move || {
-                    let w = weak_for_refresh.clone();
-                    Box::pin(async move {
-                        let Some(a) = w.upgrade() else {
-                            return Ok(TokenStatus::Rejected);
-                        };
-                        a.refresh().await
-                    })
-                });
-                let weak_for_token = weak_auth.clone();
-                let token_cb: crate::network::api::TokenGetter = Arc::new(move || {
-                    weak_for_token
-                        .upgrade()
-                        .and_then(|a| a.credentials().map(|c| c.token))
-                });
-                let api = APIClient::new(
-                    &config.api_url,
-                    Arc::clone(&transport),
-                    refresh_cb,
-                    token_cb,
-                );
-
-                let weak_for_gw = weak_auth.clone();
-                let before_connect: crate::network::gateway::BeforeConnectFn =
-                    Arc::new(move || {
-                        let w = weak_for_gw.clone();
-                        Box::pin(async move {
-                            let a = w.upgrade().ok_or(ObscuraError::NotAuthenticated)?;
-                            if a.ensure_fresh_token().await? == TokenStatus::Rejected {
-                                return Err(ObscuraError::NotAuthenticated);
-                            }
-                            a.require_credentials()?;
-                            Ok(())
-                        })
-                    });
-                let listener_for_gw = Arc::clone(&listener);
-                let delivery_for_gw = Arc::clone(&delivery);
-                let log_for_gw = log.clone();
-                let gateway = Gateway::new(
-                    api.clone(),
-                    transport,
-                    before_connect,
-                    Arc::new(move |st| {
-                        if st == ConnectionState::Connected {
-                            delivery_for_gw.wake(Lane::Server);
-                            delivery_for_gw.wake(Lane::Devices);
-                        }
-                        listener_for_gw.on_connection_state_changed(st);
-                    }),
-                    Arc::new(move |msg| log_for_gw.write(msg)),
-                );
-
-                let gw_for_rejected = gateway.clone();
-                let typing_for_rejected = typing.clone();
-                let log_for_rejected = log.clone();
-                let on_rejected: crate::auth::OnRejectedFn = Arc::new(move || {
-                    gw_for_rejected.disconnect();
-                    typing_for_rejected.clear();
-                    log_for_rejected.write("SESSION ended");
-                });
-
-                (api.clone(), on_rejected, (api, gateway))
-            },
+            AuthApi::new(http.clone()),
         );
-
+        let api = SessionApi::new(http, Arc::clone(&auth));
+        let listener_for_gw = Arc::clone(&listener);
+        let delivery_for_gw = Arc::clone(&delivery);
+        let log_for_gw = log.clone();
+        let gateway = Gateway::new(
+            api.clone(),
+            transport,
+            Arc::new(move |st| {
+                if st == ConnectionState::Connected {
+                    delivery_for_gw.wake(Lane::Server);
+                    delivery_for_gw.wake(Lane::Devices);
+                }
+                listener_for_gw.on_connection_state_changed(st);
+            }),
+            Arc::new(move |msg| log_for_gw.write(msg)),
+        );
         let messenger = Messenger::new(db.clone(), Arc::clone(&auth));
         let sender = MessageSender::new(
             api.clone(),
@@ -282,7 +233,7 @@ impl ObscuraClient {
             Arc::clone(&auth),
         );
 
-        let (prekey_sync_tx, mut prekey_sync_rx) = mpsc::unbounded_channel::<()>();
+        let (prekey_sync_tx, prekey_sync_rx) = mpsc::unbounded_channel::<()>();
         let (processed_envelopes_tx, _) = watch::channel(0u64);
 
         let client = Arc::new(Self {
@@ -309,6 +260,15 @@ impl ObscuraClient {
             session_task_mutex: AsyncMutex::new(()),
             link_coordinator: LinkCoordinator::default(),
             shutdown_token: CancellationToken::new(),
+        });
+
+        let weak = Arc::downgrade(&client);
+        auth.on_rejected(move || {
+            if let Some(client) = weak.upgrade() {
+                client.gateway.disconnect();
+                client.typing.clear();
+                client.log("SESSION ended");
+            }
         });
 
         let listener_for_disp = Arc::clone(&listener);
@@ -338,65 +298,18 @@ impl ObscuraClient {
                 }
             }
         });
-        let weak_for_recv = Arc::downgrade(&client);
-        let gw_for_recv = client.gateway.clone();
-        let recv_job = crate::runtime::spawn(async move {
-            loop {
-                let env = gw_for_recv.next_envelope().await;
-                let Some(c) = weak_for_recv.upgrade() else {
-                    break;
-                };
-                c.receive_envelope(env).await;
-            }
-        });
-        let weak_for_pk = Arc::downgrade(&client);
-        let weak_for_pk_timer = Arc::downgrade(&client);
-        let pk_job = crate::runtime::spawn(async move {
-            let timer = crate::runtime::spawn(async move {
-                loop {
-                    tokio::time::sleep(prekeys::CHECK_INTERVAL).await;
-                    let Some(c) = weak_for_pk_timer.upgrade() else {
-                        break;
-                    };
-                    c.request_prekey_sync();
-                }
-            });
-            while prekey_sync_rx.recv().await.is_some() {
-                while prekey_sync_rx.try_recv().is_ok() {}
-                let Some(c) = weak_for_pk.upgrade() else {
-                    break;
-                };
-                if c.auth.credentials().is_none() {
-                    continue;
-                }
-                c.sync_prekeys().await;
-                drop(c);
-                tokio::time::sleep(prekeys::SYNC_SPACING).await;
-            }
-            timer.abort();
-        });
-        let weak_for_sweep = Arc::downgrade(&client);
-        let sweep_job = crate::runtime::spawn(async move {
-            while let Some(c) = weak_for_sweep.upgrade() {
-                c.sweep_expired().await;
-                drop(c);
-                tokio::time::sleep(SWEEP_INTERVAL).await;
-            }
-        });
         let [device_job, server_job] = [Lane::Devices, Lane::Server]
             .map(|lane| Arc::clone(&delivery).spawn_worker(lane, Arc::downgrade(&client)));
         *client.jobs.lock().unwrap_or_else(|p| p.into_inner()) = vec![
-            disp_job, recv_job, pk_job, sweep_job, device_job, server_job,
+            disp_job,
+            jobs::receive(&client),
+            jobs::sync_prekeys(&client, prekey_sync_rx),
+            jobs::sweep_expired(&client),
+            device_job,
+            server_job,
         ];
 
         Ok(client)
-    }
-
-    pub(super) async fn require_fresh_token(&self) -> Result<Credentials, ObscuraError> {
-        if self.auth.ensure_fresh_token().await? == TokenStatus::Rejected {
-            return Err(ObscuraError::NotAuthenticated);
-        }
-        self.auth.require_credentials()
     }
 
     pub(super) async fn require_primary(&self) -> Result<Credentials, ObscuraError> {

@@ -236,7 +236,7 @@ impl ObscuraClient {
     }
 
     pub async fn devices(&self) -> Result<Vec<DeviceInfo>, ObscuraError> {
-        let self_creds = self.require_fresh_token().await?;
+        let self_creds = self.auth.require_fresh_token().await?;
         let list = self.api.fetch_own_devices().await?;
         if list.iter().filter(|d| d.is_primary).count() != 1 {
             return Err(ObscuraError::protocol("The account has no primary device"));
@@ -253,7 +253,7 @@ impl ObscuraClient {
     }
 
     pub async fn unlink_device(&self, device_id: String) -> Result<(), ObscuraError> {
-        let self_creds = self.require_fresh_token().await?;
+        let self_creds = self.auth.require_fresh_token().await?;
         let primary = self.is_primary().await?;
         if device_id == self_creds.device_id && primary {
             return Err(ObscuraError::invalid_arg(
@@ -345,7 +345,7 @@ impl ObscuraClient {
             if token.is_cancelled() {
                 return Err(ObscuraError::link_failed("Link cancelled"));
             }
-            let fetch_fut = self.api.await_link_session(&request.session_id);
+            let fetch_fut = self.auth.api().await_link_session(&request.session_id);
             let res = tokio::select! {
                 _ = token.cancelled() => return Err(ObscuraError::link_failed("Link cancelled")),
                 r = fetch_fut => r,
@@ -378,7 +378,7 @@ impl ObscuraClient {
             return Ok(None);
         };
         let encrypted = attachment::encrypt(&snapshot.encode_to_vec())?;
-        self.require_fresh_token().await?;
+        self.auth.require_fresh_token().await?;
         Ok(Some(HistorySnapshot {
             attachment_id: self.api.upload_attachment(encrypted.ciphertext).await?,
             content_key: encrypted.content_key.to_vec(),

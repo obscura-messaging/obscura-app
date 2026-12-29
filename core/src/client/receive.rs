@@ -234,7 +234,7 @@ impl ObscuraClient {
     pub(super) async fn sync_prekeys(&self) {
         let sync = self.prekey_sync.run(async {
             let session_gen = self.auth.generation();
-            self.require_fresh_token().await?;
+            self.auth.require_fresh_token().await?;
             let counts = self.api.fetch_pre_key_counts().await?;
             if self.auth.generation() != session_gen {
                 return Ok(());

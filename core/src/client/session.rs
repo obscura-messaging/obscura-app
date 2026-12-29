@@ -299,7 +299,7 @@ impl ObscuraClient {
     }
 
     pub(super) async fn end_session(&self, revoke: bool) -> Result<(), ObscuraError> {
-        let end_res = self.auth.end(None, None);
+        let end_res = self.auth.end();
         if self.auth.credentials().is_none() {
             self.gateway.disconnect();
             self.delivery.interrupt().await;

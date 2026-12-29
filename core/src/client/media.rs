@@ -66,7 +66,7 @@ impl ObscuraClient {
 
 impl ObscuraClient {
     pub(super) async fn fetch_ciphertext(&self, server_id: &str) -> Result<Vec<u8>, ObscuraError> {
-        self.require_fresh_token().await?;
+        self.auth.require_fresh_token().await?;
         self.api.fetch_attachment(server_id).await
     }
 }

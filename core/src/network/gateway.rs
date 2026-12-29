@@ -1,6 +1,4 @@
 use std::collections::VecDeque;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,15 +8,13 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::ObscuraError;
-use crate::network::api::APIClient;
+use crate::network::session_api::SessionApi;
 use crate::network::transport::{Transport, WebSocketHandle, WebSocketSink};
 use crate::proto::server::{AckMessage, Envelope, WebSocketFrame, web_socket_frame};
 use crate::types::ConnectionState;
 
 pub const MAX_QUEUED_ENVELOPES: usize = 1024;
 
-pub type BeforeConnectFn =
-    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), ObscuraError>> + Send>> + Send + Sync>;
 pub type StateChangedFn = Arc<dyn Fn(ConnectionState) + Send + Sync>;
 pub type LogFn = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -117,9 +113,8 @@ struct State {
 }
 
 pub(crate) struct GatewayInner {
-    api: APIClient,
+    api: SessionApi,
     transport: Arc<dyn Transport>,
-    before_connect: BeforeConnectFn,
     on_state_changed: StateChangedFn,
     log: LogFn,
     envelope_notify: Arc<Notify>,
@@ -133,9 +128,8 @@ pub struct Gateway {
 
 impl Gateway {
     pub fn new(
-        api: APIClient,
+        api: SessionApi,
         transport: Arc<dyn Transport>,
-        before_connect: BeforeConnectFn,
         on_state_changed: StateChangedFn,
         log: LogFn,
     ) -> Self {
@@ -143,7 +137,6 @@ impl Gateway {
             inner: Arc::new(GatewayInner {
                 api,
                 transport,
-                before_connect,
                 on_state_changed,
                 log,
                 envelope_notify: Arc::new(Notify::new()),
@@ -313,9 +306,7 @@ impl GatewayInner {
         attempt: &Arc<PendingAttempt>,
     ) -> Result<(), ObscuraError> {
         let res: Result<(), ObscuraError> = async {
-            (self.before_connect)().await?;
-            let ticket = self.api.fetch_gateway_ticket().await?;
-            let url = self.api.gateway_url(&ticket);
+            let url = self.api.gateway_url().await?;
 
             let generation = {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -644,7 +635,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::auth::TokenStatus;
+    use crate::auth::signed_in_for_test;
+    use crate::network::http::HttpClient;
     use crate::network::transport::{HttpRequest, HttpResponse};
     use crate::proto::server::EnvelopeBatch;
 
@@ -723,19 +715,18 @@ mod tests {
         }
     }
 
+    fn test_api(url: &str, transport: Arc<dyn Transport>) -> SessionApi {
+        let http = HttpClient::new(url, transport);
+        SessionApi::new(http.clone(), signed_in_for_test(http))
+    }
+
     fn make_gateway(transport: Arc<TestTransport>) -> (Gateway, Arc<Mutex<Vec<ConnectionState>>>) {
-        let api = APIClient::new(
-            "https://obscura.test",
-            transport.clone(),
-            Arc::new(|| Box::pin(async { Ok(TokenStatus::Fresh) })),
-            Arc::new(|| Some("tok_test".to_owned())),
-        );
+        let api = test_api("https://obscura.test", transport.clone());
         let states = Arc::new(Mutex::new(Vec::new()));
         let states_cb = Arc::clone(&states);
         let gw = Gateway::new(
             api,
             transport,
-            Arc::new(|| Box::pin(async { Ok(()) })),
             Arc::new(move |s| states_cb.lock().unwrap().push(s)),
             Arc::new(|_| {}),
         );
@@ -916,12 +907,7 @@ mod tests {
     #[tokio::test]
     async fn envelope_queue_caps_at_limit_and_drops_overflow_without_acking() {
         let transport: Arc<dyn Transport> = Arc::new(DummyTransport);
-        let api = APIClient::new(
-            "https://example.test",
-            Arc::clone(&transport),
-            Arc::new(|| Box::pin(async { Ok(TokenStatus::Rejected) })),
-            Arc::new(|| None),
-        );
+        let api = test_api("https://example.test", Arc::clone(&transport));
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
         let logs_for_cb = Arc::clone(&logs);
         let states = Arc::new(Mutex::new(Vec::<ConnectionState>::new()));
@@ -929,7 +915,6 @@ mod tests {
         let gateway = Gateway::new(
             api,
             transport,
-            Arc::new(|| Box::pin(async { Ok(()) })),
             Arc::new(move |state| {
                 states_for_cb.lock().unwrap().push(state);
             }),

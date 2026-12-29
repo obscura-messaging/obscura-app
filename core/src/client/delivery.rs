@@ -250,7 +250,7 @@ impl ObscuraClient {
         }
         let mut next = Next::AwaitWake;
         for job in jobs {
-            self.require_fresh_token().await?;
+            self.auth.require_fresh_token().await?;
             if self.auth.generation() != session {
                 return Ok(Next::AwaitWake);
             }
