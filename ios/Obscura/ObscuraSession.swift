@@ -54,14 +54,7 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
     private let transport = UrlSessionTransport()
     private var manager: SessionManager!
     var onClientReplaced: ((ObscuraClient?) -> Void)?
-    var onConnectionChanged: ((ConnectionState) -> Void)?
-    var onAuthChanged: ((AuthState) -> Void)?
-    var onFriendsListChanged: (() -> Void)?
-    var onIdentityChangedCallback: (() -> Void)?
-    var onContentReceivedCallback: ((ContentKind) -> Void)?
-    var onDeliveryChangedCallback: ((ContentKind) -> Void)?
-    var onContentErasedCallback: ((ContentKind) -> Void)?
-    var onPeerTypingChangedCallback: ((String, Bool) -> Void)?
+    var onEvent: ((ClientEvent) -> Void)?
     var onAppStateChanged: ((Bool) -> Void)?
     private(set) var pendingPushToken: String?
     var onPushTokenReceived: ((String) -> Void)?
@@ -139,38 +132,8 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
 
     // MARK: - ClientEventListener
 
-    nonisolated func onConnectionStateChanged(state: ConnectionState) {
-        Task { @MainActor in self.onConnectionChanged?(state) }
-    }
-
-    nonisolated func onAuthStateChanged(state: AuthState) {
-        Task { @MainActor in self.onAuthChanged?(state) }
-    }
-
-    nonisolated func onFriendsChanged() {
-        Task { @MainActor in self.onFriendsListChanged?() }
-    }
-
-    nonisolated func onIdentityChanged() {
-        Task { @MainActor in self.onIdentityChangedCallback?() }
-    }
-
-    nonisolated func onFriendRequestReceived() {}
-
-    nonisolated func onContentReceived(kind: ContentKind) {
-        Task { @MainActor in self.onContentReceivedCallback?(kind) }
-    }
-
-    nonisolated func onDeliveryChanged(kind: ContentKind) {
-        Task { @MainActor in self.onDeliveryChangedCallback?(kind) }
-    }
-
-    nonisolated func onContentErased(kind: ContentKind) {
-        Task { @MainActor in self.onContentErasedCallback?(kind) }
-    }
-
-    nonisolated func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {
-        Task { @MainActor in self.onPeerTypingChangedCallback?(peerUserId, isTyping) }
+    nonisolated func onEvent(event: ClientEvent) {
+        Task { @MainActor in self.onEvent?(event) }
     }
 
     // MARK: - App lifecycle

@@ -21,6 +21,7 @@ pub mod crypto;
 pub mod entry;
 pub mod error;
 mod expiry;
+mod js_names;
 pub mod lifecycle;
 mod log;
 pub mod media;

@@ -21,7 +21,7 @@ use obscura_core::store::{
     outbox::{self, Fact, Lane, Outcome, Outgoing, Owed},
 };
 use obscura_core::types::{
-    DeliveryStatus, Friend, FriendIdentity, FriendStatus, IdentityVerification,
+    ClientEvent, DeliveryStatus, Friend, FriendIdentity, FriendStatus, IdentityVerification,
     MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem, STORY_MAX_AGE_MS, StoredAttachment,
 };
 
@@ -312,7 +312,7 @@ async fn pqxdh_session_kyber_one_time_vs_last_resort_replay_and_identity_cascade
 
     assert_eq!(
         *effects.lock().unwrap(),
-        vec![PostCommitEffect::IdentityChanged(bob_uid.to_owned())]
+        vec![PostCommitEffect::Event(ClientEvent::IdentityChanged)]
     );
 
     // The replacement recorded a notice in the same transaction, and the verification no longer
@@ -727,7 +727,12 @@ impl Phone {
         let effects = self.effects.lock().unwrap();
         effects
             .iter()
-            .filter(|e| matches!(e, PostCommitEffect::DeliveryChanged(_)))
+            .filter(|e| {
+                matches!(
+                    e,
+                    PostCommitEffect::Event(ClientEvent::DeliveryChanged { .. })
+                )
+            })
             .count()
     }
 }
@@ -924,7 +929,7 @@ async fn effects_survive_a_cancelled_caller() {
     .unwrap();
     let write = db.write_tx(|ctx| {
         ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Devices));
-        ctx.push_effect(PostCommitEffect::FriendsChanged);
+        ctx.push_event(ClientEvent::FriendsChanged);
         Ok(())
     });
     // Polled once: queued, then dropped before the reply.

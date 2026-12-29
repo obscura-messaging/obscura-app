@@ -6,10 +6,10 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use crate::entry::{Entry, EntryBody, EntryKind, StoredEntry};
 use crate::error::ObscuraError;
 use crate::store::outbox::{self, DELIVERY_STATUS};
-use crate::store::{DbContext, PostCommitEffect, parsed};
+use crate::store::{DbContext, parsed};
 use crate::types::{
-    ContentKind, ConversationItem, DeliveryStatus, MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem,
-    StoredAttachment, StoryItem,
+    ClientEvent, ContentKind, ConversationItem, DeliveryStatus, MAX_EPHEMERAL_AGE_MS, MediaType,
+    ProfileItem, StoredAttachment, StoryItem,
 };
 
 static SELECT_ENTRY: LazyLock<String> = LazyLock::new(|| {
@@ -347,7 +347,9 @@ pub fn erase_user(ctx: &DbContext<'_>, user_id: &str, now: i64) -> Result<(), Ob
         .conn
         .execute("DELETE FROM profiles WHERE user_id = ?1", params![user_id])?;
     if profiles > 0 {
-        ctx.push_effect(PostCommitEffect::ContentErased(ContentKind::Profile));
+        ctx.push_event(ClientEvent::ContentErased {
+            kind: ContentKind::Profile,
+        });
     }
     Ok(())
 }
@@ -376,7 +378,9 @@ fn erase_entries(
     }
     for kind in EntryKind::ALL {
         if erased.iter().any(|(_, _, k)| *k == kind) {
-            ctx.push_effect(PostCommitEffect::ContentErased(kind.content_kind()));
+            ctx.push_event(ClientEvent::ContentErased {
+                kind: kind.content_kind(),
+            });
         }
     }
     Ok(())

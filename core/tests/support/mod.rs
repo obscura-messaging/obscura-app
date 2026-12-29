@@ -20,7 +20,8 @@ use obscura_core::proto::server::{
     send_message_response, web_socket_frame,
 };
 use obscura_core::types::{
-    AuthState, ConnectionState, ContentKind, FriendStatus, ObscuraClientConfig, PushPlatform,
+    AuthState, ClientEvent, ConnectionState, ContentKind, FriendStatus, ObscuraClientConfig,
+    PushPlatform,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
 use obscura_core::{ObscuraClient, link_code_device_name};
@@ -104,7 +105,6 @@ pub struct TestListener {
     pub conn_states: Mutex<Vec<ConnectionState>>,
     pub friends_changes: Mutex<u32>,
     pub identity_changes: Mutex<u32>,
-    pub friend_requests_received: Mutex<u32>,
     pub kinds_received: Mutex<Vec<ContentKind>>,
     pub delivery_changes: Mutex<Vec<ContentKind>>,
     pub kinds_erased: Mutex<Vec<ContentKind>>,
@@ -112,35 +112,28 @@ pub struct TestListener {
 }
 
 impl ClientEventListener for TestListener {
-    fn on_connection_state_changed(&self, state: ConnectionState) {
-        self.conn_states.lock().unwrap().push(state);
-    }
-    fn on_auth_state_changed(&self, state: AuthState) {
-        self.auth_states.lock().unwrap().push(state);
-    }
-    fn on_friends_changed(&self) {
-        *self.friends_changes.lock().unwrap() += 1;
-    }
-    fn on_identity_changed(&self) {
-        *self.identity_changes.lock().unwrap() += 1;
-    }
-    fn on_friend_request_received(&self) {
-        *self.friend_requests_received.lock().unwrap() += 1;
-    }
-    fn on_content_received(&self, kind: ContentKind) {
-        self.kinds_received.lock().unwrap().push(kind);
-    }
-    fn on_delivery_changed(&self, kind: ContentKind) {
-        self.delivery_changes.lock().unwrap().push(kind);
-    }
-    fn on_content_erased(&self, kind: ContentKind) {
-        self.kinds_erased.lock().unwrap().push(kind);
-    }
-    fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool) {
-        self.typing_events
-            .lock()
-            .unwrap()
-            .push((peer_user_id, is_typing));
+    fn on_event(&self, event: ClientEvent) {
+        match event {
+            ClientEvent::ConnectionChanged { state } => {
+                self.conn_states.lock().unwrap().push(state)
+            }
+            ClientEvent::AuthStateChanged { state } => self.auth_states.lock().unwrap().push(state),
+            ClientEvent::FriendsChanged => *self.friends_changes.lock().unwrap() += 1,
+            ClientEvent::IdentityChanged => *self.identity_changes.lock().unwrap() += 1,
+            ClientEvent::ContentReceived { kind } => self.kinds_received.lock().unwrap().push(kind),
+            ClientEvent::DeliveryChanged { kind } => {
+                self.delivery_changes.lock().unwrap().push(kind);
+            }
+            ClientEvent::ContentErased { kind } => self.kinds_erased.lock().unwrap().push(kind),
+            ClientEvent::TypingChanged {
+                peer_user_id,
+                typing,
+            } => self
+                .typing_events
+                .lock()
+                .unwrap()
+                .push((peer_user_id, typing)),
+        }
     }
 }
 

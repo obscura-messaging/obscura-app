@@ -2,10 +2,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::ObscuraError;
 use crate::store::outbox::{self, Fact};
-use crate::store::{
-    DbContext, PostCommitEffect, content_store, device_store, identity_store, parsed,
-};
-use crate::types::{Friend, FriendStatus};
+use crate::store::{DbContext, content_store, device_store, identity_store, parsed};
+use crate::types::{ClientEvent, Friend, FriendStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FriendList {
@@ -136,7 +134,7 @@ pub fn replace(ctx: &DbContext<'_>, list: &FriendList, now: i64) -> Result<(), O
         "INSERT OR REPLACE INTO friend_list_version (id, version) VALUES (1, ?1)",
         params![list.version as i64],
     )?;
-    ctx.push_effect(PostCommitEffect::FriendsChanged);
+    ctx.push_event(ClientEvent::FriendsChanged);
     Ok(())
 }
 
@@ -147,7 +145,7 @@ fn list_changed(ctx: &DbContext<'_>) -> Result<(), ObscuraError> {
          ON CONFLICT(id) DO UPDATE SET version = version + 1",
         [],
     )?;
-    ctx.push_effect(PostCommitEffect::FriendsChanged);
+    ctx.push_event(ClientEvent::FriendsChanged);
     if device_store::get_local(ctx.conn)?.is_some_and(|d| d.is_primary()) {
         outbox::owe_fact(ctx, Fact::FriendList, &device_store::local_user(ctx.conn)?)?;
     }

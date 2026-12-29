@@ -9,17 +9,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import uniffi.obscura_core.AuthState
+import uniffi.obscura_core.ClientEvent
 import uniffi.obscura_core.ConnectionState
 import uniffi.obscura_core.ConversationContent
 import uniffi.obscura_core.ConversationItem
 import uniffi.obscura_core.DeviceInfo
-import uniffi.obscura_core.DeliveryStatus
-import uniffi.obscura_core.ContentKind
 import uniffi.obscura_core.Friend
-import uniffi.obscura_core.FriendStatus
-import uniffi.obscura_core.IdentityVerification
 import uniffi.obscura_core.LinkRequest
-import uniffi.obscura_core.LoginScenario
 import uniffi.obscura_core.MediaType
 import uniffi.obscura_core.ObscuraClient
 import uniffi.obscura_core.ObscuraException
@@ -44,49 +40,6 @@ private enum class BridgeEvent(val type: String) {
     CONTENT_ERASED("contentErased"),
     TYPING_CHANGED("typingChanged"),
     PUSH_TOKEN_RECEIVED("pushTokenReceived"),
-}
-
-/**
- * Single mapping from the core's [ConnectionState] to the JS wire string (the
- * `ConnectionState` union in ObscuraModule.ts). Kept in one place so getState and
- * the connectionChanged event can never drift.
- */
-private fun ConnectionState.toJsString(): String = when (this) {
-    ConnectionState.DISCONNECTED -> "disconnected"
-    ConnectionState.CONNECTING -> "connecting"
-    ConnectionState.RECONNECTING -> "reconnecting"
-    ConnectionState.CONNECTED -> "connected"
-}
-
-private fun DeliveryStatus.toJsString(): String = when (this) {
-    DeliveryStatus.SENDING -> "sending"
-    DeliveryStatus.SENT -> "sent"
-    DeliveryStatus.FAILED -> "failed"
-}
-
-private fun ContentKind.toJsString(): String = when (this) {
-    ContentKind.DIRECT_MESSAGE -> "directMessage"
-    ContentKind.PIX -> "pix"
-    ContentKind.SEEN -> "seen"
-    ContentKind.STORY -> "story"
-    ContentKind.PROFILE -> "profile"
-}
-
-private fun FriendStatus.toJsString(): String = when (this) {
-    FriendStatus.PENDING_SENT -> "pending_sent"
-    FriendStatus.PENDING_RECEIVED -> "pending_received"
-    FriendStatus.ACCEPTED -> "accepted"
-}
-
-private fun IdentityVerification.toJsString(): String = when (this) {
-    IdentityVerification.UNVERIFIED -> "unverified"
-    IdentityVerification.VERIFIED -> "verified"
-    IdentityVerification.CHANGED_SINCE_VERIFIED -> "changedSinceVerified"
-}
-
-private fun MediaType.toJsString(): String = when (this) {
-    MediaType.PHOTO -> "photo"
-    MediaType.VIDEO -> "video"
 }
 
 private fun mediaTypeFromWire(raw: String?): MediaType =
@@ -121,8 +74,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     private val client: ObscuraClient?
         get() = ObscuraSession.client
 
-    private fun requireClient(): ObscuraClient =
-        client ?: throw ObscuraException.NotAuthenticated()
+    private suspend fun requireClient(): ObscuraClient = ObscuraSession.readyClient()
 
     /**
      * Reject a promise, preferring an [ObscuraException]'s stable [errorCode]
@@ -161,30 +113,24 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     // ─── EventSink: core events → JS ────────────────────────────────────────
 
     private val eventSink = object : ObscuraSession.EventSink {
-        override fun onConnectionChanged(state: ConnectionState) = emit(BridgeEvent.CONNECTION_CHANGED) {
-            putString("state", state.toJsString())
-        }
-        override fun onAuthStateChanged(state: AuthState) {
-            emit(BridgeEvent.AUTH_STATE_CHANGED) {
-                putString("state", when (state) {
-                    AuthState.LOGGED_OUT -> "loggedOut"
-                    AuthState.AUTHENTICATED -> "authenticated"
-                })
+        override fun onEvent(event: ClientEvent) = when (event) {
+            is ClientEvent.ConnectionChanged ->
+                emit(BridgeEvent.CONNECTION_CHANGED) { putString("state", event.state.jsName()) }
+            is ClientEvent.AuthStateChanged ->
+                emit(BridgeEvent.AUTH_STATE_CHANGED) { putString("state", event.state.jsName()) }
+            is ClientEvent.FriendsChanged -> emit(BridgeEvent.FRIENDS_CHANGED)
+            is ClientEvent.IdentityChanged -> emit(BridgeEvent.IDENTITY_CHANGED)
+            is ClientEvent.ContentReceived ->
+                emit(BridgeEvent.CONTENT_RECEIVED) { putString("kind", event.kind.jsName()) }
+            is ClientEvent.DeliveryChanged ->
+                emit(BridgeEvent.DELIVERY_CHANGED) { putString("kind", event.kind.jsName()) }
+            is ClientEvent.ContentErased ->
+                emit(BridgeEvent.CONTENT_ERASED) { putString("kind", event.kind.jsName()) }
+            is ClientEvent.TypingChanged -> emit(BridgeEvent.TYPING_CHANGED) {
+                putString("peerUserId", event.peerUserId)
+                putBoolean("typing", event.typing)
             }
         }
-        override fun onFriendsChanged() = emit(BridgeEvent.FRIENDS_CHANGED)
-        override fun onIdentityChanged() = emit(BridgeEvent.IDENTITY_CHANGED)
-        override fun onContentReceived(kind: ContentKind) =
-            emit(BridgeEvent.CONTENT_RECEIVED) { putString("kind", kind.toJsString()) }
-        override fun onDeliveryChanged(kind: ContentKind) =
-            emit(BridgeEvent.DELIVERY_CHANGED) { putString("kind", kind.toJsString()) }
-        override fun onContentErased(kind: ContentKind) =
-            emit(BridgeEvent.CONTENT_ERASED) { putString("kind", kind.toJsString()) }
-        override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) =
-            emit(BridgeEvent.TYPING_CHANGED) {
-                putString("peerUserId", peerUserId)
-                putBoolean("typing", isTyping)
-            }
         override fun onPushToken(token: String) = emit(BridgeEvent.PUSH_TOKEN_RECEIVED) { putString("token", token) }
         override fun onAppStateChanged(state: ObscuraSession.AppState) = emit(BridgeEvent.APP_STATE_CHANGED) {
             putString("state", when (state) {
@@ -289,12 +235,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun login(username: String, password: String, promise: Promise) {
         authenticate(promise, "LOGIN_ERROR") {
-            when (ObscuraSession.createClient(username).login(username, password)) {
-                LoginScenario.EXISTING_DEVICE -> "existingDevice"
-                LoginScenario.LINK_REQUIRED -> "linkRequired"
-                LoginScenario.DEVICE_MISMATCH -> "deviceMismatch"
-                LoginScenario.INVALID_CREDENTIALS -> "invalidCredentials"
-            }
+            ObscuraSession.createClient(username).login(username, password).jsName()
         }
     }
 
@@ -381,15 +322,16 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     fun getConnectionState(promise: Promise) {
         promise.settle("GET_CONNECTION_STATE_ERROR") {
             ObscuraSession.waitForRestore()
-            (client?.connectionState() ?: ConnectionState.DISCONNECTED).toJsString()
+            (client?.connectionState() ?: ConnectionState.DISCONNECTED).jsName()
         }
     }
 
     @ReactMethod
     fun getFriends(promise: Promise) {
         promise.settle("GET_FRIENDS_ERROR") {
+            ObscuraSession.waitForRestore()
             Arguments.createArray().apply {
-                for (f in client?.getFriends().orEmpty()) pushMap(friendToMap(f, f.status.toJsString()))
+                for (f in client?.getFriends().orEmpty()) pushMap(friendToMap(f))
             }
         }
     }
@@ -398,10 +340,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     fun getAuthState(promise: Promise) {
         promise.settle("GET_AUTH_STATE_ERROR") {
             ObscuraSession.waitForRestore()
-            when (client?.authState() ?: AuthState.LOGGED_OUT) {
-                AuthState.LOGGED_OUT -> "loggedOut"
-                AuthState.AUTHENTICATED -> "authenticated"
-            }
+            (client?.authState() ?: AuthState.LOGGED_OUT).jsName()
         }
     }
 
@@ -565,7 +504,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun observeTyping(peerUserId: String, promise: Promise) {
         try {
-            requireClient().observePeerTyping(peerUserId)
+            // Not deferred, so that a stopObservingTyping right after cannot overtake it.
+            (client ?: throw ObscuraException.NotAuthenticated()).observePeerTyping(peerUserId)
             promise.resolve(null)
         } catch (e: Exception) {
             promise.rejectCore("OBSERVE_TYPING_ERROR", e)
@@ -862,13 +802,13 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             putBoolean("isThisDevice", d.isThisDevice)
         }
 
-    private fun friendToMap(f: Friend, status: String): WritableMap =
+    private fun friendToMap(f: Friend): WritableMap =
         Arguments.createMap().apply {
             putString("userId", f.userId)
             putString("username", f.username)
-            putString("status", status)
+            putString("status", f.status.jsName())
             putMap("identity", Arguments.createMap().apply {
-                putString("verification", f.identity.verification.toJsString())
+                putString("verification", f.identity.verification.jsName())
                 putBoolean("unacknowledgedChange", f.identity.unacknowledgedChange)
             })
         }
@@ -935,7 +875,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             putDouble("sentAt", m.sentAt.toDouble())
             val viewedAt = m.viewedAt
             if (viewedAt != null) putDouble("viewedAt", viewedAt.toDouble()) else putNull("viewedAt")
-            putString("delivery", m.delivery?.toJsString())
+            putString("delivery", m.delivery?.jsName())
             when (val c = m.content) {
                 is ConversationContent.Message -> {
                     putString("kind", "message")
@@ -943,7 +883,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
                 }
                 is ConversationContent.Pix -> {
                     putString("kind", "pix")
-                    putString("mediaType", c.mediaType.toJsString())
+                    putString("mediaType", c.mediaType.jsName())
                     putString("caption", c.caption)
                     putString("captionMeta", c.captionMeta)
                     putInt("displayDuration", c.displayDuration)
@@ -958,8 +898,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             putDouble("sentAt", s.sentAt.toDouble())
             putString("content", s.content)
             putString("captionMeta", s.captionMeta)
-            putString("delivery", s.delivery?.toJsString())
-            putString("mediaType", s.mediaType?.toJsString())
+            putString("delivery", s.delivery?.jsName())
+            putString("mediaType", s.mediaType?.jsName())
         }
 
     private fun profileToMap(p: ProfileItem): WritableMap =

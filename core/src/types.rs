@@ -102,6 +102,36 @@ pub enum ContentKind {
     Profile,
 }
 
+/// Something the UI may be showing changed. Apart from typing, an event says only what to re-read,
+/// so there is nothing in it for a host to log.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum ClientEvent {
+    ConnectionChanged {
+        state: ConnectionState,
+    },
+    AuthStateChanged {
+        state: AuthState,
+    },
+    FriendsChanged,
+    /// A user's identity key changed; re-read friends for their `identity`.
+    IdentityChanged,
+    ContentReceived {
+        kind: ContentKind,
+    },
+    /// What became of an entry this device sent changed.
+    DeliveryChanged {
+        kind: ContentKind,
+    },
+    /// Entries of `kind`, or a profile, were erased.
+    ContentErased {
+        kind: ContentKind,
+    },
+    TypingChanged {
+        peer_user_id: String,
+        typing: bool,
+    },
+}
+
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FriendStatus {
     PendingSent,

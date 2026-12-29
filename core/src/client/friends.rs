@@ -4,8 +4,8 @@ use crate::crypto::safety_number;
 use crate::error::ObscuraError;
 use crate::store::outbox::{self, Fact};
 use crate::store::signal_store::SignalStore;
-use crate::store::{DbContext, PostCommitEffect, friend_store, identity_store};
-use crate::types::{Friend, FriendStatus};
+use crate::store::{DbContext, friend_store, identity_store};
+use crate::types::{ClientEvent, Friend, FriendStatus};
 use crate::wire::friend_code;
 
 use super::ObscuraClient;
@@ -141,7 +141,7 @@ impl ObscuraClient {
             .write_tx(move |ctx| {
                 require_friend(ctx.conn, &user_id)?;
                 if update(ctx.conn, &user_id)? {
-                    ctx.push_effect(PostCommitEffect::FriendsChanged);
+                    ctx.push_event(ClientEvent::FriendsChanged);
                 }
                 Ok(())
             })

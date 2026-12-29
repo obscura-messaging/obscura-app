@@ -13,6 +13,7 @@ use subtle::ConstantTimeEq;
 
 use crate::error::ObscuraError;
 use crate::store::{PostCommitEffect, identity_store};
+use crate::types::ClientEvent;
 
 pub const ARCHIVE_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const STALE_ONE_TIME_AGE_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -424,7 +425,7 @@ impl IdentityKeyStore for SignalStore<'_> {
             identity_store::record_change(self.conn, &user_id).map_err(cb_err("save_identity"))?;
             self.effects
                 .borrow_mut()
-                .push(PostCommitEffect::IdentityChanged(user_id));
+                .push(PostCommitEffect::Event(ClientEvent::IdentityChanged));
             Ok(IdentityChange::ReplacedExisting)
         } else {
             Ok(IdentityChange::NewOrUnchanged)

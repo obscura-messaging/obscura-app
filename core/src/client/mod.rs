@@ -23,7 +23,7 @@ use crate::runtime::Clock;
 use crate::store::device_store;
 use crate::store::outbox::Lane;
 use crate::store::{DbHandle, EffectDispatcher, PostCommitEffect};
-use crate::types::{AuthState, ConnectionState, ContentKind, ObscuraClientConfig, PushPlatform};
+use crate::types::{AuthState, ClientEvent, ConnectionState, ObscuraClientConfig, PushPlatform};
 use crate::wire::typing::TypingTracker;
 
 mod delivery;
@@ -41,18 +41,6 @@ pub use linking::LinkRequest;
 use delivery::Delivery;
 use interruptible::Interruptible;
 use linking::LinkCoordinator;
-
-/// Queued by an effect for the platform, which must not be called from inside the operation that
-/// caused it. Events carry no content, so one that is already waiting covers a repeat.
-#[derive(Clone, Copy, PartialEq)]
-enum ListenerEvent {
-    IdentityChanged,
-    FriendsChanged,
-    FriendRequestReceived,
-    ContentReceived(ContentKind),
-    DeliveryChanged(ContentKind),
-    ContentErased(ContentKind),
-}
 
 #[derive(uniffi::Object)]
 pub struct ObscuraClient {
@@ -166,7 +154,9 @@ impl ObscuraClient {
         let delivery_for_eff = Arc::clone(&delivery);
         let events_for_eff = Arc::clone(&events);
         let queued_for_eff = Arc::clone(&event_queued);
-        let queue = move |event| {
+        // The platform must not be called from inside the operation that caused an event. One that is
+        // already waiting covers a repeat.
+        let queue = move |event: ClientEvent| {
             let mut waiting = events_for_eff.lock().unwrap_or_else(|p| p.into_inner());
             if !waiting.contains(&event) {
                 waiting.push_back(event);
@@ -175,15 +165,10 @@ impl ObscuraClient {
             queued_for_eff.notify_one();
         };
         let dispatcher: EffectDispatcher = Arc::new(move |effect| match effect {
-            PostCommitEffect::IdentityChanged(_) => queue(ListenerEvent::IdentityChanged),
-            PostCommitEffect::FriendsChanged => queue(ListenerEvent::FriendsChanged),
-            PostCommitEffect::FriendRequestReceived => queue(ListenerEvent::FriendRequestReceived),
-            PostCommitEffect::ContentReceived(kind) => queue(ListenerEvent::ContentReceived(kind)),
-            PostCommitEffect::ContentErased(kind) => queue(ListenerEvent::ContentErased(kind)),
+            PostCommitEffect::Event(event) => queue(event),
             PostCommitEffect::Notice(notice) => {
                 lifecycle_for_eff.update(|lc| lc.observe(notice));
             }
-            PostCommitEffect::DeliveryChanged(kind) => queue(ListenerEvent::DeliveryChanged(kind)),
             PostCommitEffect::DeliveryOwed(lane) => delivery_for_eff.wake(lane),
         });
         let db = DbHandle::open(
@@ -194,7 +179,10 @@ impl ObscuraClient {
 
         let listener_for_typing = Arc::clone(&listener);
         let typing = TypingTracker::with_listener(Arc::new(move |peer, is_typing| {
-            listener_for_typing.on_peer_typing_changed(peer.to_owned(), is_typing);
+            listener_for_typing.on_event(ClientEvent::TypingChanged {
+                peer_user_id: peer.to_owned(),
+                typing: is_typing,
+            });
         }));
 
         let listener_for_auth = Arc::clone(&listener);
@@ -204,7 +192,9 @@ impl ObscuraClient {
             session_storage,
             config.device_name.clone(),
             Arc::clone(log.host()),
-            Arc::new(move |st| listener_for_auth.on_auth_state_changed(st)),
+            Arc::new(move |state| {
+                listener_for_auth.on_event(ClientEvent::AuthStateChanged { state });
+            }),
             Arc::clone(&clock),
             AuthApi::new(http.clone()),
         );
@@ -215,12 +205,12 @@ impl ObscuraClient {
         let gateway = Gateway::new(
             api.clone(),
             transport,
-            Arc::new(move |st| {
-                if st == ConnectionState::Connected {
+            Arc::new(move |state| {
+                if state == ConnectionState::Connected {
                     delivery_for_gw.wake(Lane::Server);
                     delivery_for_gw.wake(Lane::Devices);
                 }
-                listener_for_gw.on_connection_state_changed(st);
+                listener_for_gw.on_event(ClientEvent::ConnectionChanged { state });
             }),
             Arc::new(move |msg| log_for_gw.write(msg)),
         );
@@ -271,37 +261,24 @@ impl ObscuraClient {
             }
         });
 
-        let listener_for_disp = Arc::clone(&listener);
-        let disp_job = crate::runtime::spawn(async move {
+        let event_job = crate::runtime::spawn(async move {
             loop {
                 let next = events.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
-                match next {
-                    Some(ListenerEvent::IdentityChanged) => {
-                        log.write("IDENTITY changed for a peer; sessions with its devices dropped");
-                        log.host().identity_changed();
-                        listener_for_disp.on_identity_changed();
-                    }
-                    Some(ListenerEvent::FriendsChanged) => listener_for_disp.on_friends_changed(),
-                    Some(ListenerEvent::FriendRequestReceived) => {
-                        listener_for_disp.on_friend_request_received();
-                    }
-                    Some(ListenerEvent::ContentReceived(kind)) => {
-                        listener_for_disp.on_content_received(kind);
-                    }
-                    Some(ListenerEvent::DeliveryChanged(kind)) => {
-                        listener_for_disp.on_delivery_changed(kind);
-                    }
-                    Some(ListenerEvent::ContentErased(kind)) => {
-                        listener_for_disp.on_content_erased(kind);
-                    }
-                    None => event_queued.notified().await,
+                let Some(event) = next else {
+                    event_queued.notified().await;
+                    continue;
+                };
+                if event == ClientEvent::IdentityChanged {
+                    log.write("IDENTITY changed for a peer; sessions with its devices dropped");
+                    log.host().identity_changed();
                 }
+                listener.on_event(event);
             }
         });
         let [device_job, server_job] = [Lane::Devices, Lane::Server]
             .map(|lane| Arc::clone(&delivery).spawn_worker(lane, Arc::downgrade(&client)));
         *client.jobs.lock().unwrap_or_else(|p| p.into_inner()) = vec![
-            disp_job,
+            event_job,
             jobs::receive(&client),
             jobs::sync_prekeys(&client, prekey_sync_rx),
             jobs::sweep_expired(&client),

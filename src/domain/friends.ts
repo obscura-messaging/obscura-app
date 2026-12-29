@@ -1,6 +1,7 @@
 import type { DeviceRole } from './session';
 
 /** Whether this device's user compared safety numbers with a friend; derived by the core from keys. */
+export type FriendStatus = 'pending_sent' | 'pending_received' | 'accepted';
 export type IdentityVerification = 'unverified' | 'verified' | 'changedSinceVerified';
 
 /** A friend's identity trust on this device. Never synced to linked devices. */
@@ -19,7 +20,7 @@ export const UNVERIFIED_IDENTITY: FriendIdentity = Object.freeze({
 export interface Friend {
   userId: string;
   username: string;
-  status: 'pending_sent' | 'pending_received' | 'accepted';
+  status: FriendStatus;
   identity: FriendIdentity;
 }
 

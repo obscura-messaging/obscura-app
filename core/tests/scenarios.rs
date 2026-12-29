@@ -169,14 +169,14 @@ async fn device_linking_transfers_identity_friends_and_history_sync() {
     let bob_uid = bob.client.user_id().unwrap();
 
     wait_until(|| {
-        *bob.listener.friend_requests_received.lock().unwrap() == 1
+        *bob.listener.friends_changes.lock().unwrap() == 1
             && futures::executor::block_on(bob.client.get_friends())
                 .unwrap()
                 .iter()
                 .any(|f| f.user_id == alice_uid && f.status == FriendStatus::PendingReceived)
     })
     .await;
-    assert_eq!(*bob.listener.friend_requests_received.lock().unwrap(), 1);
+    assert_eq!(*bob.listener.friends_changes.lock().unwrap(), 1);
 
     bob.client.accept_friend(alice_uid.clone()).await.unwrap();
     wait_until(|| {

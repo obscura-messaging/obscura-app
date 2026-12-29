@@ -54,7 +54,7 @@ via UniFFI avoids maintaining two parallel protocol, storage, and protobuf stack
   lost primary and legitimately changes the key; refusing it would stop
   delivery both ways until the user acted, and blocking prompts teach users to
   tap through them. Instead, the decrypt transaction that replaces the key also
-  records a notice, and the core emits `on_identity_changed` after `COMMIT`,
+  records a notice, and the core emits `IdentityChanged` after `COMMIT`,
   so the change is never silent. Users who compare safety numbers mark a
   friend verified against the current key, so a later change shows as
   `ChangedSinceVerified` rather than quietly re-trusting. That state is derived
