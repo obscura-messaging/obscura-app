@@ -6,7 +6,7 @@ import { toast } from '../components/Toast';
 import { confirm, confirmAndApproveLink } from '../components/confirm';
 import { Button, Card, Input, Screen, SectionHeader } from '../components/ui';
 import { deviceLabel } from '../domain/devices';
-import { errorMessage } from '../domain/errors';
+import { reportError } from '../utils/log';
 import { loadDevices, unlinkDevice, type DeviceInfo } from '../state/devices';
 import { useSignedIn } from '../state/store';
 import type { RootStackParamList } from '../navigation/types';
@@ -27,7 +27,7 @@ export function DevicesScreen() {
         setDevices(list);
         setLoadError(null);
       })
-      .catch(e => setLoadError(errorMessage(e)));
+      .catch(e => setLoadError(reportError('devices.load', e)));
   }, []);
 
   useEffect(() => {
@@ -60,7 +60,7 @@ export function DevicesScreen() {
       await unlinkDevice(device);
       if (!device.isThisDevice) refresh();
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(reportError('devices.unlink', e));
     }
   };
 

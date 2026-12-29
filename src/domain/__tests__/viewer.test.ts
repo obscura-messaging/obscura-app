@@ -244,6 +244,7 @@ describe('slide playback state machine', () => {
     const playingText = initSlidePlayback(textSlide, null);
     expect(playingText).toEqual({
       slideId: 'sText',
+      mediaType: null,
       durationMs: 4_000,
       status: 'playing',
       mediaUri: null,
@@ -254,6 +255,7 @@ describe('slide playback state machine', () => {
     const loadingPhoto = initSlidePlayback(photoSlide, null);
     expect(loadingPhoto).toEqual({
       slideId: 'sPhoto',
+      mediaType: 'photo',
       durationMs: 7_000,
       status: 'loading',
       mediaUri: null,
@@ -264,6 +266,7 @@ describe('slide playback state machine', () => {
     const cachedPhoto = initSlidePlayback(photoSlide, 'file:///photo.jpg');
     expect(cachedPhoto).toEqual({
       slideId: 'sPhoto',
+      mediaType: 'photo',
       durationMs: 7_000,
       status: 'playing',
       mediaUri: 'file:///photo.jpg',
@@ -273,6 +276,7 @@ describe('slide playback state machine', () => {
     const pausedPhoto = initSlidePlayback(photoSlide, 'file:///photo.jpg', ['background']);
     expect(pausedPhoto).toEqual({
       slideId: 'sPhoto',
+      mediaType: 'photo',
       durationMs: 7_000,
       status: 'paused',
       mediaUri: 'file:///photo.jpg',
@@ -289,6 +293,7 @@ describe('slide playback state machine', () => {
     });
     expect(playing).toEqual({
       slideId: 'sPhoto',
+      mediaType: 'photo',
       durationMs: 7_000,
       status: 'playing',
       mediaUri: 'file:///photo.jpg',
@@ -305,6 +310,7 @@ describe('slide playback state machine', () => {
     });
     expect(pausedAfterLoad).toEqual({
       slideId: 'sPhoto',
+      mediaType: 'photo',
       durationMs: 7_000,
       status: 'paused',
       mediaUri: 'file:///photo.jpg',
@@ -368,14 +374,13 @@ describe('slide playback state machine', () => {
 
     const failed = transitionSlidePlayback(loading, {
       type: 'mediaFailed',
-      error: 'network timeout',
     });
     expect(failed).toEqual({
       slideId: 'sVideo',
+      mediaType: 'video',
       durationMs: DEFAULT_VIDEO_DURATION_MS,
       status: 'failed',
       mediaUri: null,
-      error: 'network timeout',
       pauseReasons: [],
     });
     expect(isSlideDisplayed(failed)).toBe(false);
@@ -387,6 +392,7 @@ describe('slide playback state machine', () => {
     const retrying = transitionSlidePlayback(failedWhileBg, { type: 'retry' });
     expect(retrying).toEqual({
       slideId: 'sVideo',
+      mediaType: 'video',
       durationMs: DEFAULT_VIDEO_DURATION_MS,
       status: 'loading',
       mediaUri: null,
@@ -394,33 +400,38 @@ describe('slide playback state machine', () => {
     });
   });
 
-  it('updates durationMs when video duration is resolved and ignores invalid durations', () => {
-    const playingVideo = initSlidePlayback(videoSlide, 'file:///clip.mp4');
-    const resolved = transitionSlidePlayback(playingVideo, {
-      type: 'durationResolved',
-      durationSeconds: 6.25,
-    });
-    expect(resolved.durationMs).toBe(6_250);
+  it('holds a video back until its player has loaded it, then plays for its real length', () => {
+    const uri = 'file:///clip.mp4';
+    const downloading = initSlidePlayback(videoSlide, null);
+    const loaded = { type: 'videoLoaded', durationSeconds: 6.25 } as const;
+    expect(transitionSlidePlayback(downloading, loaded)).toBe(downloading);
 
-    expect(
-      transitionSlidePlayback(playingVideo, { type: 'durationResolved', durationSeconds: 0 }),
-    ).toBe(playingVideo);
-    expect(
-      transitionSlidePlayback(playingVideo, { type: 'durationResolved', durationSeconds: -2 }),
-    ).toBe(playingVideo);
-    expect(
-      transitionSlidePlayback(playingVideo, {
-        type: 'durationResolved',
-        durationSeconds: Number.NaN,
-      }),
-    ).toBe(playingVideo);
-    expect(
-      transitionSlidePlayback(playingVideo, {
-        type: 'durationResolved',
-        durationSeconds: Number.POSITIVE_INFINITY,
-      }),
-    ).toBe(playingVideo);
+    const downloaded = transitionSlidePlayback(downloading, { type: 'mediaLoaded', uri });
+    expect(downloaded).toMatchObject({ status: 'loading', mediaUri: uri });
+    expect(initSlidePlayback(videoSlide, uri)).toEqual(downloaded);
+    expect(isSlideDisplayed(downloaded)).toBe(false);
+
+    const playing = transitionSlidePlayback(downloaded, loaded);
+    expect(playing).toMatchObject({ status: 'playing', mediaUri: uri, durationMs: 6_250 });
+    expect(transitionSlidePlayback(playing, loaded)).toBe(playing);
+
+    const hidden = transitionSlidePlayback(downloaded, { type: 'pause', reason: 'background' });
+    expect(transitionSlidePlayback(hidden, loaded)).toMatchObject({
+      status: 'paused',
+      pauseReasons: ['background'],
+      durationMs: 6_250,
+    });
   });
+
+  it.each([0, -2, Number.NaN, Number.POSITIVE_INFINITY])(
+    'plays for the default length when a video reports a duration of %p',
+    durationSeconds => {
+      const loading = initSlidePlayback(videoSlide, 'file:///clip.mp4');
+      expect(
+        transitionSlidePlayback(loading, { type: 'videoLoaded', durationSeconds }),
+      ).toMatchObject({ status: 'playing', durationMs: DEFAULT_VIDEO_DURATION_MS });
+    },
+  );
 });
 
 describe('slide projections & viewer groups', () => {

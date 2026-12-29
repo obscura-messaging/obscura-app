@@ -3,7 +3,7 @@ import { useNavigation } from '@react-navigation/native';
 import { toast } from '../components/Toast';
 import { QRScanner } from '../components/QRScanner';
 import { addFriend } from '../state/store';
-import { errorMessage } from '../domain/errors';
+import { reportError } from '../utils/log';
 
 export function ScanFriendScreen() {
   const nav = useNavigation();
@@ -16,7 +16,7 @@ export function ScanFriendScreen() {
           return true;
         })
         .catch(e => {
-          toast.error(errorMessage(e));
+          toast.error(reportError('friend.add', e));
           return false;
         }),
     [nav],

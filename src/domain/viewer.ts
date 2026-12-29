@@ -260,6 +260,7 @@ export type PauseReason = 'background' | 'transition';
 
 interface SlidePlaybackBase {
   readonly slideId: string;
+  readonly mediaType: MediaType | null;
   readonly durationMs: number;
 }
 
@@ -267,11 +268,12 @@ interface SlidePlaybackBase {
  * Discriminated union for a single slide's playback lifecycle.
  * `'playing'` requires an empty `pauseReasons` tuple so playing while backgrounded or mid-cube
  * transition is unrepresentable, and `'failed'`/`'loading'` cannot play or spend a view-once pix.
+ * A video is still `'loading'` once downloaded, until its player can show it.
  */
 export type SlidePlaybackState =
   | (SlidePlaybackBase & {
       readonly status: 'loading';
-      readonly mediaUri: null;
+      readonly mediaUri: string | null;
       readonly pauseReasons: readonly PauseReason[];
     })
   | (SlidePlaybackBase & {
@@ -287,26 +289,22 @@ export type SlidePlaybackState =
   | (SlidePlaybackBase & {
       readonly status: 'failed';
       readonly mediaUri: null;
-      readonly error: string;
       readonly pauseReasons: readonly PauseReason[];
     });
 
 export type SlidePlaybackEvent =
   | { readonly type: 'mediaLoaded'; readonly uri: string }
-  | { readonly type: 'mediaFailed'; readonly error: string }
+  | { readonly type: 'mediaFailed' }
   | { readonly type: 'retry' }
-  | { readonly type: 'durationResolved'; readonly durationSeconds: number }
+  | { readonly type: 'videoLoaded'; readonly durationSeconds: number }
   | { readonly type: 'pause'; readonly reason: PauseReason }
   | { readonly type: 'resume'; readonly reason: PauseReason };
 
 function addPauseReason(
   reasons: readonly PauseReason[],
   reason: PauseReason,
-): readonly [PauseReason, ...PauseReason[]] {
-  return (reasons.includes(reason) ? reasons : [...reasons, reason]) as readonly [
-    PauseReason,
-    ...PauseReason[],
-  ];
+): readonly PauseReason[] {
+  return reasons.includes(reason) ? reasons : [...reasons, reason];
 }
 
 function removePauseReason(
@@ -316,28 +314,17 @@ function removePauseReason(
   return reasons.filter(r => r !== reason);
 }
 
+type SlideMedia = Pick<SlidePlaybackState, 'slideId' | 'mediaType' | 'durationMs' | 'mediaUri'>;
+
 function toReadyState(
-  slideId: string,
-  durationMs: number,
-  mediaUri: string | null,
+  { slideId, mediaType, durationMs, mediaUri }: SlideMedia,
   pauseReasons: readonly PauseReason[],
 ): SlidePlaybackState {
-  if (pauseReasons.length > 0) {
-    return {
-      slideId,
-      durationMs,
-      status: 'paused',
-      mediaUri,
-      pauseReasons: pauseReasons as readonly [PauseReason, ...PauseReason[]],
-    };
-  }
-  return {
-    slideId,
-    durationMs,
-    status: 'playing',
-    mediaUri,
-    pauseReasons: [],
-  };
+  const media = { slideId, mediaType, durationMs, mediaUri };
+  const [first, ...rest] = pauseReasons;
+  return first === undefined
+    ? { ...media, status: 'playing', pauseReasons: [] }
+    : { ...media, status: 'paused', pauseReasons: [first, ...rest] };
 }
 
 export function slideInitialDurationMs(slide: ViewerSlide): number {
@@ -349,22 +336,11 @@ export function initSlidePlayback(
   cachedUri: string | null,
   pauseReasons: readonly PauseReason[] = [],
 ): SlidePlaybackState {
-  const durationMs = slideInitialDurationMs(slide);
-  if (slide.mediaType !== null && cachedUri === null) {
-    return {
-      slideId: slide.id,
-      durationMs,
-      status: 'loading',
-      mediaUri: null,
-      pauseReasons,
-    };
-  }
-  return toReadyState(
-    slide.id,
-    durationMs,
-    slide.mediaType !== null ? cachedUri : null,
-    pauseReasons,
-  );
+  const { id: slideId, mediaType } = slide;
+  const mediaUri = mediaType === null ? null : cachedUri;
+  const media = { slideId, mediaType, mediaUri, durationMs: slideInitialDurationMs(slide) };
+  const ready = mediaType === null || (mediaType === 'photo' && mediaUri !== null);
+  return ready ? toReadyState(media, pauseReasons) : { ...media, status: 'loading', pauseReasons };
 }
 
 export function transitionSlidePlayback(
@@ -372,53 +348,32 @@ export function transitionSlidePlayback(
   event: SlidePlaybackEvent,
 ): SlidePlaybackState {
   switch (event.type) {
-    case 'mediaLoaded':
+    case 'mediaLoaded': {
       if (state.status !== 'loading') return state;
-      return toReadyState(state.slideId, state.durationMs, event.uri, state.pauseReasons);
+      const loaded = { ...state, mediaUri: event.uri };
+      return state.mediaType === 'video' ? loaded : toReadyState(loaded, state.pauseReasons);
+    }
+    case 'videoLoaded': {
+      if (state.status !== 'loading' || state.mediaUri === null) return state;
+      const known = Number.isFinite(event.durationSeconds) && event.durationSeconds > 0;
+      const durationMs = known ? Math.round(event.durationSeconds * 1000) : state.durationMs;
+      return toReadyState({ ...state, durationMs }, state.pauseReasons);
+    }
     case 'mediaFailed':
-      return {
-        slideId: state.slideId,
-        durationMs: state.durationMs,
-        status: 'failed',
-        mediaUri: null,
-        error: event.error,
-        pauseReasons: state.pauseReasons,
-      };
+      return { ...state, status: 'failed', mediaUri: null };
     case 'retry':
-      if (state.status !== 'failed') return state;
-      return {
-        slideId: state.slideId,
-        durationMs: state.durationMs,
-        status: 'loading',
-        mediaUri: null,
-        pauseReasons: state.pauseReasons,
-      };
-    case 'durationResolved':
-      if (!Number.isFinite(event.durationSeconds) || event.durationSeconds <= 0) {
-        return state;
-      }
-      return { ...state, durationMs: Math.round(event.durationSeconds * 1000) };
+      return state.status === 'failed' ? { ...state, status: 'loading' } : state;
     case 'pause': {
       const pauseReasons = addPauseReason(state.pauseReasons, event.reason);
       if (state.status === 'playing' || state.status === 'paused') {
-        return {
-          slideId: state.slideId,
-          durationMs: state.durationMs,
-          status: 'paused',
-          mediaUri: state.mediaUri,
-          pauseReasons,
-        };
+        return toReadyState(state, pauseReasons);
       }
       return { ...state, pauseReasons };
     }
     case 'resume': {
       const pauseReasons = removePauseReason(state.pauseReasons, event.reason);
-      if (state.status === 'paused') {
-        return toReadyState(state.slideId, state.durationMs, state.mediaUri, pauseReasons);
-      }
-      if (state.status === 'playing') {
-        return state;
-      }
+      if (state.status === 'playing') return state;
+      if (state.status === 'paused') return toReadyState(state, pauseReasons);
       return { ...state, pauseReasons };
     }
   }

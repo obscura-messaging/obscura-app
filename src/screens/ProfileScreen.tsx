@@ -2,8 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, Platform, StyleSheet, TouchableOpacity } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { errorMessage } from '../domain/errors';
-import { logError } from '../utils/log';
+import { logError, reportError } from '../utils/log';
 import { toast } from '../components/Toast';
 import { confirm } from '../components/confirm';
 import {
@@ -123,7 +122,7 @@ export function ProfileScreen() {
       await saveOwnProfile(displayName, bio);
       toast.success('Profile updated');
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(reportError('profile.save', e));
     } finally {
       setSaving(false);
     }

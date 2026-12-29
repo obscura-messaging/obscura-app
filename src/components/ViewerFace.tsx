@@ -62,6 +62,7 @@ export function ViewerFace({
       {mediaUri &&
         (isVideo ? (
           <Video
+            key={mediaUri}
             source={{ uri: mediaUri, type: 'mp4' }}
             style={StyleSheet.absoluteFill}
             resizeMode="cover"

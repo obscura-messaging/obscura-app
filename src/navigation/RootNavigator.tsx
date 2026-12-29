@@ -14,6 +14,7 @@ import { MainTabs } from './MainTabs';
 import { AuthScreen } from '../screens/AuthScreen';
 import { ChatScreen } from '../screens/ChatScreen';
 import { MediaPreviewScreen } from '../screens/MediaPreviewScreen';
+import { FriendScreen } from '../screens/FriendScreen';
 import { SafetyNumberScreen } from '../screens/SafetyNumberScreen';
 import { RecipientPickerScreen } from '../screens/RecipientPickerScreen';
 import { MediaViewerScreen } from '../screens/MediaViewerScreen';
@@ -74,6 +75,11 @@ export function RootNavigator() {
             name="Chat"
             component={ChatScreen}
             options={({ route }) => headerOptions(route.params.username, colors)}
+          />
+          <RootStack.Screen
+            name="Friend"
+            component={FriendScreen}
+            options={headerOptions('Friend', colors)}
           />
           <RootStack.Screen
             name="SafetyNumber"

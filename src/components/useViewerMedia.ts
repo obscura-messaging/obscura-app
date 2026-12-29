@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import type { OnLoadData } from 'react-native-video';
-import { errorMessage } from '../domain/errors';
 import {
   initSlidePlayback,
   isSlideDisplayed,
@@ -57,7 +56,6 @@ export function useViewerMedia({
 }: UseViewerMediaOptions) {
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   const [retryNonce, setRetryNonce] = useState(0);
-  const [loadedVideoSlideId, setLoadedVideoSlideId] = useState<string | null>(null);
   const [playbackState, dispatchPlayback] = useReducer(playbackReducer, null);
   const mediaUris = useRef(new Map<string, string>()).current;
 
@@ -87,7 +85,6 @@ export function useViewerMedia({
   slideRef.current = slide;
 
   useEffect(() => {
-    setLoadedVideoSlideId(null);
     const current = slideRef.current;
     if (!current || slideId === undefined) return;
     const uri = current.mediaType ? (mediaUris.get(current.id) ?? null) : null;
@@ -113,7 +110,7 @@ export function useViewerMedia({
     return () => sub.remove();
   }, []);
 
-  const needsDownload = playback?.status === 'loading';
+  const needsDownload = playback?.status === 'loading' && playback.mediaUri === null;
   const downloadEntryId = needsDownload ? mediaEntryId : undefined;
 
   useEffect(() => {
@@ -135,7 +132,7 @@ export function useViewerMedia({
           dispatchPlayback({
             type: 'event',
             slideId: downloadEntryId,
-            event: { type: 'mediaFailed', error: errorMessage(e) },
+            event: { type: 'mediaFailed' },
           });
         }
       }
@@ -161,41 +158,37 @@ export function useViewerMedia({
 
   const isVideo = slide?.mediaType === 'video';
   const displayed = playback !== null && isSlideDisplayed(playback);
-  const videoReady = !isVideo || loadedVideoSlideId === slideId;
 
   const onVideoLoad = useCallback(
     (data: OnLoadData) => {
       if (slideId === undefined) return;
-      setLoadedVideoSlideId(slideId);
-      if (displayed) onSlideDisplayedRef.current?.(slideId);
       dispatchPlayback({
         type: 'event',
         slideId,
-        event: { type: 'durationResolved', durationSeconds: data.duration },
+        event: { type: 'videoLoaded', durationSeconds: data.duration },
       });
     },
-    [slideId, displayed],
+    [slideId],
   );
 
   const onVideoError = useCallback(
     (e: unknown) => {
       logError('storyVideo', e);
       if (slideId === undefined) return;
-      setLoadedVideoSlideId(prev => (prev === slideId ? null : prev));
       dispatchPlayback({
         type: 'event',
         slideId,
-        event: { type: 'mediaFailed', error: 'Could not play video' },
+        event: { type: 'mediaFailed' },
       });
     },
     [slideId],
   );
 
   useEffect(() => {
-    if (displayed && videoReady && slideId !== undefined) {
+    if (displayed && slideId !== undefined) {
       onSlideDisplayedRef.current?.(slideId);
     }
-  }, [displayed, videoReady, slideId]);
+  }, [displayed, slideId]);
 
   const pauseTransition = useCallback(() => {
     dispatchPlayback({ type: 'event', event: { type: 'pause', reason: 'transition' } });
@@ -208,7 +201,6 @@ export function useViewerMedia({
   const retryDownload = useCallback(() => {
     if (slideId === undefined) return;
     mediaUris.delete(slideId);
-    setLoadedVideoSlideId(null);
     setRetryNonce(n => n + 1);
     dispatchPlayback({ type: 'event', slideId, event: { type: 'retry' } });
   }, [slideId, mediaUris]);

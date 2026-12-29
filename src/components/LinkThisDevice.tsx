@@ -10,8 +10,7 @@ import {
   linkThisDevice,
   resetAccount,
 } from '../state/login';
-import { errorMessage } from '../domain/errors';
-import { logError } from '../utils/log';
+import { logError, reportError } from '../utils/log';
 import { useThemedStyles, type Theme } from '../theme';
 
 type Phase =
@@ -32,7 +31,9 @@ export function LinkThisDevice({ username, password, onBack }: LinkThisDevicePro
     setPhase({ kind: 'starting' });
     linkThisDevice(username, password, code => setPhase({ kind: 'waiting', code })).catch(e => {
       const problem = linkProblem(e);
-      if (problem !== null) setPhase(problem);
+      if (problem === null) return;
+      logError('link', e);
+      setPhase(problem);
     });
   }, [username, password]);
 
@@ -57,7 +58,7 @@ export function LinkThisDevice({ username, password, onBack }: LinkThisDevicePro
       await cancelLink();
       await resetAccount(username, password);
     } catch (e) {
-      setPhase({ kind: 'failed', message: errorMessage(e) });
+      setPhase({ kind: 'failed', message: reportError('account.reset', e) });
     }
   };
 

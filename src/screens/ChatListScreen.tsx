@@ -4,27 +4,26 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { activityPreview, friendActivities, type PixBadge } from '../domain/chats';
-import { pendingFriendSubtitle, removeFriendPrompt } from '../domain/friends';
+import { pendingFriendSubtitle } from '../domain/friends';
 import {
   useSignedIn,
   useMessages,
   useAcceptedFriends,
   usePendingFriends,
   acceptFriend,
-  removeFriend,
   type DeviceRole,
   type Friend,
 } from '../state/store';
 import { StoriesRow } from '../components/StoriesRow';
 import { Avatar } from '../components/Avatar';
-import { confirm } from '../components/confirm';
+import { confirmAndRemoveFriend } from '../components/confirm';
 import { toast } from '../components/Toast';
 import { Button } from '../components/ui';
 import { MAIN_HEADER_CONTENT_HEIGHT } from '../components/MainHeaderOverlay';
 import type { RootStackParamList } from '../navigation/types';
 import { openPixViewer } from '../navigation/openPixViewer';
 import { timeAgo } from '../utils/format';
-import { errorMessage } from '../domain/errors';
+import { reportError } from '../utils/log';
 import { useTheme, useThemedStyles, type Theme } from '../theme';
 
 function PixAvatar({ badge, friend }: { badge: PixBadge; friend: Friend }) {
@@ -132,7 +131,7 @@ export function ChatListScreen() {
       await acceptFriend(friend.userId);
       toast.success(`You and ${friend.username} are now friends`);
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(reportError('friend.accept', e));
     } finally {
       setAcceptingUserId(null);
     }
@@ -140,19 +139,6 @@ export function ChatListScreen() {
 
   const openChat = (friend: Friend) =>
     nav.navigate('Chat', { userId: friend.userId, username: friend.username });
-
-  const confirmRemoveFriend = async (friend: Friend) => {
-    if (role !== 'primary') return;
-    const { title, body, actionLabel } = removeFriendPrompt(friend);
-    const confirmed = await confirm(title, body, actionLabel, true);
-    if (!confirmed) return;
-    try {
-      await removeFriend(friend.userId);
-      toast.success(`Removed ${friend.username}`);
-    } catch (e) {
-      toast.error(errorMessage(e));
-    }
-  };
 
   return (
     // Padded clear of the floating header; horizontal swipes belong to the tab pager.
@@ -173,7 +159,7 @@ export function ChatListScreen() {
                 accepting={acceptingUserId === f.userId}
                 role={role}
                 onAccept={acceptingUserId === null ? () => accept(f) : undefined}
-                onLongPress={role === 'primary' ? () => confirmRemoveFriend(f) : undefined}
+                onLongPress={role === 'primary' ? () => confirmAndRemoveFriend(f) : undefined}
               />
             ))}
           </>
@@ -188,7 +174,9 @@ export function ChatListScreen() {
                   ? openPixViewer(nav, item.friend, item.unopenedPix)
                   : openChat(item.friend)
               }
-              onLongPress={role === 'primary' ? () => confirmRemoveFriend(item.friend) : undefined}
+              onLongPress={
+                role === 'primary' ? () => confirmAndRemoveFriend(item.friend) : undefined
+              }
             >
               <PixAvatar badge={item.badge} friend={item.friend} />
               <View style={cl.chatZone}>

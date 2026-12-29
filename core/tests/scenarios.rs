@@ -53,6 +53,13 @@ async fn registration_and_login_scenarios() {
         .unwrap();
     assert_eq!(alice_primary.client.auth_state(), AuthState::Authenticated);
     assert!(alice_primary.client.is_primary().await.unwrap());
+    assert_eq!(
+        make_client(&server, "Other Phone", None)
+            .client
+            .register("alice".to_owned(), "secret456".to_owned())
+            .await,
+        Err(ObscuraError::invalid_arg("That username is taken"))
+    );
     alice_primary.client.connect().await.unwrap();
     assert_eq!(
         alice_primary.client.connection_state(),

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { StyleSheet, TextInput, TouchableOpacity, View } from 'react-native';
-import { errorMessage } from '../domain/errors';
+import { reportError } from '../utils/log';
 import { useTheme } from '../theme';
 import { SendIcon } from './icons';
 import { toast } from './Toast';
@@ -22,7 +22,7 @@ export function ChatComposer({ onSend, onTypingChange }: ChatComposerProps) {
       await onSend(content);
     } catch (e) {
       setText(current => (current === '' ? content : current));
-      toast.error(errorMessage(e));
+      toast.error(reportError('message.send', e));
     }
   };
 

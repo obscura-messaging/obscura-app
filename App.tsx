@@ -5,6 +5,7 @@ import { StatusBar } from 'react-native';
 
 import { ObscuraBootstrap } from './src/state/store';
 import { RootNavigator } from './src/navigation/RootNavigator';
+import { AboveScreens } from './src/components/AboveScreens';
 import { ToastHost } from './src/components/Toast';
 import { ConnectionBanner } from './src/components/ConnectionBanner';
 import { ThemeProvider, useTheme, useThemeSettings } from './src/theme';
@@ -38,8 +39,10 @@ function AppShell() {
         <StatusBar barStyle={resolvedMode === 'light' ? 'dark-content' : 'light-content'} />
         <RootNavigator />
       </NavigationContainer>
-      <ConnectionBanner />
-      <ToastHost />
+      <AboveScreens>
+        <ConnectionBanner />
+        <ToastHost />
+      </AboveScreens>
     </SafeAreaProvider>
   );
 }

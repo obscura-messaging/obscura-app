@@ -1,4 +1,4 @@
-import { errorCode, errorMessage } from './errors';
+import { describeError, errorCode } from './errors';
 
 /** One device of the signed-in account. */
 export interface DeviceInfo {
@@ -32,6 +32,6 @@ export function linkProblem(e: unknown): LinkProblem | null {
     case 'LINK_FAILED':
       return { kind: 'expired' };
     default:
-      return { kind: 'failed', message: errorMessage(e) };
+      return { kind: 'failed', message: describeError(e) };
   }
 }

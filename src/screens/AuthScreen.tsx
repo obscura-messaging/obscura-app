@@ -4,7 +4,7 @@ import { MIN_PASSWORD_LENGTH, credentialsProblem, logIn, register } from '../sta
 import { KeyboardScreen } from '../components/KeyboardScreen';
 import { LinkThisDevice } from '../components/LinkThisDevice';
 import { Button, Input, Screen } from '../components/ui';
-import { errorMessage } from '../domain/errors';
+import { reportError } from '../utils/log';
 import { useThemedStyles, type Theme } from '../theme';
 
 type Phase =
@@ -33,7 +33,7 @@ export function AuthScreen() {
     try {
       await action();
     } catch (e) {
-      setPhase({ kind: 'error', message: errorMessage(e) });
+      setPhase({ kind: 'error', message: reportError('signIn', e) });
     }
   };
 

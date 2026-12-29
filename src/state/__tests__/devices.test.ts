@@ -5,9 +5,11 @@ import {
   primaryOnly,
   unlinkDevice,
 } from '../devices';
-import { confirm, confirmAndApproveLink } from '../../components/confirm';
+import { confirm, confirmAndApproveLink, confirmAndRemoveFriend } from '../../components/confirm';
 import { subscribeToast, toast, type ToastItem } from '../toast';
-import { resetSession } from '../store';
+import { resetSession, useStore } from '../store';
+import { describeError } from '../../domain/errors';
+import { UNVERIFIED_IDENTITY, type Friend } from '../../domain/friends';
 import { role, sessionStatus, signInAs } from './support';
 import { Obscura, type DeviceInfo } from '../../native/ObscuraModule';
 import { FAKE_LINK_DEVICE_NAME } from '../../native/__fixtures__/FakeObscuraBridge';
@@ -186,7 +188,10 @@ describe('confirm & confirmAndApproveLink', () => {
     // 2. linkCodeDeviceName error -> toast.error
     bridge.__failNext('linkCodeDeviceName', 'STORAGE_ERROR', 'db broken');
     await expect(confirmAndApproveLink('link_1')).resolves.toBe(false);
-    expect(toasts[toasts.length - 1]).toMatchObject({ type: 'error', message: 'db broken' });
+    expect(toasts[toasts.length - 1]).toMatchObject({
+      type: 'error',
+      message: describeError({ code: 'STORAGE_ERROR' }),
+    });
 
     // 3. User cancels confirmation
     Alert.__enqueue((_t, _m, buttons) => buttons?.[0]?.onPress?.());
@@ -206,7 +211,10 @@ describe('confirm & confirmAndApproveLink', () => {
     Alert.__enqueue((_t, _m, buttons) => buttons?.[1]?.onPress?.());
     bridge.__failNext('approveLink', 'LINK_FAILED', 'expired');
     await expect(confirmAndApproveLink('link_2')).resolves.toBe(false);
-    expect(toasts[toasts.length - 1]).toMatchObject({ type: 'error', message: 'expired' });
+    expect(toasts[toasts.length - 1]).toMatchObject({
+      type: 'error',
+      message: describeError({ code: 'LINK_FAILED' }),
+    });
     const countBeforeEmpty = toasts.length;
     toast.error('');
     expect(toasts).toHaveLength(countBeforeEmpty);
@@ -215,5 +223,37 @@ describe('confirm & confirmAndApproveLink', () => {
     unsubscribe();
     toast.success('unsubscribed');
     expect(toasts).toHaveLength(countBeforeEmpty);
+  });
+});
+
+describe('confirmAndRemoveFriend', () => {
+  it('removes only once confirmed, and says when it could not', async () => {
+    const bob: Friend = {
+      userId: 'bob',
+      username: 'bob',
+      status: 'accepted',
+      identity: UNVERIFIED_IDENTITY,
+    };
+    bridge.__setFriends([bob]);
+    const friends = () => useStore.getState().friends.map(f => f.userId);
+    const toasts: ToastItem[] = [];
+    const unsubscribe = subscribeToast(t => toasts.push(t));
+    signInAs({}, 'primary', [bob]);
+
+    Alert.__enqueue((_t, _m, buttons) => buttons?.[0]?.onPress?.());
+    await expect(confirmAndRemoveFriend(bob)).resolves.toBe(false);
+    expect(toasts).toEqual([]);
+
+    Alert.__enqueue((_t, _m, buttons) => buttons?.[1]?.onPress?.());
+    bridge.__failNext('removeFriend', 'STORAGE_ERROR');
+    await expect(confirmAndRemoveFriend(bob)).resolves.toBe(false);
+    expect(toasts.pop()).toMatchObject({ type: 'error' });
+    expect(friends()).toEqual(['bob']);
+
+    Alert.__enqueue((_t, _m, buttons) => buttons?.[1]?.onPress?.());
+    await expect(confirmAndRemoveFriend(bob)).resolves.toBe(true);
+    expect(toasts.pop()).toMatchObject({ type: 'success', message: 'Removed bob' });
+    expect(friends()).toEqual([]);
+    unsubscribe();
   });
 });

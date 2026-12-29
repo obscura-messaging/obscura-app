@@ -191,16 +191,17 @@ export function AddFriendIcon({ size = 24, color = '#fff', strokeWidth = 2 }: Ic
 }
 
 /** Shield outline, for safety numbers. */
-export function ShieldIcon({ size = 22, color = '#fff', strokeWidth = 2 }: IconProps) {
+export function PersonIcon({ size = 22, color = '#fff', strokeWidth = 2 }: IconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path
-        d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"
+        d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"
         stroke={color}
         strokeWidth={strokeWidth}
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+      <Circle cx="12" cy="7" r="4" stroke={color} strokeWidth={strokeWidth} />
     </Svg>
   );
 }

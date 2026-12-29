@@ -5,7 +5,7 @@ import { copyToClipboard } from '../state/store';
 import { toast } from './Toast';
 import { Card } from './ui';
 import { encodeQR, type QRKind } from '../domain/qr';
-import { errorMessage } from '../domain/errors';
+import { reportError } from '../utils/log';
 import { useTheme, useThemedStyles, type Theme } from '../theme';
 
 interface CodeCardProps {
@@ -26,7 +26,7 @@ export function CodeCard({ kind, code, caption, copiedMessage }: CodeCardProps) 
       await copyToClipboard(code);
       toast.success(copiedMessage);
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(reportError('code.copy', e));
     }
   };
 
