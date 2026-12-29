@@ -1,12 +1,14 @@
 use rusqlite::Connection;
+use uuid::Uuid;
 
 use crate::crypto::attachment;
 use crate::entry::{Entry, EntryBody, non_empty};
 use crate::error::ObscuraError;
+use crate::media;
 use crate::proto::client::{ClientMessage, TypingSignal, client_message::Payload};
 use crate::store::outbox::{self, Fact};
 use crate::store::{DbContext, content_store, friend_store};
-use crate::types::{ContentKind, MediaType, ProfileItem, TypingState};
+use crate::types::{ContentKind, MediaType, ProfileItem, StoredAttachment, TypingState};
 
 use super::{ObscuraClient, generate_wire_id};
 
@@ -43,22 +45,14 @@ impl ObscuraClient {
         to_story: bool,
     ) -> Result<(), ObscuraError> {
         let own_user_id = self.auth.require_credentials()?.user_id;
-        let session = self.auth.generation();
-        let (peers, own) = (peer_user_ids.clone(), own_user_id.clone());
-        self.db
-            .read(move |conn| {
-                peers
-                    .iter()
-                    .try_for_each(|peer| require_recipient(conn, peer, &own))
-            })
-            .await?;
-        let attachment = self
-            .upload_attachment_path(&file_path, media_type)
-            .await?
-            .into_stored(media_type);
-        if self.auth.generation() != session {
-            return Err(ObscuraError::NotAuthenticated);
-        }
+        let encrypted = attachment::encrypt(&read_capture(&file_path, media_type)?)?;
+        let attachment = StoredAttachment {
+            id: Uuid::new_v4().to_string(),
+            server_id: None,
+            content_key: encrypted.content_key.to_vec(),
+            nonce: encrypted.nonce.to_vec(),
+            media_type,
+        };
 
         let sent_at = (self.clock)();
         let caption_meta = caption_meta.and_then(non_empty);
@@ -85,13 +79,14 @@ impl ObscuraClient {
                 sent_at,
                 body: EntryBody::Story {
                     content: caption,
-                    attachment: Some(attachment),
+                    attachment: Some(attachment.clone()),
                     caption_meta,
                 },
             });
         }
         self.db
             .write_tx(move |ctx| {
+                outbox::owe_upload(ctx, &attachment, &encrypted.ciphertext)?;
                 entries
                     .iter()
                     .try_for_each(|entry| add_entry(ctx, entry).map(drop))
@@ -146,22 +141,20 @@ impl ObscuraClient {
             .db
             .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx.conn, now))
             .await?;
-        if outcome.should_checkpoint {
-            self.db.truncate_wal().await?;
-        }
-        for media_ref in &outcome.media_to_purge {
+        for id in outcome.unused_attachments {
             if let Some(ref dir) = self.attachment_cache_dir
-                && let Err(e) = attachment::purge_cached(dir, media_ref)
+                && let Err(e) = attachment::purge_cached(dir, &id)
             {
-                self.log(format!(
-                    "SWEEP failed to purge cached attachment {media_ref}: {e}"
-                ));
+                self.log(format!("SWEEP failed to purge cached attachment {id}: {e}"));
                 continue;
             }
-            let mref = media_ref.clone();
             self.db
-                .write_tx(move |ctx| content_store::remove_pending_media_purge(ctx.conn, &mref))
+                .write_tx(move |ctx| content_store::remove_unused_attachment(ctx.conn, &id))
                 .await?;
+        }
+        // Last, so that what was deleted, attachment keys included, does not linger in the WAL.
+        if outcome.should_checkpoint {
+            self.db.truncate_wal().await?;
         }
         Ok(outcome.touched_kinds)
     }
@@ -193,6 +186,16 @@ impl ObscuraClient {
             }
         }
         Ok(())
+    }
+}
+
+fn read_capture(file_path: &str, media_type: MediaType) -> Result<Vec<u8>, ObscuraError> {
+    let file = std::fs::read(file_path)
+        .map_err(|e| ObscuraError::storage(format!("Failed to read capture file: {e}")))?;
+    match media_type {
+        MediaType::Photo => media::strip_jpeg_metadata(&file),
+        // mp4/mov metadata atoms (creation time, location) are not stripped yet.
+        MediaType::Video => Ok(file),
     }
 }
 

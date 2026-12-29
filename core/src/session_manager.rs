@@ -15,8 +15,9 @@ use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStora
 use crate::redact::RedactingLogger;
 use crate::types::{AuthState, ObscuraClientConfig, PushPlatform};
 
-/// How long a suspend waits for deliveries under way, within the host's background task.
-const SUSPEND_DELIVERY_GRACE: Duration = Duration::from_secs(5);
+/// How long a suspend waits for deliveries under way: long enough for most uploads, and within the
+/// 30 seconds or so that iOS gives a background task.
+const SUSPEND_DELIVERY_GRACE: Duration = Duration::from_secs(20);
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct SessionManagerConfig {

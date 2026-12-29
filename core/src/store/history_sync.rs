@@ -19,8 +19,10 @@ pub fn export_snapshot(
     };
     for stored in content_store::get_entries(conn, now_ms)? {
         match stored.entry.into_record() {
-            EntryRecord::Message(record) => snapshot.messages.push(record),
-            EntryRecord::Story(record) => snapshot.stories.push(record),
+            Some(EntryRecord::Message(record)) => snapshot.messages.push(record),
+            Some(EntryRecord::Story(record)) => snapshot.stories.push(record),
+            // Still owed to every own device, this new one included.
+            None => {}
         }
     }
     Ok((snapshot != EntrySnapshot::default()).then_some(snapshot))

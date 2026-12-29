@@ -1,3 +1,5 @@
+use uuid::Uuid;
+
 use crate::error::ObscuraError;
 use crate::proto::client;
 
@@ -202,20 +204,24 @@ pub struct DeviceInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredAttachment {
+    /// Assigned by this device, so it exists before the upload and names the cached file.
     pub id: String,
+    /// `None` until uploaded.
+    pub server_id: Option<String>,
     pub content_key: Vec<u8>,
     pub nonce: Vec<u8>,
     pub media_type: MediaType,
 }
 
 impl StoredAttachment {
-    pub fn to_proto(&self) -> client::AttachmentPointer {
-        client::AttachmentPointer {
-            id: self.id.clone(),
+    /// `None` until uploaded, as nobody else could fetch it.
+    pub fn to_proto(&self) -> Option<client::AttachmentPointer> {
+        Some(client::AttachmentPointer {
+            id: self.server_id.clone()?,
             content_key: self.content_key.clone(),
             nonce: self.nonce.clone(),
             media_type: self.media_type.as_str().to_owned(),
-        }
+        })
     }
 
     pub fn from_proto(att: &client::AttachmentPointer) -> Option<Self> {
@@ -224,7 +230,8 @@ impl StoredAttachment {
         }
         let media_type = MediaType::from_wire(&att.media_type).ok()?;
         Some(StoredAttachment {
-            id: att.id.clone(),
+            id: Uuid::new_v4().to_string(),
+            server_id: Some(att.id.clone()),
             content_key: att.content_key.clone(),
             nonce: att.nonce.clone(),
             media_type,

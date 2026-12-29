@@ -898,6 +898,118 @@ async fn nobody_can_suppress_a_story_by_using_its_id_first() {
 }
 
 #[tokio::test]
+async fn a_capture_taken_offline_is_viewable_at_once_and_uploaded_once() {
+    let server = FakeServerTransport::default();
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache").to_string_lossy().into_owned();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, Some(cache), None).await;
+    alice.delivery_pass().await;
+    alice.client.disconnect();
+    alice.net.set_fault(Fault::Offline);
+    capture(&alice, vec![bob_uid], true).await.unwrap();
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Sending)]);
+    let story = alice.client.get_stories().await.unwrap()[0].id;
+    let shown = alice.client.download_attachment_to_cache(story).await;
+    assert_eq!(std::fs::read(shown.unwrap()).unwrap(), JPEG);
+
+    alice.net.set_fault(Fault::None);
+    alice.client.connect().await.unwrap();
+    assert!(
+        eventually(async || {
+            messages(&bob).await == 1 && bob.client.get_stories().await.unwrap().len() == 1
+        })
+        .await
+    );
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Sent)]);
+    assert_eq!(server.state.lock().unwrap().attachments.len(), 1);
+    shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_stuck_upload_holds_up_neither_messages_nor_logout() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    alice.delivery_pass().await;
+    alice.net.set_fault(Fault::HangUploads);
+    capture(&alice, vec![bob_uid.clone()], false).await.unwrap();
+    wait_until(|| alice.net.fault_hits() > 0).await;
+    send(&alice, &bob_uid).await;
+    assert!(eventually(async || messages(&bob).await == 1).await);
+    let logout = tokio::time::timeout(Duration::from_secs(5), alice.client.logout());
+    logout.await.expect("logout waits for the upload").unwrap();
+    shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_refused_upload_fails_its_pix_until_it_is_accepted() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    alice.delivery_pass().await;
+    let too_large = HttpResponse {
+        status: 413,
+        body: Vec::new(),
+        retry_after: None,
+    };
+    server.push_override("/v1/attachments", too_large);
+    capture(&alice, vec![bob_uid], false).await.unwrap();
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Failed)]);
+    wait_until(|| *alice.listener.delivery_changes.lock().unwrap() == [ContentKind::Pix]).await;
+
+    alice.client.disconnect();
+    alice.client.connect().await.unwrap();
+    assert!(eventually(async || messages(&bob).await == 1).await);
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Sent)]);
+    shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_device_linked_before_an_upload_still_gets_the_pix() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    alice.delivery_pass().await;
+    let too_large = HttpResponse {
+        status: 413,
+        body: Vec::new(),
+        retry_after: None,
+    };
+    server.push_override("/v1/attachments", too_large);
+    capture(&alice, vec![bob_uid], false).await.unwrap();
+    alice.delivery_pass().await;
+    let tablet = link_secondary_device(&server, &alice, "alice", "pass123", "Tablet", None).await;
+    assert_eq!(messages(&tablet).await, 0);
+
+    alice.client.disconnect();
+    alice.client.connect().await.unwrap();
+    assert!(eventually(async || messages(&tablet).await == 1).await);
+    shut_down(&[&alice, &bob, &tablet]).await;
+}
+
+#[tokio::test]
+async fn a_push_token_is_registered_once_the_server_can_be_reached() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    alice.client.disconnect();
+    alice.net.set_fault(Fault::Offline);
+    for token in ["old", "new"] {
+        alice
+            .client
+            .register_push_token(token.to_owned())
+            .await
+            .unwrap();
+    }
+    alice.delivery_pass().await;
+    alice.net.set_fault(Fault::None);
+    alice.client.connect().await.unwrap();
+    alice.delivery_pass().await;
+    assert_eq!(server.state.lock().unwrap().push_tokens, ["new"]);
+    shut_down(&[&alice]).await;
+}
+
+#[tokio::test]
 async fn a_stuck_typing_signal_holds_up_no_messages() {
     let server = FakeServerTransport::default();
     let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;

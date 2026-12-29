@@ -86,7 +86,7 @@ private extension MediaType {
 @objc(ObscuraBridge)
 final class ObscuraBridge: RCTEventEmitter {
     private static weak var shared: ObscuraBridge?
-    private static var didSweepProcessedCache = false
+    private static var didSweepTempFiles = false
 
     private var hasListeners = false
     private var authenticating = false
@@ -140,11 +140,12 @@ final class ObscuraBridge: RCTEventEmitter {
             self?.bindEvents(client)
         }
         bindEvents(ObscuraSession.shared.client)
-        if !ObscuraBridge.didSweepProcessedCache {
-            ObscuraBridge.didSweepProcessedCache = true
-            let processedDir = ObscuraBridge.processedCacheDirectory().path
+        // Captures and resized photos left by a process that died before sending or discarding them.
+        if !ObscuraBridge.didSweepTempFiles {
+            ObscuraBridge.didSweepTempFiles = true
+            let tempDir = FileManager.default.temporaryDirectory.path
             Task.detached(priority: .utility) {
-                ObscuraCore.sweepProcessedCache(processedDir: processedDir, maxAgeSecs: 3600)
+                ObscuraCore.sweepTempFiles(dir: tempDir, maxAgeSecs: 3600)
             }
         }
     }
@@ -872,15 +873,8 @@ extension ObscuraBridge {
         return URL(fileURLWithPath: resolvedPath)
     }
 
-    nonisolated private static func processedCacheDirectory() -> URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("processed", isDirectory: true)
-    }
-
     nonisolated private static func outputImageURL() -> URL {
-        let dir = processedCacheDirectory()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("\(UUID().uuidString).jpg")
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jpg")
     }
 
     /// Re-encode the image at `srcPath` as JPEG so its largest side is ≤ `maxDim`.

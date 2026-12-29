@@ -1,5 +1,6 @@
-//! What this device owes other devices. A row names what is owed rather than holding a copy, and
-//! is written in the transaction that made it owed; the message is built when it is sent.
+//! What this device owes other devices, and what it owes the server itself. Each is a row written
+//! in the transaction that made it owed. One for other devices names what is owed rather than
+//! holding a copy; the message is built when it is sent.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +15,7 @@ use crate::proto::client::{
 use crate::store::{
     DbContext, PostCommitEffect, content_store, device_store, friend_store, parsed,
 };
-use crate::types::{Friend, FriendStatus, MAX_EPHEMERAL_AGE_MS};
+use crate::types::{Friend, FriendStatus, MAX_EPHEMERAL_AGE_MS, StoredAttachment};
 
 /// How entry `e` fares with everyone but its author, as `DeliveryStatus`; `NULL` if this device
 /// sent it to nobody else.
@@ -24,6 +25,19 @@ pub const DELIVERY_STATUS: &str = "(SELECT CASE
         WHEN sum(d.state = 'sent') > 0 THEN 'sent'
         ELSE 'failed'
     END FROM deliveries d WHERE d.entry_id = e.id AND d.recipient_user_id != e.author_user_id)";
+
+/// Separate so that a long upload holds up no messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    Devices,
+    Server,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwedToServer {
+    PushToken(String),
+    Upload { attachment_id: String },
+}
 
 /// Something true of this account now. What it says is read when it is sent, so a recipient is
 /// owed each fact at most once, and never too late for it to matter.
@@ -106,7 +120,7 @@ pub fn owe_fact<'a>(
     for recipient in recipients {
         insert.execute(params![fact.as_str(), recipient])?;
     }
-    ctx.push_effect(PostCommitEffect::DeliveryOwed);
+    ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Devices));
     Ok(())
 }
 
@@ -124,7 +138,7 @@ pub fn owe_receipt<'a>(
     for recipient in recipients {
         insert.execute(params![author_user_id, wire_id, recipient, viewed_at])?;
     }
-    ctx.push_effect(PostCommitEffect::DeliveryOwed);
+    ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Devices));
     Ok(())
 }
 
@@ -139,11 +153,88 @@ pub fn owe_entry<'a>(
     for recipient in recipients {
         insert.execute(params![entry_id, recipient])?;
     }
-    ctx.push_effect(PostCommitEffect::DeliveryOwed);
+    ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Devices));
     Ok(())
 }
 
-/// Everything owed now: facts first, as the rest may make no sense without them.
+pub fn owe_push_token(ctx: &DbContext<'_>, token: &str) -> Result<(), ObscuraError> {
+    ctx.conn.execute(
+        "INSERT OR REPLACE INTO owed_push_token (id, token) VALUES (1, ?1)",
+        params![token],
+    )?;
+    ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Server));
+    Ok(())
+}
+
+/// Stores `attachment`, which the entries that use it need first. They wait for the upload.
+pub fn owe_upload(
+    ctx: &DbContext<'_>,
+    attachment: &StoredAttachment,
+    ciphertext: &[u8],
+) -> Result<(), ObscuraError> {
+    content_store::insert_attachment(ctx.conn, attachment, Some(ciphertext))?;
+    ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Server));
+    Ok(())
+}
+
+pub fn all_owed_to_server(
+    conn: &Connection,
+    now_ms: i64,
+) -> Result<Vec<OwedToServer>, ObscuraError> {
+    let mut owed = conn
+        .prepare_cached("SELECT token FROM owed_push_token")?
+        .query_map([], |r| Ok(OwedToServer::PushToken(r.get(0)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    owed.extend(
+        conn.prepare_cached(
+            "SELECT id FROM attachments a WHERE server_id IS NULL AND EXISTS (
+                 SELECT 1 FROM entries WHERE attachment_id = a.id AND expires_at > ?1
+             ) ORDER BY rowid",
+        )?
+        .query_map(params![now_ms], |r| {
+            Ok(OwedToServer::Upload {
+                attachment_id: r.get(0)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?,
+    );
+    Ok(owed)
+}
+
+pub fn settle_push_token(conn: &Connection, token: &str) -> Result<(), ObscuraError> {
+    conn.execute(
+        "DELETE FROM owed_push_token WHERE token = ?1",
+        params![token],
+    )?;
+    Ok(())
+}
+
+pub fn settle_upload(
+    ctx: &DbContext<'_>,
+    attachment_id: &str,
+    server_id: &str,
+) -> Result<(), ObscuraError> {
+    ctx.conn.execute(
+        "UPDATE attachments SET server_id = ?2, ciphertext = NULL WHERE id = ?1",
+        params![attachment_id, server_id],
+    )?;
+    ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Devices));
+    Ok(())
+}
+
+/// The upload stays owed, but until it is accepted nobody gets the entries that use it.
+pub fn refuse_upload(ctx: &DbContext<'_>, attachment_id: &str) -> Result<(), ObscuraError> {
+    let changed = update_states(
+        ctx.conn,
+        "UPDATE deliveries SET state = 'refused' WHERE state = 'waiting'
+         AND entry_id IN (SELECT id FROM entries WHERE attachment_id = ?1)
+         RETURNING entry_id, recipient_user_id",
+        params![attachment_id],
+    )?;
+    announce(ctx, changed)
+}
+
+/// Everything owed to other devices now: facts first, as the rest may make no sense without them.
 pub fn all_owed(conn: &Connection, now_ms: i64) -> Result<Vec<Owed>, ObscuraError> {
     let mut owed = conn
         .prepare_cached(
@@ -184,7 +275,8 @@ pub fn all_owed(conn: &Connection, now_ms: i64) -> Result<Vec<Owed>, ObscuraErro
     Ok(owed)
 }
 
-/// Builds the message for `owed` as things stand now; `None` if it is no longer owed.
+/// Builds the message for `owed` as things stand now; `None` if it is no longer owed, or is an
+/// entry that waits for an upload.
 pub fn build(
     conn: &Connection,
     owed: &Owed,
@@ -237,7 +329,7 @@ pub fn build(
                 }))
             }),
         Owed::Entry { id } => {
-            content_store::get_entry(conn, *id, now_ms)?.map(|e| e.entry.to_client_message())
+            content_store::get_entry(conn, *id, now_ms)?.and_then(|e| e.entry.to_client_message())
         }
     };
     let Some(message) = message else {

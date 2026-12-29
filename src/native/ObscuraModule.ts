@@ -25,7 +25,7 @@ export interface ResizedImage {
   height: number;
 }
 
-/** One capture, uploaded once and sent to each recipient and optionally the story. */
+/** One capture, sent to each recipient and optionally the story. */
 export interface CaptureRequest {
   path: string;
   mediaType: MediaType;
@@ -147,7 +147,7 @@ export interface ObscuraBridge extends TurboModule, EventModule {
 
   getConversationItems(): Promise<RawConversationItem[]>;
   sendMessage(peerUserId: string, content: string): Promise<string>;
-  /** Resolves once uploaded and queued for every recipient; rejects, queueing nothing, if the upload fails. */
+  /** Resolves once stored for every recipient, to be uploaded and sent from there; rejects storing nothing. */
   sendCapture(capture: CaptureRequest): Promise<void>;
   markSeen(entryId: string): Promise<void>;
   getStories(): Promise<RawStoryItem[]>;

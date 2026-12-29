@@ -8,7 +8,7 @@ use libsignal_protocol::{
     message_decrypt, message_encrypt, process_prekey_bundle,
 };
 use obscura_core::crypto::{attachment, prekeys};
-use obscura_core::entry::{Entry, EntryBody, StoredEntry};
+use obscura_core::entry::{Entry, EntryBody};
 use obscura_core::error::ObscuraError;
 use obscura_core::store::signal_store::{
     ARCHIVE_AGE_MS, MIN_ONE_TIME_KEPT, STALE_ONE_TIME_AGE_MS, SignalStore, address_for,
@@ -18,7 +18,7 @@ use obscura_core::store::{
     device_store::{self, LocalDevice},
     friend_store::{self, FriendList},
     history_sync, identity_store,
-    outbox::{self, Fact, Outcome, Outgoing, Owed},
+    outbox::{self, Fact, Lane, Outcome, Outgoing, Owed},
 };
 use obscura_core::types::{
     ContentKind, DeliveryStatus, Friend, FriendIdentity, FriendStatus, IdentityVerification,
@@ -516,6 +516,7 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
                     viewed_at: Some(2_000),
                     attachment: StoredAttachment {
                         id: "att_exp".to_owned(),
+                        server_id: Some("server_att".to_owned()),
                         content_key: vec![1u8; 32],
                         nonce: vec![2u8; 12],
                         media_type: MediaType::Photo,
@@ -548,16 +549,11 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
         .read(|conn| Ok(history_sync::export_snapshot(conn, 3_000)?.unwrap()))
         .await
         .unwrap();
-    let entries = db
-        .read(|conn| content_store::get_entries(conn, 3_000))
-        .await
-        .unwrap();
     let db2 = DbHandle::open(None, &[], None).unwrap();
     db2.write_tx(move |ctx| {
-        history_sync::import_snapshot(ctx.conn, snapshot, 3_000)?;
-        let copied = content_store::get_entries(ctx.conn, 3_000)?;
-        let bare = |all: &[StoredEntry]| all.iter().map(|e| e.entry.clone()).collect::<Vec<_>>();
-        assert_eq!(bare(&copied), bare(&entries));
+        history_sync::import_snapshot(ctx.conn, snapshot.clone(), 3_000)?;
+        let copied = history_sync::export_snapshot(ctx.conn, 3_000)?;
+        assert_eq!(copied, Some(snapshot));
         assert_eq!(
             content_store::get_conversation_items(ctx.conn, 3_000)?.len(),
             2
@@ -584,13 +580,12 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
             ContentKind::Story,
         ]
     );
-    assert_eq!(outcome.media_to_purge, vec!["att_exp".to_owned()]);
+    assert_eq!(outcome.unused_attachments, vec!["att_exp".to_owned()]);
     assert!(outcome.should_checkpoint);
     db.truncate_wal().await.unwrap();
-    for mref in &outcome.media_to_purge {
-        attachment::purge_cached(&cache_dir, mref).unwrap();
-        let m = mref.clone();
-        db.write_tx(move |ctx| content_store::remove_pending_media_purge(ctx.conn, &m))
+    for id in outcome.unused_attachments {
+        attachment::purge_cached(&cache_dir, &id).unwrap();
+        db.write_tx(move |ctx| content_store::remove_unused_attachment(ctx.conn, &id))
             .await
             .unwrap();
     }
@@ -783,7 +778,10 @@ async fn an_entry_remembers_what_became_of_it() {
         .await;
     assert_eq!(phone.status(dm).await, Some(Sending));
     let sent = phone.owed().await.remove(0);
-    assert_eq!(sent.1.message, message("dm_1", "alice").to_client_message());
+    assert_eq!(
+        Some(sent.1.message.clone()),
+        message("dm_1", "alice").to_client_message()
+    );
 
     phone.settle(&sent, "alice", Outcome::Sent).await;
     assert_eq!(phone.status(dm).await, Some(Sending));
@@ -910,7 +908,7 @@ async fn effects_survive_a_cancelled_caller() {
     )
     .unwrap();
     let write = db.write_tx(|ctx| {
-        ctx.push_effect(PostCommitEffect::DeliveryOwed);
+        ctx.push_effect(PostCommitEffect::DeliveryOwed(Lane::Devices));
         ctx.push_effect(PostCommitEffect::FriendsChanged);
         Ok(())
     });

@@ -21,6 +21,7 @@ use crate::redact::{RedactingLogger, redact};
 use crate::store::content_store;
 use crate::store::device_store;
 use crate::store::friend_store;
+use crate::store::outbox::{self, Lane};
 use crate::store::{DbHandle, EffectDispatcher, PostCommitEffect, identity_store};
 use crate::types::{
     AuthState, ConnectionState, ContentKind, ConversationItem, DeviceInfo, Friend, LinkRequest,
@@ -40,7 +41,6 @@ mod receive;
 mod session;
 
 pub(crate) use linking::LinkTicket;
-pub use media::AttachmentUpload;
 
 use delivery::Delivery;
 use interruptible::Interruptible;
@@ -247,9 +247,9 @@ impl ObscuraClient {
     }
 
     pub async fn register_push_token(&self, token: String) -> Result<(), ObscuraError> {
-        self.require_fresh_token().await?;
-        self.api
-            .register_push_token(&token, self.push_platform)
+        self.auth.require_credentials()?;
+        self.db
+            .write_tx(move |ctx| outbox::owe_push_token(ctx, &token))
             .await
     }
 
@@ -457,7 +457,7 @@ impl ObscuraClient {
                 queue(ListenerEvent::ContentReceived(kind));
             }
             PostCommitEffect::DeliveryChanged(kind) => queue(ListenerEvent::DeliveryChanged(kind)),
-            PostCommitEffect::DeliveryOwed => delivery_for_eff.wake(),
+            PostCommitEffect::DeliveryOwed(lane) => delivery_for_eff.wake(lane),
         });
         let db = DbHandle::open(
             config.database_path.as_deref(),
@@ -526,7 +526,8 @@ impl ObscuraClient {
                     before_connect,
                     Arc::new(move |st| {
                         if st == ConnectionState::Connected {
-                            delivery_for_gw.wake();
+                            delivery_for_gw.wake(Lane::Server);
+                            delivery_for_gw.wake(Lane::Devices);
                         }
                         listener_for_gw.on_connection_state_changed(st);
                     }),
@@ -663,9 +664,10 @@ impl ObscuraClient {
             }
             timer.abort();
         });
-        let delivery_job = delivery.spawn_worker(Arc::downgrade(&client));
+        let [device_job, server_job] = [Lane::Devices, Lane::Server]
+            .map(|lane| Arc::clone(&delivery).spawn_worker(lane, Arc::downgrade(&client)));
         *client.jobs.lock().unwrap_or_else(|p| p.into_inner()) =
-            vec![disp_job, recv_job, pk_job, delivery_job];
+            vec![disp_job, recv_job, pk_job, device_job, server_job];
 
         Ok(client)
     }

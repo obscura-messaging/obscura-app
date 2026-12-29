@@ -257,7 +257,7 @@ impl ObscuraClient {
         let end_res = self.auth.end(None, None);
         if self.auth.credentials().is_none() {
             self.gateway.disconnect();
-            self.delivery.pass.interrupt().await;
+            self.delivery.interrupt().await;
             self.prekey_sync.interrupt().await;
             let _ = self.session_task_mutex.lock().await;
             self.typing.clear();

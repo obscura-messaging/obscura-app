@@ -141,7 +141,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
     });
   }
 
-  /** Mirrors the core: one upload, then every pix and the story are stored and owed to their audience. */
+  /** Mirrors the core: every pix and the story are stored and owed to their audience. */
   sendCapture(capture: CaptureRequest): Promise<void> {
     return this.step('sendCapture', () => {
       for (const peerUserId of capture.recipientUserIds) {

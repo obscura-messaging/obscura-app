@@ -194,11 +194,12 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     init {
         instance = this
         ObscuraSession.bindEventSink(eventSink)
-        if (didSweepProcessedCache.compareAndSet(false, true)) {
-            val processedDir = File(reactApplicationContext.cacheDir, AppFiles.PROCESSED_DIR_NAME).absolutePath
+        // Captures and resized photos left by a process that died before sending or discarding them.
+        if (didSweepTempFiles.compareAndSet(false, true)) {
+            val tempDir = reactApplicationContext.cacheDir.absolutePath
             scope.launch(Dispatchers.IO) {
                 runCatching {
-                    uniffi.obscura_core.sweepProcessedCache(processedDir, 3600UL)
+                    uniffi.obscura_core.sweepTempFiles(tempDir, 3600UL)
                 }
             }
         }
@@ -206,7 +207,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
 
     companion object {
         @Volatile private var instance: ObscuraBridgeModule? = null
-        private val didSweepProcessedCache = AtomicBoolean(false)
+        private val didSweepTempFiles = AtomicBoolean(false)
         const val PUSH_PERMISSION_REQUEST_CODE = 42
         /**
          * Called from [MainActivity.onNewIntent] when a deep-link intent arrives

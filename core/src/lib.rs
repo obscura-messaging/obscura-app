@@ -50,10 +50,10 @@ pub use types::{
     TypingState,
 };
 
-/// Best-effort removal of orphaned regular files in `processed_dir` older than `max_age_secs`.
+/// Best-effort removal of orphaned regular files in `dir` older than `max_age_secs`.
 #[uniffi::export]
-pub fn sweep_processed_cache(processed_dir: String, max_age_secs: u64) {
-    crypto::attachment::sweep_processed_cache(std::path::Path::new(&processed_dir), max_age_secs);
+pub fn sweep_temp_files(dir: String, max_age_secs: u64) {
+    crypto::attachment::sweep_temp_files(std::path::Path::new(&dir), max_age_secs);
 }
 
 uniffi::setup_scaffolding!("obscura_core");
