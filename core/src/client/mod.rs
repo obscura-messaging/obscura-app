@@ -1,8 +1,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use rand::Rng;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
@@ -47,13 +46,16 @@ use delivery::Delivery;
 use interruptible::Interruptible;
 use linking::LinkCoordinator;
 
-const MESSAGE_RECEIVED_CAPACITY: usize = 100;
 const DEBUG_LOG_SIZE: usize = 200;
 
-/// Queued by an effect for the listener, which must not be called from inside the operation
-/// that caused it.
-enum EntryNotice {
-    Received(EntryModel),
+/// Queued by an effect for the platform, which must not be called from inside the operation that
+/// caused it. Notices carry no content, so one that is already waiting covers a repeat.
+#[derive(Clone, Copy, PartialEq)]
+enum Notice {
+    IdentityChanged,
+    FriendsChanged,
+    FriendRequestReceived,
+    MessageReceived(EntryModel),
     DeliveryChanged(EntryModel),
 }
 
@@ -75,8 +77,6 @@ pub struct ObscuraClient {
     prekey_sync: Interruptible,
     jobs: Mutex<Vec<JoinHandle<()>>>,
     prekey_sync_tx: mpsc::UnboundedSender<()>,
-    prekey_check_interval_ms: AtomicI64,
-    prekey_sync_spacing_ms: AtomicI64,
     processed_envelopes_tx: watch::Sender<u64>,
     last_processed_at_ms: AtomicI64,
     drain_mutex: AsyncMutex<()>,
@@ -427,56 +427,36 @@ impl ObscuraClient {
 
         let debug_log = Arc::new(Mutex::new(VecDeque::with_capacity(DEBUG_LOG_SIZE)));
         let delivery = Arc::new(Delivery::default());
-        let entry_queue = Arc::new(Mutex::new(VecDeque::with_capacity(
-            MESSAGE_RECEIVED_CAPACITY,
-        )));
-        let entry_notify = Arc::new(Notify::new());
+        let notices = Arc::new(Mutex::new(VecDeque::new()));
+        let notice_queued = Arc::new(Notify::new());
 
-        let debug_for_eff = Arc::clone(&debug_log);
-        let logger_for_eff = Arc::clone(&logger);
-        let listener_for_eff = Arc::clone(&listener);
-        let clock_for_eff = Arc::clone(&clock);
-        let queue_for_eff = Arc::clone(&entry_queue);
-        let notify_for_eff = Arc::clone(&entry_notify);
         let lifecycle = Arc::new(AppLifecycle::default());
         let lifecycle_for_eff = Arc::clone(&lifecycle);
         let delivery_for_eff = Arc::clone(&delivery);
-        let queue_notice = move |notice| {
-            let mut q = queue_for_eff.lock().unwrap_or_else(|p| p.into_inner());
-            if q.len() >= MESSAGE_RECEIVED_CAPACITY {
-                q.pop_front();
+        let notices_for_eff = Arc::clone(&notices);
+        let queued_for_eff = Arc::clone(&notice_queued);
+        let queue = move |notice| {
+            let mut waiting = notices_for_eff.lock().unwrap_or_else(|p| p.into_inner());
+            if !waiting.contains(&notice) {
+                waiting.push_back(notice);
             }
-            q.push_back(notice);
-            drop(q);
-            notify_for_eff.notify_one();
+            drop(waiting);
+            queued_for_eff.notify_one();
         };
         let dispatcher: EffectDispatcher = Arc::new(move |effect| match effect {
-            PostCommitEffect::IdentityChanged(_) => {
-                append_log(
-                    &debug_for_eff,
-                    &logger_for_eff,
-                    (clock_for_eff)(),
-                    "IDENTITY changed for a peer; sessions with its devices dropped",
-                );
-                logger_for_eff.identity_changed();
-                listener_for_eff.on_identity_changed();
-            }
-            PostCommitEffect::FriendsChanged => {
-                listener_for_eff.on_friends_changed();
-            }
+            PostCommitEffect::IdentityChanged(_) => queue(Notice::IdentityChanged),
+            PostCommitEffect::FriendsChanged => queue(Notice::FriendsChanged),
             PostCommitEffect::FriendRequestReceived => {
                 lifecycle_for_eff.update(|lc| lc.observe(GenericNotice::NewFriendRequest));
-                listener_for_eff.on_friend_request_received();
+                queue(Notice::FriendRequestReceived);
             }
             PostCommitEffect::EntryInboxed(model) => {
                 if let Some(notice) = GenericNotice::for_entry(model) {
                     lifecycle_for_eff.update(|lc| lc.observe(notice));
                 }
-                queue_notice(EntryNotice::Received(model));
+                queue(Notice::MessageReceived(model));
             }
-            PostCommitEffect::DeliveryChanged(model) => {
-                queue_notice(EntryNotice::DeliveryChanged(model));
-            }
+            PostCommitEffect::DeliveryChanged(model) => queue(Notice::DeliveryChanged(model)),
             PostCommitEffect::DeliveryOwed => delivery_for_eff.wake(),
         });
         let db = DbHandle::open(
@@ -604,8 +584,6 @@ impl ObscuraClient {
             prekey_sync: Interruptible::default(),
             jobs: Mutex::default(),
             prekey_sync_tx,
-            prekey_check_interval_ms: AtomicI64::new(prekeys::CHECK_INTERVAL_MS as i64),
-            prekey_sync_spacing_ms: AtomicI64::new(prekeys::SYNC_SPACING_MS as i64),
             processed_envelopes_tx,
             last_processed_at_ms: AtomicI64::new(0),
             drain_mutex: AsyncMutex::new(()),
@@ -616,23 +594,38 @@ impl ObscuraClient {
             shutdown_token: CancellationToken::new(),
         });
 
-        let queue_for_disp = Arc::clone(&entry_queue);
-        let notify_for_disp = Arc::clone(&entry_notify);
         let listener_for_disp = Arc::clone(&listener);
+        let logger_for_disp = Arc::clone(&client.logger);
+        let debug_for_disp = Arc::clone(&client.debug_log);
+        let clock_for_disp = Arc::clone(&client.clock);
         let disp_job = crate::runtime::spawn(async move {
             loop {
-                let next = {
-                    let mut q = queue_for_disp.lock().unwrap_or_else(|p| p.into_inner());
-                    q.pop_front()
-                };
+                let next = notices
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .pop_front();
                 match next {
-                    Some(EntryNotice::Received(model)) => {
+                    Some(Notice::IdentityChanged) => {
+                        append_log(
+                            &debug_for_disp,
+                            &logger_for_disp,
+                            (clock_for_disp)(),
+                            "IDENTITY changed for a peer; sessions with its devices dropped",
+                        );
+                        logger_for_disp.identity_changed();
+                        listener_for_disp.on_identity_changed();
+                    }
+                    Some(Notice::FriendsChanged) => listener_for_disp.on_friends_changed(),
+                    Some(Notice::FriendRequestReceived) => {
+                        listener_for_disp.on_friend_request_received();
+                    }
+                    Some(Notice::MessageReceived(model)) => {
                         listener_for_disp.on_message_received(model);
                     }
-                    Some(EntryNotice::DeliveryChanged(model)) => {
+                    Some(Notice::DeliveryChanged(model)) => {
                         listener_for_disp.on_delivery_changed(model);
                     }
-                    None => notify_for_disp.notified().await,
+                    None => notice_queued.notified().await,
                 }
             }
         });
@@ -652,12 +645,7 @@ impl ObscuraClient {
         let pk_job = crate::runtime::spawn(async move {
             let timer = crate::runtime::spawn(async move {
                 loop {
-                    let Some(c) = weak_for_pk_timer.upgrade() else {
-                        break;
-                    };
-                    let interval = c.prekey_check_interval_ms.load(Ordering::SeqCst).max(1) as u64;
-                    drop(c);
-                    tokio::time::sleep(Duration::from_millis(interval)).await;
+                    tokio::time::sleep(prekeys::CHECK_INTERVAL).await;
                     let Some(c) = weak_for_pk_timer.upgrade() else {
                         break;
                     };
@@ -673,9 +661,8 @@ impl ObscuraClient {
                     continue;
                 }
                 c.sync_prekeys().await;
-                let spacing = c.prekey_sync_spacing_ms.load(Ordering::SeqCst).max(1) as u64;
                 drop(c);
-                tokio::time::sleep(Duration::from_millis(spacing)).await;
+                tokio::time::sleep(prekeys::SYNC_SPACING).await;
             }
             timer.abort();
         });

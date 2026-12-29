@@ -44,10 +44,10 @@ pub use session_manager::{
     AccountStorageHost, SessionManager, SessionManagerConfig, SessionManagerListener,
 };
 pub use types::{
-    AttachmentRef, AuthState, ConnectionState, ConversationContent, ConversationItem,
-    DeliveryStatus, DeviceInfo, EntryModel, Friend, FriendIdentity, FriendStatus,
-    IdentityVerification, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
-    PushPlatform, StoryItem, TypingState,
+    AuthState, ConnectionState, ConversationContent, ConversationItem, DeliveryStatus, DeviceInfo,
+    EntryModel, Friend, FriendIdentity, FriendStatus, IdentityVerification, LinkRequest,
+    LoginScenario, MediaType, ObscuraClientConfig, ProfileItem, PushPlatform, StoryItem,
+    TypingState,
 };
 
 /// Best-effort removal of orphaned regular files in `processed_dir` older than `max_age_secs`.

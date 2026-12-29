@@ -6,8 +6,8 @@ use std::time::Duration;
 use obscura_core::error::ObscuraError;
 use obscura_core::network::transport::{HttpResponse, SessionStorage};
 use obscura_core::types::{
-    AttachmentRef, AuthState, ConnectionState, ConversationContent, EntryModel, FriendIdentity,
-    FriendStatus, IdentityVerification, LoginScenario, MediaType,
+    AuthState, ConnectionState, ConversationContent, EntryModel, FriendIdentity, FriendStatus,
+    IdentityVerification, LoginScenario, MediaType,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
 use obscura_core::{GenericNotice, ObscuraClient, PushDrainOutcome};
@@ -524,17 +524,10 @@ async fn pix_attachments_encrypt_upload_download_and_cache() {
 
     let bob_msgs = bob.client.get_messages().await.unwrap();
     assert_eq!(bob_msgs.len(), 1);
-    let pix_att_id = match &bob_msgs[0].content {
-        ConversationContent::Pix { attachment, .. } => attachment.id.clone(),
-        _ => panic!("expected Pix"),
-    };
     assert_eq!(
         bob_msgs[0].content,
         ConversationContent::Pix {
-            attachment: AttachmentRef {
-                id: pix_att_id,
-                media_type: MediaType::Photo,
-            },
+            media_type: MediaType::Photo,
             caption: Some("Look at this".to_owned()),
             caption_meta: Some("{\"y\":0.5}".to_owned()),
             display_duration: 7,

@@ -64,10 +64,7 @@ function pixItem(
     sentAt,
     viewedAt,
     delivery: null,
-    attachment: {
-      id: 'att_1',
-      mediaType: 'photo',
-    },
+    mediaType: 'photo',
     caption,
     captionMeta: null,
     displayDuration: 5,
@@ -164,7 +161,7 @@ describe('chatTimeline', () => {
       status: 'received_new',
     });
     expect('caption' in item).toBe(false);
-    expect('attachment' in item).toBe(false);
+    expect('mediaType' in item).toBe(false);
   });
 });
 

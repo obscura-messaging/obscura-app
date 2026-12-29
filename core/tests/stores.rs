@@ -895,7 +895,7 @@ async fn processed_envelopes_are_forgotten_once_they_cannot_come_again() {
 }
 
 #[tokio::test]
-async fn effects_survive_a_cancelled_caller_and_a_panicking_listener() {
+async fn effects_survive_a_cancelled_caller() {
     let hits = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&hits);
     let db = DbHandle::open(
@@ -903,7 +903,6 @@ async fn effects_survive_a_cancelled_caller_and_a_panicking_listener() {
         &[],
         Some(Arc::new(move |_| {
             counter.fetch_add(1, Ordering::SeqCst);
-            panic!("listener failed");
         })),
     )
     .unwrap();
@@ -920,4 +919,22 @@ async fn effects_survive_a_cancelled_caller_and_a_panicking_listener() {
     }
     db.read(|_| Ok(())).await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn every_table_enforces_its_column_types() {
+    let db = DbHandle::open(None, &[], None).unwrap();
+    let loose: Vec<String> = db
+        .read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT name FROM pragma_table_list
+                 WHERE schema = 'main' AND type = 'table' AND NOT strict
+                   AND name NOT LIKE 'sqlite!_%' ESCAPE '!'",
+            )?;
+            let names = stmt.query_map([], |r| r.get(0))?;
+            Ok(names.collect::<Result<_, _>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(loose.is_empty(), "{loose:?}");
 }

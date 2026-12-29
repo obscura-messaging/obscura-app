@@ -285,7 +285,7 @@ impl StoredEntry {
                 peer_user_id,
                 viewed_at,
                 ConversationContent::Pix {
-                    attachment: attachment.as_ref(),
+                    media_type: attachment.media_type,
                     caption,
                     caption_meta,
                     display_duration,
@@ -318,7 +318,7 @@ impl StoredEntry {
             author_user_id: self.entry.author_user_id,
             sent_at: self.entry.sent_at,
             content,
-            attachment: attachment.as_ref().map(StoredAttachment::as_ref),
+            media_type: attachment.map(|a| a.media_type),
             caption_meta,
             delivery: self.delivery,
         })

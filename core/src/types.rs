@@ -100,18 +100,6 @@ pub enum EntryModel {
     Profile,
 }
 
-impl EntryModel {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            EntryModel::DirectMessage => "directMessage",
-            EntryModel::Pix => "pix",
-            EntryModel::Seen => "seen",
-            EntryModel::Story => "story",
-            EntryModel::Profile => "profile",
-        }
-    }
-}
-
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FriendStatus {
     PendingSent,
@@ -212,12 +200,6 @@ pub struct DeviceInfo {
     pub is_this_device: bool,
 }
 
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentRef {
-    pub id: String,
-    pub media_type: MediaType,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredAttachment {
     pub id: String,
@@ -227,13 +209,6 @@ pub struct StoredAttachment {
 }
 
 impl StoredAttachment {
-    pub fn as_ref(&self) -> AttachmentRef {
-        AttachmentRef {
-            id: self.id.clone(),
-            media_type: self.media_type,
-        }
-    }
-
     pub fn to_proto(&self) -> client::AttachmentPointer {
         client::AttachmentPointer {
             id: self.id.clone(),
@@ -263,7 +238,7 @@ pub enum ConversationContent {
         text: String,
     },
     Pix {
-        attachment: AttachmentRef,
+        media_type: MediaType,
         caption: Option<String>,
         caption_meta: Option<String>,
         display_duration: i32,
@@ -313,7 +288,8 @@ pub struct StoryItem {
     pub author_user_id: String,
     pub sent_at: i64,
     pub content: String,
-    pub attachment: Option<AttachmentRef>,
+    /// `None` for a story without an attachment.
+    pub media_type: Option<MediaType>,
     pub caption_meta: Option<String>,
     /// `None` for a story this device did not send, or that had no friends to go to.
     pub delivery: Option<DeliveryStatus>,

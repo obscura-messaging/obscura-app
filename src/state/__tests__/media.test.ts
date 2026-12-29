@@ -54,7 +54,7 @@ describe('sendCapture', () => {
         caption: 'hi',
         displayDuration: 3,
         captionMeta: null,
-        attachment: expect.objectContaining({ mediaType: 'photo' }),
+        mediaType: 'photo',
       }),
       expect.objectContaining({
         kind: 'pix',
@@ -62,7 +62,7 @@ describe('sendCapture', () => {
         caption: 'hi',
         displayDuration: 3,
         captionMeta: null,
-        attachment: expect.objectContaining({ mediaType: 'photo' }),
+        mediaType: 'photo',
       }),
     ]);
     expect(await Obscura.getStories()).toEqual([expect.objectContaining({ content: 'hi' })]);

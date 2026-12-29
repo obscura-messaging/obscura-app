@@ -170,7 +170,7 @@ describe('Scenario 3: incoming pix viewed locally', () => {
       id: 'pix_in_1',
       peerUserId: BOB.userId,
       authorUserId: BOB.userId,
-      attachment: { id: 'att_1', mediaType: 'photo' },
+      mediaType: 'photo',
       caption: 'look!',
       displayDuration: 5,
     });

@@ -643,16 +643,9 @@ extension ObscuraBridge {
         return id
     }
 
-    static func attachmentDict(_ att: AttachmentRef) -> [String: Any] {
-        [
-            "id": att.id,
-            "mediaType": att.mediaType.jsValue,
-        ]
-    }
-
     static func conversationItemDict(_ item: ConversationItem) -> [String: Any] {
         switch item.content {
-        case let .pix(attachment, caption, captionMeta, displayDuration):
+        case let .pix(mediaType, caption, captionMeta, displayDuration):
             return [
                 "id": String(item.id),
                 "peerUserId": item.peerUserId,
@@ -661,8 +654,7 @@ extension ObscuraBridge {
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
                 "delivery": item.delivery?.jsValue as Any,
-                "content": "",
-                "attachment": attachmentDict(attachment),
+                "mediaType": mediaType.jsValue,
                 "caption": caption as Any,
                 "captionMeta": captionMeta as Any,
                 "displayDuration": displayDuration,
@@ -687,7 +679,7 @@ extension ObscuraBridge {
             "authorUserId": item.authorUserId,
             "sentAt": Double(item.sentAt),
             "content": item.content,
-            "attachment": item.attachment.map(attachmentDict) as Any,
+            "mediaType": item.mediaType?.jsValue as Any,
             "captionMeta": item.captionMeta as Any,
             "delivery": item.delivery?.jsValue as Any,
         ]
@@ -696,7 +688,6 @@ extension ObscuraBridge {
     static func profileItemDict(_ item: ProfileItem) -> [String: Any] {
         [
             "userId": item.userId,
-            "authorDeviceId": item.authorDeviceId,
             "updatedAt": Double(item.updatedAt),
             "displayName": item.displayName,
             "bio": item.bio,

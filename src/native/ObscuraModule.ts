@@ -3,7 +3,7 @@ import { parseCaptionMeta, type CaptionMeta } from '../domain/caption';
 import type { ConversationItem, DeliveryStatus, DirectMessageItem, PixItem } from '../domain/chats';
 import type { DeviceInfo } from '../domain/devices';
 import type { Friend, FriendIdentity, IdentityVerification, ProfileItem } from '../domain/friends';
-import type { MediaAttachment, MediaType, StoryItem } from '../domain/viewer';
+import type { MediaType, StoryItem } from '../domain/viewer';
 
 export type {
   CaptionMeta,
@@ -13,7 +13,6 @@ export type {
   Friend,
   FriendIdentity,
   IdentityVerification,
-  MediaAttachment,
   MediaType,
   PixItem,
   ProfileItem,
@@ -24,12 +23,6 @@ export interface ResizedImage {
   path: string;
   width: number;
   height: number;
-}
-
-/** An attachment as the core describes it. Its key material stays native; download it by entry id. */
-export interface RawAttachment {
-  id: string;
-  mediaType: string;
 }
 
 /** One capture, uploaded once and sent to each recipient and optionally the story. */
@@ -66,7 +59,7 @@ export interface RawPixItem {
   sentAt: number;
   viewedAt: number | null;
   delivery: DeliveryStatus | null;
-  attachment: RawAttachment;
+  mediaType: string;
   caption: string | null;
   captionMeta: string | null;
   displayDuration: number;
@@ -79,7 +72,8 @@ export interface RawStoryItem {
   authorUserId: string;
   sentAt: number;
   content: string;
-  attachment?: RawAttachment | null;
+  /** `null` for a story without an attachment. */
+  mediaType: string | null;
   captionMeta: string | null;
   delivery: DeliveryStatus | null;
 }
@@ -190,15 +184,11 @@ export interface ObscuraClient extends Omit<ObscuraBridge, 'getMessages' | 'getS
   getStories(): Promise<StoryItem[]>;
 }
 
-function normalizeMediaType(mediaType: string | null | undefined): MediaType {
+function normalizeMediaType(mediaType: string): MediaType {
   if (mediaType === 'photo' || mediaType === 'video') {
     return mediaType;
   }
-  throw new Error(`Invalid media type: ${String(mediaType)}`);
-}
-
-function normalizeAttachment(raw: RawAttachment): MediaAttachment {
-  return { id: raw.id, mediaType: normalizeMediaType(raw.mediaType) };
+  throw new Error(`Invalid media type: ${mediaType}`);
 }
 
 function toConversationItem(raw: RawConversationItem): ConversationItem {
@@ -222,7 +212,7 @@ function toConversationItem(raw: RawConversationItem): ConversationItem {
     sentAt: raw.sentAt,
     viewedAt: raw.viewedAt,
     delivery: raw.delivery,
-    attachment: normalizeAttachment(raw.attachment),
+    mediaType: normalizeMediaType(raw.mediaType),
     caption: raw.caption,
     captionMeta: parseCaptionMeta(raw.captionMeta),
     displayDuration: raw.displayDuration,
@@ -235,7 +225,7 @@ function toStoryItem(raw: RawStoryItem): StoryItem {
     authorUserId: raw.authorUserId,
     sentAt: raw.sentAt,
     content: raw.content,
-    attachment: raw.attachment ? normalizeAttachment(raw.attachment) : null,
+    mediaType: raw.mediaType === null ? null : normalizeMediaType(raw.mediaType),
     captionMeta: parseCaptionMeta(raw.captionMeta),
     delivery: raw.delivery,
   };

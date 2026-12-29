@@ -108,13 +108,3 @@ pub fn devices_of(conn: &Connection, user_id: &str) -> Result<Vec<String>, Obscu
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(ObscuraError::from)
 }
-
-pub fn user_of(conn: &Connection, device_id: &str) -> Result<Option<String>, ObscuraError> {
-    conn.query_row(
-        "SELECT user_id FROM devices WHERE device_id = ?1",
-        params![device_id],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(ObscuraError::from)
-}

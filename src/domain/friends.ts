@@ -57,7 +57,6 @@ export function displayNameFor(
 
 export interface ProfileItem {
   userId: string;
-  authorDeviceId: string;
   updatedAt: number;
   displayName: string;
   bio: string;

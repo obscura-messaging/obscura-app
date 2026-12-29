@@ -1,5 +1,4 @@
-use crate::proto::client::{self, client_message::Payload};
-use crate::types::{Friend, TypingState};
+use crate::proto::client::client_message::Payload;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadDisposition {
@@ -54,20 +53,4 @@ pub fn kind(payload: Option<&Payload>) -> &'static str {
         Some(Payload::Profile(_)) => "PROFILE",
         None => "UNKNOWN",
     }
-}
-
-pub fn decode_typing_state(raw: i32) -> Option<TypingState> {
-    TypingState::from_proto(raw)
-}
-
-pub fn encode_typing_state(state: TypingState) -> i32 {
-    state.to_proto()
-}
-
-pub fn encode_friend(friend: &Friend) -> client::FriendRecord {
-    friend.to_proto()
-}
-
-pub fn decode_friend(record: &client::FriendRecord) -> Option<Friend> {
-    Friend::from_proto(record)
 }

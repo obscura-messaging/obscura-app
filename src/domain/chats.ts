@@ -1,8 +1,8 @@
 import type { CaptionMeta } from './caption';
 import type { Friend } from './friends';
-import type { MediaAttachment, MediaType } from './viewer';
+import type { MediaType } from './viewer';
 
-export type { MediaAttachment, MediaType };
+export type { MediaType };
 
 /**
  * What became of an entry this device sent: still on its way, accepted by the server, or neither
@@ -30,7 +30,7 @@ export interface PixItem {
   sentAt: number;
   viewedAt: number | null;
   delivery: DeliveryStatus | null;
-  attachment: MediaAttachment;
+  mediaType: MediaType;
   caption: string | null;
   captionMeta: CaptionMeta | null;
   displayDuration: number;

@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,6 +91,7 @@ pub enum PostCommitEffect {
     DeliveryOwed,
 }
 
+/// Runs on the database thread, so it must neither block nor call into the platform.
 pub type EffectDispatcher = Arc<dyn Fn(PostCommitEffect) + Send + Sync>;
 
 pub struct DbContext<'a> {
@@ -265,11 +265,8 @@ impl DbHandle {
                     done.map(|(val, effects)| {
                         // Here rather than in the caller, which may be cancelled, and before
                         // anyone can read what was committed.
-                        for effect in effects {
-                            if let Some(dispatch) = &dispatcher {
-                                // A listener that panics must not end the database thread.
-                                let _ = catch_unwind(AssertUnwindSafe(|| dispatch(effect)));
-                            }
+                        if let Some(dispatch) = dispatcher {
+                            effects.into_iter().for_each(|effect| dispatch(effect));
                         }
                         val
                     })
@@ -470,23 +467,23 @@ CREATE TABLE IF NOT EXISTS friends (
     user_id TEXT NOT NULL PRIMARY KEY,
     username TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('pending_sent', 'pending_received', 'accepted'))
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS friend_list_version (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS device_identity (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     device_id TEXT NOT NULL,
     primary_device_id TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS devices (
     device_id TEXT NOT NULL PRIMARY KEY,
     user_id TEXT NOT NULL
-);
+) STRICT;
 
 CREATE INDEX IF NOT EXISTS devices_user_id ON devices(user_id);
 
@@ -494,49 +491,49 @@ CREATE TABLE IF NOT EXISTS signal_local_identity (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     key_pair BLOB NOT NULL,
     registration_id INTEGER NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_identities (
     user_id TEXT NOT NULL PRIMARY KEY,
     identity_key BLOB NOT NULL
-);
+) STRICT;
 
 -- The identity key a friend was verified against. A row's key differing from the friend's
 -- current key in signal_identities is what makes them ChangedSinceVerified.
 CREATE TABLE IF NOT EXISTS verified_identities (
     user_id TEXT NOT NULL PRIMARY KEY,
     identity_key BLOB NOT NULL
-);
+) STRICT;
 
 -- Identity changes the user has not acknowledged yet.
 CREATE TABLE IF NOT EXISTS identity_change_notices (
     user_id TEXT NOT NULL PRIMARY KEY
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_prekeys (
     id INTEGER NOT NULL PRIMARY KEY,
     record BLOB NOT NULL,
     stale_at INTEGER NOT NULL DEFAULT 0
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_signed_prekeys (
     id INTEGER NOT NULL PRIMARY KEY,
     record BLOB NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_kyber_prekeys (
     id INTEGER NOT NULL PRIMARY KEY,
     record BLOB NOT NULL,
     last_resort INTEGER NOT NULL,
     stale_at INTEGER NOT NULL DEFAULT 0
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_last_resort_key_uses (
     kyber_id INTEGER NOT NULL,
     signed_id INTEGER NOT NULL,
     base_key BLOB NOT NULL,
     PRIMARY KEY (kyber_id, signed_id, base_key)
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_prekey_state (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
@@ -547,12 +544,12 @@ CREATE TABLE IF NOT EXISTS signal_prekey_state (
     active_last_resort_id INTEGER NOT NULL,
     rotated_at INTEGER NOT NULL,
     synced_at INTEGER NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS signal_sessions (
     device_id TEXT NOT NULL PRIMARY KEY REFERENCES devices(device_id) ON DELETE CASCADE,
     record BLOB NOT NULL
-);
+) STRICT;
 
 -- Kept until the server has dropped its own copy and can no longer deliver it again.
 CREATE TABLE IF NOT EXISTS processed_envelopes (

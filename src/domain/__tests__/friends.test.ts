@@ -61,10 +61,10 @@ describe('displayNameFor', () => {
 describe('friendProfileEntries', () => {
   it('projects friend profiles only for accepted friends, never self or strangers', () => {
     const profiles: ProfileItem[] = [
-      { userId: ME, authorDeviceId: 'd', updatedAt: 1, displayName: 'Me', bio: '' },
-      { userId: BOB.userId, authorDeviceId: 'd', updatedAt: 1, displayName: 'Bobby', bio: 'hi' },
-      { userId: DAVE.userId, authorDeviceId: 'd', updatedAt: 1, displayName: 'Dave', bio: '' },
-      { userId: 'uStranger', authorDeviceId: 'd', updatedAt: 1, displayName: 'Who', bio: '' },
+      { userId: ME, updatedAt: 1, displayName: 'Me', bio: '' },
+      { userId: BOB.userId, updatedAt: 1, displayName: 'Bobby', bio: 'hi' },
+      { userId: DAVE.userId, updatedAt: 1, displayName: 'Dave', bio: '' },
+      { userId: 'uStranger', updatedAt: 1, displayName: 'Who', bio: '' },
     ];
 
     expect(friendProfileEntries(profiles, identity)).toEqual([{ entry: profiles[1], name: 'bob' }]);

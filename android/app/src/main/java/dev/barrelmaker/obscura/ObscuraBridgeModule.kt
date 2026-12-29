@@ -8,7 +8,6 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
-import uniffi.obscura_core.AttachmentRef
 import uniffi.obscura_core.AuthState
 import uniffi.obscura_core.ConnectionState
 import uniffi.obscura_core.ConversationContent
@@ -933,12 +932,6 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun attachmentToMap(att: AttachmentRef): WritableMap =
-        Arguments.createMap().apply {
-            putString("id", att.id)
-            putString("mediaType", att.mediaType.toJsString())
-        }
-
     private fun messageToMap(m: ConversationItem): WritableMap =
         Arguments.createMap().apply {
             putString("id", m.id.toString())
@@ -955,7 +948,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
                 }
                 is ConversationContent.Pix -> {
                     putString("kind", "pix")
-                    putMap("attachment", attachmentToMap(c.attachment))
+                    putString("mediaType", c.mediaType.toJsString())
                     putString("caption", c.caption)
                     putString("captionMeta", c.captionMeta)
                     putInt("displayDuration", c.displayDuration)
@@ -971,14 +964,12 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             putString("content", s.content)
             putString("captionMeta", s.captionMeta)
             putString("delivery", s.delivery?.toJsString())
-            val att = s.attachment
-            if (att != null) putMap("attachment", attachmentToMap(att)) else putNull("attachment")
+            putString("mediaType", s.mediaType?.toJsString())
         }
 
     private fun profileToMap(p: ProfileItem): WritableMap =
         Arguments.createMap().apply {
             putString("userId", p.userId)
-            putString("authorDeviceId", p.authorDeviceId)
             putDouble("updatedAt", p.updatedAt.toDouble())
             putString("displayName", p.displayName)
             putString("bio", p.bio)

@@ -61,11 +61,11 @@ fn wire_conformance_vectors() {
             ),
             _ => panic!("unexpected typingState vector: {wire_str} / {app_str}"),
         };
-        assert_eq!(codec::decode_typing_state(wire_val), Some(expected_app));
-        assert_eq!(codec::encode_typing_state(expected_app), wire_val);
+        assert_eq!(TypingState::from_proto(wire_val), Some(expected_app));
+        assert_eq!(expected_app.to_proto(), wire_val);
     }
-    assert_eq!(codec::decode_typing_state(0), None);
-    assert_eq!(codec::decode_typing_state(999), None);
+    assert_eq!(TypingState::from_proto(0), None);
+    assert_eq!(TypingState::from_proto(999), None);
 
     for item in v["mediaTypes"].as_array().unwrap() {
         let wire_str = item["wire"].as_str().unwrap();
@@ -145,7 +145,7 @@ fn wire_conformance_vectors() {
     }
 
     assert!(
-        codec::decode_friend(&FriendRecord {
+        Friend::from_proto(&FriendRecord {
             user_id: "019f025a-0000-7de6-84b6-000000000002".to_owned(),
             username: "alice".to_owned(),
             status: 999,
@@ -153,7 +153,7 @@ fn wire_conformance_vectors() {
         .is_none()
     );
     assert!(
-        codec::decode_friend(&FriendRecord {
+        Friend::from_proto(&FriendRecord {
             user_id: "   ".to_owned(),
             username: "alice".to_owned(),
             status: obscura_core::proto::client::FriendStatus::Accepted as i32,
@@ -261,7 +261,7 @@ fn link_conformance_vectors() {
         let decoded_friends: Vec<Friend> = bundle
             .friends
             .iter()
-            .map(|r| codec::decode_friend(r).unwrap())
+            .map(|r| Friend::from_proto(r).unwrap())
             .collect();
         assert_eq!(decoded_friends, expected_friends);
 
@@ -300,7 +300,7 @@ fn link_conformance_vectors() {
             primary_device_id: expected["primaryDeviceId"].as_str().unwrap().to_owned(),
             username: expected["username"].as_str().unwrap().to_owned(),
             friend_list_version: expected["friendListVersion"].as_u64().unwrap(),
-            friends: expected_friends.iter().map(codec::encode_friend).collect(),
+            friends: expected_friends.iter().map(Friend::to_proto).collect(),
             history: own_history,
         };
         assert_eq!(bundle, own_bundle);

@@ -16,7 +16,6 @@ import type {
   LoginScenario,
   ObscuraBridge,
   ProfileItem,
-  RawAttachment,
   RawConversationItem,
   RawDirectMessageItem,
   RawPixItem,
@@ -145,7 +144,6 @@ export class FakeObscuraBridge implements ObscuraBridge {
   /** Mirrors the core: one upload, then every pix and the story are stored and owed to their audience. */
   sendCapture(capture: CaptureRequest): Promise<void> {
     return this.step('sendCapture', () => {
-      const attachment: RawAttachment = { id: `att_${++this.seq}`, mediaType: capture.mediaType };
       for (const peerUserId of capture.recipientUserIds) {
         const sentAt = ++this.seq;
         this.messages.push({
@@ -156,7 +154,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
           sentAt,
           viewedAt: null,
           delivery: this.unreachable.has(peerUserId) ? 'sending' : 'sent',
-          attachment,
+          mediaType: capture.mediaType,
           caption: capture.caption,
           captionMeta: capture.captionMeta,
           displayDuration: capture.displayDuration,
@@ -169,7 +167,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
           authorUserId: this.userId,
           sentAt,
           content: capture.caption,
-          attachment,
+          mediaType: capture.mediaType,
           captionMeta: capture.captionMeta,
           delivery: this.storyOwed() ? 'sending' : 'sent',
         });
@@ -193,7 +191,6 @@ export class FakeObscuraBridge implements ObscuraBridge {
     return this.step('updateProfile', () => {
       const profile: ProfileItem = {
         userId: this.userId,
-        authorDeviceId: this.deviceId,
         updatedAt: ++this.seq,
         displayName,
         bio,
@@ -571,7 +568,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       authorUserId?: string;
       sentAt?: number;
       viewedAt?: number | null;
-      attachment?: RawAttachment;
+      mediaType?: string;
       caption?: string | null;
       captionMeta?: CaptionMeta | string | null;
       displayDuration?: number;
@@ -587,7 +584,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       sentAt,
       viewedAt: input.viewedAt ?? null,
       delivery: null,
-      attachment: input.attachment ?? { id: 'att_1', mediaType: 'photo' },
+      mediaType: input.mediaType ?? 'photo',
       caption: input.caption ?? null,
       captionMeta:
         typeof input.captionMeta === 'object' && input.captionMeta !== null
@@ -616,7 +613,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       authorUserId?: string;
       sentAt?: number;
       content?: string;
-      attachment?: RawAttachment | null;
+      mediaType?: string | null;
       captionMeta?: CaptionMeta | string | null;
     } = {},
   ): RawStoryItem {
@@ -626,7 +623,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       authorUserId: input.authorUserId ?? 'user_peer',
       sentAt,
       content: input.content ?? '',
-      attachment: input.attachment,
+      mediaType: input.mediaType ?? null,
       captionMeta:
         typeof input.captionMeta === 'object' && input.captionMeta !== null
           ? serializeCaptionMeta(input.captionMeta)
@@ -640,14 +637,12 @@ export class FakeObscuraBridge implements ObscuraBridge {
 
   __deliverProfile(input: {
     userId: string;
-    authorDeviceId?: string;
     updatedAt?: number;
     displayName: string;
     bio?: string;
   }): ProfileItem {
     const profile: ProfileItem = {
       userId: input.userId,
-      authorDeviceId: input.authorDeviceId ?? 'device_peer',
       updatedAt: input.updatedAt ?? ++this.seq,
       displayName: input.displayName,
       bio: input.bio ?? '',
