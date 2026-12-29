@@ -6,14 +6,14 @@ use crate::error::ObscuraError;
 use crate::store::outbox::{self, DELIVERY_STATUS};
 use crate::store::parsed;
 use crate::types::{
-    ConversationItem, DeliveryStatus, EntryModel, MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem,
+    ContentKind, ConversationItem, DeliveryStatus, MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem,
     StoredAttachment, StoryItem,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepOutcome {
-    pub purged_media_refs: Vec<String>,
-    pub touched_models: Vec<EntryModel>,
+    pub media_to_purge: Vec<String>,
+    pub touched_kinds: Vec<ContentKind>,
     pub should_checkpoint: bool,
 }
 
@@ -110,7 +110,7 @@ pub fn insert_entry(conn: &Connection, entry: &Entry) -> Result<Option<i64>, Obs
 }
 
 /// Conversation entries still live at `now_ms`, oldest first.
-pub fn get_conversations(
+pub fn get_conversation_items(
     conn: &Connection,
     now_ms: i64,
 ) -> Result<Vec<ConversationItem>, ObscuraError> {
@@ -281,7 +281,7 @@ pub fn sweep_expired_in_tx(conn: &Connection, now: i64) -> Result<SweepOutcome, 
         .prepare("DELETE FROM entries WHERE expires_at <= ?1 RETURNING kind")?
         .query_map(params![now], |r| parsed(r, "kind", EntryKind::parse))?
         .collect::<Result<_, _>>()?;
-    let receipts_expired = outbox::remove_expired(conn, now)?;
+    let receipts_expired = outbox::remove_expired_receipts(conn, now)?;
 
     let retained_since = now - MAX_EPHEMERAL_AGE_MS;
     let tombstones_dropped = conn.execute(
@@ -293,7 +293,7 @@ pub fn sweep_expired_in_tx(conn: &Connection, now: i64) -> Result<SweepOutcome, 
         params![retained_since],
     )?;
 
-    let purged_media_refs: Vec<String> = conn
+    let media_to_purge: Vec<String> = conn
         .prepare("SELECT media_ref FROM pending_media_purges ORDER BY media_ref")?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
@@ -302,13 +302,13 @@ pub fn sweep_expired_in_tx(conn: &Connection, now: i64) -> Result<SweepOutcome, 
         should_checkpoint: !erased.is_empty()
             || receipts_expired > 0
             || tombstones_dropped > 0
-            || !purged_media_refs.is_empty(),
-        touched_models: EntryKind::ALL
+            || !media_to_purge.is_empty(),
+        touched_kinds: EntryKind::ALL
             .into_iter()
             .filter(|kind| erased.contains(kind))
-            .map(EntryKind::model)
+            .map(EntryKind::content_kind)
             .collect(),
-        purged_media_refs,
+        media_to_purge,
     })
 }
 

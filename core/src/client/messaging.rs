@@ -6,7 +6,7 @@ use crate::error::ObscuraError;
 use crate::proto::client::{ClientMessage, TypingSignal, client_message::Payload};
 use crate::store::outbox::{self, Fact};
 use crate::store::{DbContext, content_store, friend_store};
-use crate::types::{EntryModel, MediaType, ProfileItem, TypingState};
+use crate::types::{ContentKind, MediaType, ProfileItem, TypingState};
 
 use super::{ObscuraClient, generate_wire_id};
 
@@ -141,7 +141,7 @@ impl ObscuraClient {
             .await
     }
 
-    pub async fn sweep_expired_at(&self, now: i64) -> Result<Vec<EntryModel>, ObscuraError> {
+    pub async fn sweep_expired_at(&self, now: i64) -> Result<Vec<ContentKind>, ObscuraError> {
         let outcome = self
             .db
             .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx.conn, now))
@@ -149,7 +149,7 @@ impl ObscuraClient {
         if outcome.should_checkpoint {
             self.db.truncate_wal().await?;
         }
-        for media_ref in &outcome.purged_media_refs {
+        for media_ref in &outcome.media_to_purge {
             if let Some(ref dir) = self.attachment_cache_dir
                 && let Err(e) = attachment::purge_cached(dir, media_ref)
             {
@@ -163,7 +163,7 @@ impl ObscuraClient {
                 .write_tx(move |ctx| content_store::remove_pending_media_purge(ctx.conn, &mref))
                 .await?;
         }
-        Ok(outcome.touched_models)
+        Ok(outcome.touched_kinds)
     }
 
     pub async fn send_typing_in_context(

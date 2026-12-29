@@ -23,7 +23,7 @@ use crate::store::device_store;
 use crate::store::friend_store;
 use crate::store::{DbHandle, EffectDispatcher, PostCommitEffect, identity_store};
 use crate::types::{
-    AuthState, ConnectionState, ConversationItem, DeviceInfo, EntryModel, Friend, LinkRequest,
+    AuthState, ConnectionState, ContentKind, ConversationItem, DeviceInfo, Friend, LinkRequest,
     LoginScenario, MediaType, ObscuraClientConfig, ProfileItem, PushPlatform, StoryItem,
     TypingState,
 };
@@ -49,14 +49,14 @@ use linking::LinkCoordinator;
 const DEBUG_LOG_SIZE: usize = 200;
 
 /// Queued by an effect for the platform, which must not be called from inside the operation that
-/// caused it. Notices carry no content, so one that is already waiting covers a repeat.
+/// caused it. Events carry no content, so one that is already waiting covers a repeat.
 #[derive(Clone, Copy, PartialEq)]
-enum Notice {
+enum ListenerEvent {
     IdentityChanged,
     FriendsChanged,
     FriendRequestReceived,
-    MessageReceived(EntryModel),
-    DeliveryChanged(EntryModel),
+    ContentReceived(ContentKind),
+    DeliveryChanged(ContentKind),
 }
 
 #[derive(uniffi::Object)]
@@ -298,10 +298,10 @@ impl ObscuraClient {
             .await
     }
 
-    pub async fn get_messages(&self) -> Result<Vec<ConversationItem>, ObscuraError> {
+    pub async fn get_conversation_items(&self) -> Result<Vec<ConversationItem>, ObscuraError> {
         let now = (self.clock)();
         self.db
-            .read(move |conn| content_store::get_conversations(conn, now))
+            .read(move |conn| content_store::get_conversation_items(conn, now))
             .await
     }
 
@@ -366,7 +366,7 @@ impl ObscuraClient {
         self.update_profile_impl(display_name, bio).await
     }
 
-    pub async fn sweep_expired(&self) -> Result<Vec<EntryModel>, ObscuraError> {
+    pub async fn sweep_expired(&self) -> Result<Vec<ContentKind>, ObscuraError> {
         self.sweep_expired_at((self.clock)()).await
     }
 
@@ -427,36 +427,36 @@ impl ObscuraClient {
 
         let debug_log = Arc::new(Mutex::new(VecDeque::with_capacity(DEBUG_LOG_SIZE)));
         let delivery = Arc::new(Delivery::default());
-        let notices = Arc::new(Mutex::new(VecDeque::new()));
-        let notice_queued = Arc::new(Notify::new());
+        let events = Arc::new(Mutex::new(VecDeque::new()));
+        let event_queued = Arc::new(Notify::new());
 
         let lifecycle = Arc::new(AppLifecycle::default());
         let lifecycle_for_eff = Arc::clone(&lifecycle);
         let delivery_for_eff = Arc::clone(&delivery);
-        let notices_for_eff = Arc::clone(&notices);
-        let queued_for_eff = Arc::clone(&notice_queued);
-        let queue = move |notice| {
-            let mut waiting = notices_for_eff.lock().unwrap_or_else(|p| p.into_inner());
-            if !waiting.contains(&notice) {
-                waiting.push_back(notice);
+        let events_for_eff = Arc::clone(&events);
+        let queued_for_eff = Arc::clone(&event_queued);
+        let queue = move |event| {
+            let mut waiting = events_for_eff.lock().unwrap_or_else(|p| p.into_inner());
+            if !waiting.contains(&event) {
+                waiting.push_back(event);
             }
             drop(waiting);
             queued_for_eff.notify_one();
         };
         let dispatcher: EffectDispatcher = Arc::new(move |effect| match effect {
-            PostCommitEffect::IdentityChanged(_) => queue(Notice::IdentityChanged),
-            PostCommitEffect::FriendsChanged => queue(Notice::FriendsChanged),
+            PostCommitEffect::IdentityChanged(_) => queue(ListenerEvent::IdentityChanged),
+            PostCommitEffect::FriendsChanged => queue(ListenerEvent::FriendsChanged),
             PostCommitEffect::FriendRequestReceived => {
                 lifecycle_for_eff.update(|lc| lc.observe(GenericNotice::NewFriendRequest));
-                queue(Notice::FriendRequestReceived);
+                queue(ListenerEvent::FriendRequestReceived);
             }
-            PostCommitEffect::EntryInboxed(model) => {
-                if let Some(notice) = GenericNotice::for_entry(model) {
+            PostCommitEffect::ContentReceived(kind) => {
+                if let Some(notice) = GenericNotice::for_content(kind) {
                     lifecycle_for_eff.update(|lc| lc.observe(notice));
                 }
-                queue(Notice::MessageReceived(model));
+                queue(ListenerEvent::ContentReceived(kind));
             }
-            PostCommitEffect::DeliveryChanged(model) => queue(Notice::DeliveryChanged(model)),
+            PostCommitEffect::DeliveryChanged(kind) => queue(ListenerEvent::DeliveryChanged(kind)),
             PostCommitEffect::DeliveryOwed => delivery_for_eff.wake(),
         });
         let db = DbHandle::open(
@@ -600,12 +600,9 @@ impl ObscuraClient {
         let clock_for_disp = Arc::clone(&client.clock);
         let disp_job = crate::runtime::spawn(async move {
             loop {
-                let next = notices
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .pop_front();
+                let next = events.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
                 match next {
-                    Some(Notice::IdentityChanged) => {
+                    Some(ListenerEvent::IdentityChanged) => {
                         append_log(
                             &debug_for_disp,
                             &logger_for_disp,
@@ -615,17 +612,17 @@ impl ObscuraClient {
                         logger_for_disp.identity_changed();
                         listener_for_disp.on_identity_changed();
                     }
-                    Some(Notice::FriendsChanged) => listener_for_disp.on_friends_changed(),
-                    Some(Notice::FriendRequestReceived) => {
+                    Some(ListenerEvent::FriendsChanged) => listener_for_disp.on_friends_changed(),
+                    Some(ListenerEvent::FriendRequestReceived) => {
                         listener_for_disp.on_friend_request_received();
                     }
-                    Some(Notice::MessageReceived(model)) => {
-                        listener_for_disp.on_message_received(model);
+                    Some(ListenerEvent::ContentReceived(kind)) => {
+                        listener_for_disp.on_content_received(kind);
                     }
-                    Some(Notice::DeliveryChanged(model)) => {
-                        listener_for_disp.on_delivery_changed(model);
+                    Some(ListenerEvent::DeliveryChanged(kind)) => {
+                        listener_for_disp.on_delivery_changed(kind);
                     }
-                    None => notice_queued.notified().await,
+                    None => event_queued.notified().await,
                 }
             }
         });

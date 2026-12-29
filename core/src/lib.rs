@@ -44,8 +44,8 @@ pub use session_manager::{
     AccountStorageHost, SessionManager, SessionManagerConfig, SessionManagerListener,
 };
 pub use types::{
-    AuthState, ConnectionState, ConversationContent, ConversationItem, DeliveryStatus, DeviceInfo,
-    EntryModel, Friend, FriendIdentity, FriendStatus, IdentityVerification, LinkRequest,
+    AuthState, ConnectionState, ContentKind, ConversationContent, ConversationItem, DeliveryStatus,
+    DeviceInfo, Friend, FriendIdentity, FriendStatus, IdentityVerification, LinkRequest,
     LoginScenario, MediaType, ObscuraClientConfig, ProfileItem, PushPlatform, StoryItem,
     TypingState,
 };

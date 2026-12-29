@@ -43,7 +43,7 @@ describe('logIn', () => {
 
     expect(await logIn('alice', 'password-1234')).toBe('linkRequired');
 
-    expect(await Obscura.getMessages()).toEqual([]);
+    expect(await Obscura.getConversationItems()).toEqual([]);
     expect(await Obscura.getStories()).toEqual([]);
     expect(bridge.authState).toBe('loggedOut');
   });
@@ -54,7 +54,7 @@ describe('logIn', () => {
 
     await expect(logIn('alice', 'password-1234')).rejects.toThrow(/after a wipe/);
 
-    expect(await Obscura.getMessages()).toEqual([]);
+    expect(await Obscura.getConversationItems()).toEqual([]);
     expect(sessionStatus()).toBe('signedOut');
   });
 
@@ -65,7 +65,7 @@ describe('logIn', () => {
 
     await expect(logIn('alice', 'password-1234')).rejects.toMatchObject({ code: 'WIPE_ERROR' });
 
-    expect(await Obscura.getMessages()).toHaveLength(1);
+    expect(await Obscura.getConversationItems()).toHaveLength(1);
     expect(sessionStatus()).toBe('signedOut');
   });
 

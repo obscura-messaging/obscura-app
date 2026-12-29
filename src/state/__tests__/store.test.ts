@@ -24,7 +24,7 @@ import {
 import { myUserId, sessionStatus, signInAs } from './support';
 import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { canPromptFor, requestStartupPermissions } from '../permissions';
-import { Obscura, type ConnectionState, type EntryModel } from '../../native/ObscuraModule';
+import { Obscura, type ConnectionState, type ContentKind } from '../../native/ObscuraModule';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
 import { openPixViewer } from '../../navigation/openPixViewer';
 import { logError } from '../../utils/log';
@@ -164,7 +164,7 @@ describe('logout & sessionEpoch race protection', () => {
     expect(sessionStatus()).toBe('signedOut');
   });
 
-  it('discards stale in-flight getMessages, getStories, and getProfiles responses across resetSession/logout', async () => {
+  it('discards stale in-flight getConversationItems, getStories, and getProfiles responses across resetSession/logout', async () => {
     session();
     bridge.__deliverMessage({
       id: 'stale_m',
@@ -175,7 +175,7 @@ describe('logout & sessionEpoch race protection', () => {
     bridge.__deliverStory({ id: 'stale_s', authorUserId: BOB, content: 'stale' });
     bridge.__deliverProfile({ userId: BOB, displayName: 'Stale', bio: '' });
 
-    const releaseMessages = bridge.__deferNext('getMessages');
+    const releaseMessages = bridge.__deferNext('getConversationItems');
     const releaseStories = bridge.__deferNext('getStories');
     const releaseProfiles = bridge.__deferNext('getProfiles');
 
@@ -245,7 +245,7 @@ describe('seen receipts & profile writes', () => {
 
     await markSeen('dm_1');
 
-    expect((await Obscura.getMessages())[0].viewedAt).toEqual(expect.any(Number));
+    expect((await Obscura.getConversationItems())[0].viewedAt).toEqual(expect.any(Number));
     expect(typeof useStore.getState().messages[0].viewedAt).toBe('number');
   });
 
@@ -311,7 +311,7 @@ describe('slice refresh & coalescing', () => {
 
   it('swallows refresh, sweepExpired, event handler, and bootstrap failures rather than rejecting', async () => {
     session();
-    bridge.__failNext('getMessages', 'STORAGE_ERROR');
+    bridge.__failNext('getConversationItems', 'STORAGE_ERROR');
     bridge.__failNext('getStories', 'STORAGE_ERROR');
     bridge.__failNext('getProfiles', 'STORAGE_ERROR');
     bridge.__failNext('sweepExpired', 'STORAGE_ERROR');
@@ -383,25 +383,25 @@ describe('event and lifecycle sync triggers', () => {
     expect(bridge.__calls.slice(callsBefore)).toEqual([]);
   });
 
-  it.each<[EntryModel, 'getMessages' | 'getStories' | 'getProfiles']>([
-    ['directMessage', 'getMessages'],
-    ['pix', 'getMessages'],
-    ['seen', 'getMessages'],
+  it.each<[ContentKind, 'getConversationItems' | 'getStories' | 'getProfiles']>([
+    ['directMessage', 'getConversationItems'],
+    ['pix', 'getConversationItems'],
+    ['seen', 'getConversationItems'],
     ['story', 'getStories'],
     ['profile', 'getProfiles'],
-  ])('refreshes only the affected slice for a changed %s', async (model, expectedCall) => {
+  ])('refreshes only the affected slice for a changed %s', async (kind, expectedCall) => {
     session();
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
     bridge.__deliverStory({ id: 's_1', authorUserId: BOB, content: 'story' });
     bridge.__deliverProfile({ userId: BOB, displayName: 'Bobby' });
 
-    for (const type of ['messageReceived', 'deliveryChanged'] as const) {
+    for (const type of ['contentReceived', 'deliveryChanged'] as const) {
       bridge.__calls.length = 0;
-      await applyObscuraEvent({ type, model });
+      await applyObscuraEvent({ type, kind });
       expect(bridge.__calls).toEqual([expectedCall]);
     }
     expect(useStore.getState().messages.map(m => m.id)).toEqual(
-      expectedCall === 'getMessages' ? ['dm_1'] : [],
+      expectedCall === 'getConversationItems' ? ['dm_1'] : [],
     );
     expect(useStore.getState().stories.map(s => s.id)).toEqual(
       expectedCall === 'getStories' ? ['s_1'] : [],

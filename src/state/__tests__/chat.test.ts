@@ -30,7 +30,7 @@ describe('sendChatMessage', () => {
     await sendChatMessage(BOB.userId, 'hello bob');
 
     expect(bridge.__calls).toContain('stopTyping');
-    expect(await Obscura.getMessages()).toEqual([
+    expect(await Obscura.getConversationItems()).toEqual([
       expect.objectContaining({ peerUserId: BOB.userId, kind: 'message', content: 'hello bob' }),
     ]);
     expect(useStore.getState().messages).toEqual([
@@ -71,7 +71,7 @@ describe('sendChatMessage offline', () => {
     await expect(sendChatMessage(BOB.userId, 'hi')).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
     });
-    expect(await Obscura.getMessages()).toEqual([]);
+    expect(await Obscura.getConversationItems()).toEqual([]);
   });
 });
 
@@ -117,20 +117,20 @@ describe('notifyTyping & nextPeerTypingState', () => {
     ).toBe(false);
     expect(
       nextPeerTypingState(true, BOB.userId, {
-        type: 'messageReceived',
-        model: 'story',
+        type: 'contentReceived',
+        kind: 'story',
       }),
     ).toBe(true);
     expect(
       nextPeerTypingState(true, BOB.userId, {
-        type: 'messageReceived',
-        model: 'directMessage',
+        type: 'contentReceived',
+        kind: 'directMessage',
       }),
     ).toBe(false);
     expect(
       nextPeerTypingState(true, BOB.userId, {
         type: 'deliveryChanged',
-        model: 'directMessage',
+        kind: 'directMessage',
       }),
     ).toBe(true);
     expect(

@@ -3,8 +3,8 @@ use crate::proto::client::client_message::Payload;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadDisposition {
     Content,
-    KitInternal,
-    Droppable,
+    Friendship,
+    Ephemeral,
 }
 
 pub fn payload_disposition(payload: Option<&Payload>) -> PayloadDisposition {
@@ -17,9 +17,9 @@ pub fn payload_disposition(payload: Option<&Payload>) -> PayloadDisposition {
             | Payload::Profile(_),
         ) => PayloadDisposition::Content,
         Some(Payload::FriendRequest(_) | Payload::FriendAccept(_) | Payload::FriendListSync(_)) => {
-            PayloadDisposition::KitInternal
+            PayloadDisposition::Friendship
         }
-        Some(Payload::TypingSignal(_)) | None => PayloadDisposition::Droppable,
+        Some(Payload::TypingSignal(_)) | None => PayloadDisposition::Ephemeral,
     }
 }
 

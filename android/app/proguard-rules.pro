@@ -28,7 +28,7 @@
 -keep class dev.barrelmaker.obscura.MainApplication { *; }
 -keep class dev.barrelmaker.obscura.MainActivity { *; }
 
-# Kotlin metadata is needed for the kit's coroutine continuations to be
+# Kotlin metadata is needed for the core's coroutine continuations to be
 # preserved across the suspend-bridge boundary.
 -keep class kotlin.Metadata { *; }
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault

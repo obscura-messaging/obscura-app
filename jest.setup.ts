@@ -1,5 +1,5 @@
 /**
- * Installs the in-memory kit double for every suite.
+ * Installs the in-memory core double for every suite.
  *
  * `jest.mock` here rather than in each test file because `ObscuraModule.ts` binds its bridge at
  * import time — a per-file mock has to be declared before the import that triggers it, which is

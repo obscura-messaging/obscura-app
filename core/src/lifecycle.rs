@@ -7,7 +7,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
-use crate::types::EntryModel;
+use crate::types::ContentKind;
 
 /// The only notification copy the OS may receive: generic, content-free.
 /// One notification slot exists, so a drain reports at most one, the
@@ -22,11 +22,11 @@ pub enum GenericNotice {
 impl GenericNotice {
     /// Received entries that warrant a notice. Stories, profiles and seen
     /// receipts are ambient and never notify.
-    pub fn for_entry(model: EntryModel) -> Option<Self> {
-        match model {
-            EntryModel::Pix => Some(Self::NewPix),
-            EntryModel::DirectMessage => Some(Self::NewMessage),
-            EntryModel::Story | EntryModel::Profile | EntryModel::Seen => None,
+    pub fn for_content(kind: ContentKind) -> Option<Self> {
+        match kind {
+            ContentKind::Pix => Some(Self::NewPix),
+            ContentKind::DirectMessage => Some(Self::NewMessage),
+            ContentKind::Story | ContentKind::Profile | ContentKind::Seen => None,
         }
     }
 
@@ -210,14 +210,14 @@ mod tests {
             GenericNotice::strongest(None, NewFriendRequest),
             NewFriendRequest
         );
-        assert_eq!(GenericNotice::for_entry(EntryModel::Pix), Some(NewPix));
+        assert_eq!(GenericNotice::for_content(ContentKind::Pix), Some(NewPix));
         assert_eq!(
-            GenericNotice::for_entry(EntryModel::DirectMessage),
+            GenericNotice::for_content(ContentKind::DirectMessage),
             Some(NewMessage)
         );
-        assert_eq!(GenericNotice::for_entry(EntryModel::Story), None);
-        assert_eq!(GenericNotice::for_entry(EntryModel::Seen), None);
-        assert_eq!(GenericNotice::for_entry(EntryModel::Profile), None);
+        assert_eq!(GenericNotice::for_content(ContentKind::Story), None);
+        assert_eq!(GenericNotice::for_content(ContentKind::Seen), None);
+        assert_eq!(GenericNotice::for_content(ContentKind::Profile), None);
     }
 
     #[test]

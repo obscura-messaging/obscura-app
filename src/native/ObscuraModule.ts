@@ -37,8 +37,8 @@ export interface CaptureRequest {
   toStory: boolean;
 }
 
-/** The content models the core reports as changed, by events and `sweepExpired`. */
-export type EntryModel = 'directMessage' | 'pix' | 'seen' | 'story' | 'profile';
+/** The content kinds the core reports as changed, by events and `sweepExpired`. */
+export type ContentKind = 'directMessage' | 'pix' | 'seen' | 'story' | 'profile';
 
 export interface RawDirectMessageItem {
   kind: 'message';
@@ -145,7 +145,7 @@ export interface ObscuraBridge extends TurboModule, EventModule {
   clearVerified(userId: string): Promise<void>;
   acknowledgeIdentityChange(userId: string): Promise<void>;
 
-  getMessages(): Promise<RawConversationItem[]>;
+  getConversationItems(): Promise<RawConversationItem[]>;
   sendMessage(peerUserId: string, content: string): Promise<string>;
   /** Resolves once uploaded and queued for every recipient; rejects, queueing nothing, if the upload fails. */
   sendCapture(capture: CaptureRequest): Promise<void>;
@@ -153,7 +153,7 @@ export interface ObscuraBridge extends TurboModule, EventModule {
   getStories(): Promise<RawStoryItem[]>;
   getProfiles(): Promise<ProfileItem[]>;
   updateProfile(displayName: string, bio: string): Promise<void>;
-  sweepExpired(): Promise<EntryModel[]>;
+  sweepExpired(): Promise<ContentKind[]>;
 
   sendTyping(peerUserId: string): Promise<void>;
   stopTyping(peerUserId: string): Promise<void>;
@@ -179,8 +179,8 @@ export interface ObscuraBridge extends TurboModule, EventModule {
 }
 
 /** The bridge with its content reads normalized into domain types. */
-export interface ObscuraClient extends Omit<ObscuraBridge, 'getMessages' | 'getStories'> {
-  getMessages(): Promise<ConversationItem[]>;
+export interface ObscuraClient extends Omit<ObscuraBridge, 'getConversationItems' | 'getStories'> {
+  getConversationItems(): Promise<ConversationItem[]>;
   getStories(): Promise<StoryItem[]>;
 }
 
@@ -238,9 +238,9 @@ const rawBridge = TurboModuleRegistry.getEnforcing<ObscuraBridge>('ObscuraBridge
 export const Obscura: ObscuraClient = new Proxy(rawBridge, {
   get(target, prop, receiver) {
     switch (prop) {
-      case 'getMessages':
+      case 'getConversationItems':
         return async (): Promise<ConversationItem[]> =>
-          (await target.getMessages()).map(toConversationItem);
+          (await target.getConversationItems()).map(toConversationItem);
       case 'getStories':
         return async (): Promise<StoryItem[]> => (await target.getStories()).map(toStoryItem);
       default: {
@@ -260,9 +260,9 @@ export type ObscuraEvent =
   | { type: 'friendsChanged' }
   /** A user's identity key changed; content-free, so re-read friends. */
   | { type: 'identityChanged' }
-  | { type: 'messageReceived'; model: EntryModel }
-  /** The `delivery` of an own entry of this model changed. */
-  | { type: 'deliveryChanged'; model: EntryModel }
+  | { type: 'contentReceived'; kind: ContentKind }
+  /** The `delivery` of an own entry of this kind changed. */
+  | { type: 'deliveryChanged'; kind: ContentKind }
   | { type: 'typingChanged'; peerUserId: string; typing: boolean }
   | { type: 'pushTokenReceived'; token: string };
 

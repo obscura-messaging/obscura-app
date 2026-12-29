@@ -20,7 +20,7 @@ use obscura_core::proto::server::{
     send_message_response, web_socket_frame,
 };
 use obscura_core::types::{
-    AuthState, ConnectionState, EntryModel, FriendStatus, ObscuraClientConfig, PushPlatform,
+    AuthState, ConnectionState, ContentKind, FriendStatus, ObscuraClientConfig, PushPlatform,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
 use obscura_core::{ObscuraClient, link_code_device_name};
@@ -105,8 +105,8 @@ pub struct TestListener {
     pub friends_changes: Mutex<u32>,
     pub identity_changes: Mutex<u32>,
     pub friend_requests_received: Mutex<u32>,
-    pub models_received: Mutex<Vec<EntryModel>>,
-    pub delivery_changes: Mutex<Vec<EntryModel>>,
+    pub kinds_received: Mutex<Vec<ContentKind>>,
+    pub delivery_changes: Mutex<Vec<ContentKind>>,
     pub typing_events: Mutex<Vec<(String, bool)>>,
 }
 
@@ -126,11 +126,11 @@ impl ClientEventListener for TestListener {
     fn on_friend_request_received(&self) {
         *self.friend_requests_received.lock().unwrap() += 1;
     }
-    fn on_message_received(&self, model: EntryModel) {
-        self.models_received.lock().unwrap().push(model);
+    fn on_content_received(&self, kind: ContentKind) {
+        self.kinds_received.lock().unwrap().push(kind);
     }
-    fn on_delivery_changed(&self, model: EntryModel) {
-        self.delivery_changes.lock().unwrap().push(model);
+    fn on_delivery_changed(&self, kind: ContentKind) {
+        self.delivery_changes.lock().unwrap().push(kind);
     }
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool) {
         self.typing_events
@@ -1032,7 +1032,7 @@ pub struct ClientHarness {
 impl ClientHarness {
     /// Waits for the delivery pass that is due, whether or not it gets through.
     pub async fn delivery_pass(&self) {
-        self.client.finish_delivery(Duration::from_secs(5)).await;
+        self.client.wait_for_delivery(Duration::from_secs(5)).await;
     }
 }
 

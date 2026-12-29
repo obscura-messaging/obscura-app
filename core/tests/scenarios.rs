@@ -6,7 +6,7 @@ use std::time::Duration;
 use obscura_core::error::ObscuraError;
 use obscura_core::network::transport::{HttpResponse, SessionStorage};
 use obscura_core::types::{
-    AuthState, ConnectionState, ConversationContent, EntryModel, FriendIdentity, FriendStatus,
+    AuthState, ConnectionState, ContentKind, ConversationContent, FriendIdentity, FriendStatus,
     IdentityVerification, LoginScenario, MediaType,
 };
 use obscura_core::wire::uuid_codec::{uuid_string, uuid_to_bytes};
@@ -206,9 +206,17 @@ async fn device_linking_transfers_identity_friends_and_history_sync() {
     assert_eq!(alice_ipad.client.auth_state(), AuthState::Authenticated);
     assert!(!alice_ipad.client.is_primary().await.unwrap());
     assert_eq!(alice_ipad.client.get_friends().await.unwrap().len(), 1);
-    assert_eq!(alice_ipad.client.get_messages().await.unwrap().len(), 1);
     assert_eq!(
-        alice_ipad.client.get_messages().await.unwrap()[0].content,
+        alice_ipad
+            .client
+            .get_conversation_items()
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        alice_ipad.client.get_conversation_items().await.unwrap()[0].content,
         ConversationContent::Message {
             text: "Hello before link!".to_owned(),
         }
@@ -222,11 +230,11 @@ async fn device_linking_transfers_identity_friends_and_history_sync() {
         .unwrap();
 
     wait_until(|| {
-        futures::executor::block_on(alice_primary.client.get_messages())
+        futures::executor::block_on(alice_primary.client.get_conversation_items())
             .unwrap()
             .len()
             == 2
-            && futures::executor::block_on(alice_ipad.client.get_messages())
+            && futures::executor::block_on(alice_ipad.client.get_conversation_items())
                 .unwrap()
                 .len()
                 == 2
@@ -512,7 +520,7 @@ async fn pix_attachments_encrypt_upload_download_and_cache() {
         .unwrap();
 
     wait_until(|| {
-        !futures::executor::block_on(bob.client.get_messages())
+        !futures::executor::block_on(bob.client.get_conversation_items())
             .unwrap()
             .is_empty()
             && !futures::executor::block_on(bob.client.get_stories())
@@ -521,7 +529,7 @@ async fn pix_attachments_encrypt_upload_download_and_cache() {
     })
     .await;
 
-    let bob_msgs = bob.client.get_messages().await.unwrap();
+    let bob_msgs = bob.client.get_conversation_items().await.unwrap();
     assert_eq!(bob_msgs.len(), 1);
     assert_eq!(
         bob_msgs[0].content,
@@ -578,16 +586,16 @@ async fn seen_receipts_mark_sender_message_viewed() {
         .await
         .unwrap();
     wait_until(|| {
-        !futures::executor::block_on(bob.client.get_messages())
+        !futures::executor::block_on(bob.client.get_conversation_items())
             .unwrap()
             .is_empty()
     })
     .await;
 
-    let bob_msgs = bob.client.get_messages().await.unwrap();
+    let bob_msgs = bob.client.get_conversation_items().await.unwrap();
     bob.client.mark_seen(bob_msgs[0].id).await.unwrap();
     wait_until(|| {
-        futures::executor::block_on(alice.client.get_messages())
+        futures::executor::block_on(alice.client.get_conversation_items())
             .unwrap()
             .first()
             .is_some_and(|m| m.viewed_at.is_some())
@@ -652,7 +660,14 @@ async fn token_refresh_retries_401_handles_429_and_rejects_invalid_refresh() {
             .is_err()
     );
     assert_eq!(alice.client.auth_state(), AuthState::Authenticated);
-    assert!(!alice.client.get_messages().await.unwrap().is_empty());
+    assert!(
+        !alice
+            .client
+            .get_conversation_items()
+            .await
+            .unwrap()
+            .is_empty()
+    );
     server.set_malformed_reset(false);
 
     // Rejected refresh signs out and transitions to LoggedOut
@@ -692,18 +707,25 @@ async fn gateway_reconnect_and_push_drain_delivers_offline_messages() {
         .unwrap();
     let drained = bob.client.process_pending_messages(1_500).await.unwrap();
     assert!(drained >= 1);
-    assert!(bob.client.get_messages().await.unwrap().iter().any(|m| {
-        m.content
-            == ConversationContent::Message {
-                text: "While Bob offline".to_owned(),
-            }
-    }));
+    assert!(
+        bob.client
+            .get_conversation_items()
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| {
+                m.content
+                    == ConversationContent::Message {
+                        text: "While Bob offline".to_owned(),
+                    }
+            })
+    );
     assert!(
         bob.listener
-            .models_received
+            .kinds_received
             .lock()
             .unwrap()
-            .contains(&EntryModel::DirectMessage)
+            .contains(&ContentKind::DirectMessage)
     );
     assert!(bob.storage.load().unwrap().is_some());
 
@@ -803,12 +825,20 @@ async fn receive_failures_never_log_user_device_or_envelope_ids() {
             .unwrap()
             .contains(&"socket closed before acking <id> for <id>".to_owned())
     );
-    assert!(alice.client.get_messages().await.unwrap().iter().any(|m| {
-        m.content
-            == ConversationContent::Message {
-                text: "held for replay".to_owned(),
-            }
-    }));
+    assert!(
+        alice
+            .client
+            .get_conversation_items()
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| {
+                m.content
+                    == ConversationContent::Message {
+                        text: "held for replay".to_owned(),
+                    }
+            })
+    );
 
     let debug_log = alice.client.get_debug_log();
     let logger_lines = alice.logger.lines.lock().unwrap().clone();
@@ -1158,12 +1188,12 @@ async fn attachment_that_expires_during_download_leaves_no_cached_file() {
         .await
         .unwrap();
     wait_until(|| {
-        !futures::executor::block_on(bob.client.get_messages())
+        !futures::executor::block_on(bob.client.get_conversation_items())
             .unwrap()
             .is_empty()
     })
     .await;
-    let pix_id = bob.client.get_messages().await.unwrap()[0].id;
+    let pix_id = bob.client.get_conversation_items().await.unwrap()[0].id;
 
     // While the server serves the download, Bob's clock passes the 30-day
     // limit, as if the sweep ran and purged this pix mid-download.
@@ -1375,7 +1405,7 @@ async fn peer_messages_set_silent_flag_by_payload() {
     );
 
     wait_until(|| {
-        !futures::executor::block_on(bob.client.get_messages())
+        !futures::executor::block_on(bob.client.get_conversation_items())
             .unwrap()
             .is_empty()
     })
@@ -1430,7 +1460,7 @@ async fn peer_messages_set_silent_flag_by_payload() {
     );
 
     // 6. SeenReceipt -> silent: true.
-    let dm_id = bob.client.get_messages().await.unwrap()[0].id;
+    let dm_id = bob.client.get_conversation_items().await.unwrap()[0].id;
     take_requests(&alice_uid);
     bob.client.mark_seen(dm_id).await.unwrap();
     bob.delivery_pass().await;
@@ -1575,10 +1605,10 @@ async fn self_sync_to_linked_device_is_always_silent() {
     );
 
     wait_until(|| {
-        !futures::executor::block_on(bob.client.get_messages())
+        !futures::executor::block_on(bob.client.get_conversation_items())
             .unwrap()
             .is_empty()
-            && !futures::executor::block_on(alice_ipad.client.get_messages())
+            && !futures::executor::block_on(alice_ipad.client.get_conversation_items())
                 .unwrap()
                 .is_empty()
     })

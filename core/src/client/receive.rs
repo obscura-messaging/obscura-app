@@ -15,7 +15,7 @@ use crate::store::device_store::{self, LocalDevice};
 use crate::store::friend_store::{self, FriendList};
 use crate::store::{DbContext, PostCommitEffect};
 use crate::types::{
-    EntryModel, Friend, FriendStatus, ProfileItem, TypingState, clamp_future_timestamp,
+    ContentKind, Friend, FriendStatus, ProfileItem, TypingState, clamp_future_timestamp,
 };
 use crate::wire::codec::{self, PayloadDisposition, payload_disposition};
 use crate::wire::uuid_codec::uuid_string;
@@ -323,7 +323,7 @@ fn store_decrypted_in_tx(
                             viewed_at,
                         )?
                     {
-                        ctx.push_effect(PostCommitEffect::EntryInboxed(EntryModel::Seen));
+                        ctx.push_effect(PostCommitEffect::ContentReceived(ContentKind::Seen));
                     }
                     return Ok((None, logs));
                 }
@@ -339,7 +339,7 @@ fn store_decrypted_in_tx(
                         },
                     )?;
                     if updated {
-                        ctx.push_effect(PostCommitEffect::EntryInboxed(EntryModel::Profile));
+                        ctx.push_effect(PostCommitEffect::ContentReceived(ContentKind::Profile));
                     }
                     return Ok((None, logs));
                 }
@@ -356,11 +356,13 @@ fn store_decrypted_in_tx(
                 body,
             };
             if content_store::insert_entry(ctx.conn, &entry)?.is_some() {
-                ctx.push_effect(PostCommitEffect::EntryInboxed(entry.body.kind().model()));
+                ctx.push_effect(PostCommitEffect::ContentReceived(
+                    entry.body.kind().content_kind(),
+                ));
             }
             Ok((None, logs))
         }
-        PayloadDisposition::KitInternal => {
+        PayloadDisposition::Friendship => {
             apply_friend_message_in_tx(
                 ctx,
                 message,
@@ -371,7 +373,7 @@ fn store_decrypted_in_tx(
             )?;
             Ok((None, logs))
         }
-        PayloadDisposition::Droppable => match message.payload {
+        PayloadDisposition::Ephemeral => match message.payload {
             Some(Payload::TypingSignal(signal)) => {
                 if signal.context_id.trim().is_empty() {
                     Ok((None, logs))

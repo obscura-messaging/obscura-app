@@ -12,7 +12,7 @@ import uniffi.obscura_core.AccountStorageHost
 import uniffi.obscura_core.AuthState
 import uniffi.obscura_core.ClientEventListener
 import uniffi.obscura_core.ConnectionState
-import uniffi.obscura_core.EntryModel
+import uniffi.obscura_core.ContentKind
 import uniffi.obscura_core.ObscuraClient
 import uniffi.obscura_core.ObscuraException
 import uniffi.obscura_core.ObscuraLogger
@@ -38,8 +38,8 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
         fun onAuthStateChanged(state: AuthState)
         fun onFriendsChanged()
         fun onIdentityChanged()
-        fun onMessageReceived(model: EntryModel)
-        fun onDeliveryChanged(model: EntryModel)
+        fun onContentReceived(kind: ContentKind)
+        fun onDeliveryChanged(kind: ContentKind)
         fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean)
         fun onPushToken(token: String)
         fun onAppStateChanged(state: AppState)
@@ -114,12 +114,12 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
     /** Notices come from [onPushWake]'s drain outcome, not per event. */
     override fun onFriendRequestReceived() {}
 
-    override fun onMessageReceived(model: EntryModel) {
-        sink?.onMessageReceived(model)
+    override fun onContentReceived(kind: ContentKind) {
+        sink?.onContentReceived(kind)
     }
 
-    override fun onDeliveryChanged(model: EntryModel) {
-        sink?.onDeliveryChanged(model)
+    override fun onDeliveryChanged(kind: ContentKind) {
+        sink?.onDeliveryChanged(kind)
     }
 
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {

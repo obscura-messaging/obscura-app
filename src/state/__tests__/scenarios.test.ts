@@ -111,15 +111,15 @@ describe('Scenario 2: offline capture -> delivery -> peer seen receipt -> expiry
       highlight: false,
     });
 
-    // 2. Bob becomes reachable: the core delivers and reports each model.
+    // 2. Bob becomes reachable: the core delivers and reports each kind.
     const events: ObscuraEvent[] = [];
     const off = onObscuraEvent(e => events.push(e));
     bridge.__setUnreachable([]);
     bridge.__deliverOwed();
     off();
     expect(events).toEqual([
-      { type: 'deliveryChanged', model: 'pix' },
-      { type: 'deliveryChanged', model: 'story' },
+      { type: 'deliveryChanged', kind: 'pix' },
+      { type: 'deliveryChanged', kind: 'story' },
     ]);
     await Promise.all(events.map(applyObscuraEvent));
 
@@ -142,7 +142,7 @@ describe('Scenario 2: offline capture -> delivery -> peer seen receipt -> expiry
       viewedAt,
       sentAt: viewedAt,
     });
-    await applyObscuraEvent({ type: 'messageReceived', model: 'seen' });
+    await applyObscuraEvent({ type: 'contentReceived', kind: 'seen' });
 
     expect(useStore.getState().messages[0].viewedAt).toBe(viewedAt);
     [bobActivity] = friendActivities(
@@ -174,7 +174,7 @@ describe('Scenario 3: incoming pix viewed locally', () => {
       caption: 'look!',
       displayDuration: 5,
     });
-    await applyObscuraEvent({ type: 'messageReceived', model: 'pix' });
+    await applyObscuraEvent({ type: 'contentReceived', kind: 'pix' });
 
     let [activity] = friendActivities(
       useStore.getState().friends,

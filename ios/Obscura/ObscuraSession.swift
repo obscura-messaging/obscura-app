@@ -114,8 +114,8 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
     var onAuthChanged: ((AuthState) -> Void)?
     var onFriendsListChanged: (() -> Void)?
     var onIdentityChangedCallback: (() -> Void)?
-    var onMessageReceivedCallback: ((EntryModel) -> Void)?
-    var onDeliveryChangedCallback: ((EntryModel) -> Void)?
+    var onContentReceivedCallback: ((ContentKind) -> Void)?
+    var onDeliveryChangedCallback: ((ContentKind) -> Void)?
     var onPeerTypingChangedCallback: ((String, Bool) -> Void)?
     var onAppStateChanged: ((Bool) -> Void)?
     private(set) var pendingPushToken: String?
@@ -212,12 +212,12 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
 
     nonisolated func onFriendRequestReceived() {}
 
-    nonisolated func onMessageReceived(model: EntryModel) {
-        Task { @MainActor in self.onMessageReceivedCallback?(model) }
+    nonisolated func onContentReceived(kind: ContentKind) {
+        Task { @MainActor in self.onContentReceivedCallback?(kind) }
     }
 
-    nonisolated func onDeliveryChanged(model: EntryModel) {
-        Task { @MainActor in self.onDeliveryChangedCallback?(model) }
+    nonisolated func onDeliveryChanged(kind: ContentKind) {
+        Task { @MainActor in self.onDeliveryChangedCallback?(kind) }
     }
 
     nonisolated func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {

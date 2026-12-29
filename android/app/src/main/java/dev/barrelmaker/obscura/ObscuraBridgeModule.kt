@@ -14,7 +14,7 @@ import uniffi.obscura_core.ConversationContent
 import uniffi.obscura_core.ConversationItem
 import uniffi.obscura_core.DeviceInfo
 import uniffi.obscura_core.DeliveryStatus
-import uniffi.obscura_core.EntryModel
+import uniffi.obscura_core.ContentKind
 import uniffi.obscura_core.Friend
 import uniffi.obscura_core.FriendStatus
 import uniffi.obscura_core.IdentityVerification
@@ -39,7 +39,7 @@ private enum class BridgeEvent(val type: String) {
     LAUNCHED_FROM("launchedFrom"),
     FRIENDS_CHANGED("friendsChanged"),
     IDENTITY_CHANGED("identityChanged"),
-    MESSAGE_RECEIVED("messageReceived"),
+    CONTENT_RECEIVED("contentReceived"),
     DELIVERY_CHANGED("deliveryChanged"),
     TYPING_CHANGED("typingChanged"),
     PUSH_TOKEN_RECEIVED("pushTokenReceived"),
@@ -63,12 +63,12 @@ private fun DeliveryStatus.toJsString(): String = when (this) {
     DeliveryStatus.FAILED -> "failed"
 }
 
-private fun EntryModel.toJsString(): String = when (this) {
-    EntryModel.DIRECT_MESSAGE -> "directMessage"
-    EntryModel.PIX -> "pix"
-    EntryModel.SEEN -> "seen"
-    EntryModel.STORY -> "story"
-    EntryModel.PROFILE -> "profile"
+private fun ContentKind.toJsString(): String = when (this) {
+    ContentKind.DIRECT_MESSAGE -> "directMessage"
+    ContentKind.PIX -> "pix"
+    ContentKind.SEEN -> "seen"
+    ContentKind.STORY -> "story"
+    ContentKind.PROFILE -> "profile"
 }
 
 private fun FriendStatus.toJsString(): String = when (this) {
@@ -128,31 +128,31 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
      * over the per-method [fallbackCode] so JS can branch on *what* failed
      * (e.g. "NOT_PRIMARY", "STORAGE_ERROR") instead of parsing an English message.
      */
-    private fun Promise.rejectKit(fallbackCode: String, t: Throwable) {
+    private fun Promise.rejectCore(fallbackCode: String, t: Throwable) {
         if (t is ObscuraException) reject(errorCode(t), errorMessage(t), t) else reject(fallbackCode, t.message, t)
     }
 
     /**
-     * Run [block] on [scope] and settle the promise with its result, rejecting through [rejectKit]
+     * Run [block] on [scope] and settle the promise with its result, rejecting through [rejectCore]
      * with [fallbackCode] if it throws.
      */
     private fun Promise.settle(fallbackCode: String, block: suspend () -> Any?) {
         scope.launch {
             try { resolve(block()) }
             catch (e: CancellationException) { reject("CANCELLED", "Cancelled", e); throw e }
-            catch (t: Throwable) { rejectKit(fallbackCode, t) }
+            catch (t: Throwable) { rejectCore(fallbackCode, t) }
         }
     }
 
     private fun authenticate(promise: Promise, code: String, operation: suspend () -> Any?): Job? {
         if (!authMutex.tryLock()) {
-            promise.rejectKit(code, ObscuraException.InvalidArgument("Authentication already in progress"))
+            promise.rejectCore(code, ObscuraException.InvalidArgument("Authentication already in progress"))
             return null
         }
         return scope.launch {
             try { promise.resolve(operation()) }
             catch (e: CancellationException) { promise.reject("CANCELLED", "Cancelled", e); throw e }
-            catch (e: Exception) { promise.rejectKit(code, e) }
+            catch (e: Exception) { promise.rejectCore(code, e) }
             finally { authMutex.unlock() }
         }
     }
@@ -173,10 +173,10 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         }
         override fun onFriendsChanged() = emit(BridgeEvent.FRIENDS_CHANGED)
         override fun onIdentityChanged() = emit(BridgeEvent.IDENTITY_CHANGED)
-        override fun onMessageReceived(model: EntryModel) =
-            emit(BridgeEvent.MESSAGE_RECEIVED) { putString("model", model.toJsString()) }
-        override fun onDeliveryChanged(model: EntryModel) =
-            emit(BridgeEvent.DELIVERY_CHANGED) { putString("model", model.toJsString()) }
+        override fun onContentReceived(kind: ContentKind) =
+            emit(BridgeEvent.CONTENT_RECEIVED) { putString("kind", kind.toJsString()) }
+        override fun onDeliveryChanged(kind: ContentKind) =
+            emit(BridgeEvent.DELIVERY_CHANGED) { putString("kind", kind.toJsString()) }
         override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) =
             emit(BridgeEvent.TYPING_CHANGED) {
                 putString("peerUserId", peerUserId)
@@ -319,7 +319,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         val pending = pendingLink
         pendingLink = null
         if (pending == null || pending.client !== client) {
-            promise.rejectKit("LINK_ERROR", ObscuraException.InvalidArgument("No link in progress"))
+            promise.rejectCore("LINK_ERROR", ObscuraException.InvalidArgument("No link in progress"))
             return
         }
         linkJob = authenticate(promise, "LINK_ERROR") {
@@ -438,7 +438,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun linkCodeDeviceName(code: String, promise: Promise) {
         try { promise.resolve(uniffi.obscura_core.linkCodeDeviceName(code)) }
-        catch (e: Exception) { promise.rejectKit("LINK_CODE_ERROR", e) }
+        catch (e: Exception) { promise.rejectCore("LINK_CODE_ERROR", e) }
     }
 
     @ReactMethod
@@ -564,7 +564,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             requireClient().observePeerTyping(peerUserId)
             promise.resolve(null)
         } catch (e: Exception) {
-            promise.rejectKit("OBSERVE_TYPING_ERROR", e)
+            promise.rejectCore("OBSERVE_TYPING_ERROR", e)
         }
     }
 
@@ -725,7 +725,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
                     }
                 }
         } catch (e: Exception) {
-            promise.rejectKit("FCM_INIT_ERROR", e)
+            promise.rejectCore("FCM_INIT_ERROR", e)
         }
     }
 
@@ -769,7 +769,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             }
             promise.resolve(null)
         } catch (e: Throwable) {
-            promise.rejectKit("DELETE_FAILED", e)
+            promise.rejectCore("DELETE_FAILED", e)
         }
     }
 
@@ -795,7 +795,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("text", text))
                 promise.resolve(null)
             } catch (e: Throwable) {
-                promise.rejectKit("CLIPBOARD_FAILED", e)
+                promise.rejectCore("CLIPBOARD_FAILED", e)
             }
         }
     }
@@ -808,20 +808,20 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun getPreference(key: String, promise: Promise) {
         if (key.isBlank()) {
-            promise.rejectKit("INVALID_ARG", IllegalArgumentException("Preference key cannot be blank"))
+            promise.rejectCore("INVALID_ARG", IllegalArgumentException("Preference key cannot be blank"))
             return
         }
         try {
             promise.resolve(prefs.getString(key, null))
         } catch (e: Throwable) {
-            promise.rejectKit("PREF_ERROR", e)
+            promise.rejectCore("PREF_ERROR", e)
         }
     }
 
     @ReactMethod
     fun setPreference(key: String, value: String?, promise: Promise) {
         if (key.isBlank()) {
-            promise.rejectKit("INVALID_ARG", IllegalArgumentException("Preference key cannot be blank"))
+            promise.rejectCore("INVALID_ARG", IllegalArgumentException("Preference key cannot be blank"))
             return
         }
         try {
@@ -830,7 +830,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             }.apply()
             promise.resolve(null)
         } catch (e: Throwable) {
-            promise.rejectKit("PREF_ERROR", e)
+            promise.rejectCore("PREF_ERROR", e)
         }
     }
 
@@ -874,10 +874,10 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     // ─────────────────────────────────────────────────────────────────────────────────────────
 
     @ReactMethod
-    fun getMessages(promise: Promise) {
+    fun getConversationItems(promise: Promise) {
         promise.settle("GET_MESSAGES_ERROR") {
             Arguments.createArray().apply {
-                for (m in requireClient().getMessages()) pushMap(messageToMap(m))
+                for (m in requireClient().getConversationItems()) pushMap(messageToMap(m))
             }
         }
     }
@@ -927,7 +927,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     fun sweepExpired(promise: Promise) {
         promise.settle("SWEEP_EXPIRED_ERROR") {
             Arguments.createArray().apply {
-                for (model in requireClient().sweepExpired()) pushString(model.toJsString())
+                for (kind in requireClient().sweepExpired()) pushString(kind.toJsString())
             }
         }
     }

@@ -92,7 +92,7 @@ impl MediaType {
 }
 
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EntryModel {
+pub enum ContentKind {
     DirectMessage,
     Pix,
     Seen,

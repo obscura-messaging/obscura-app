@@ -1,6 +1,6 @@
 import type { DeviceRole } from './session';
 
-/** Whether this device's user compared safety numbers with a friend; derived by the kit from keys. */
+/** Whether this device's user compared safety numbers with a friend; derived by the core from keys. */
 export type IdentityVerification = 'unverified' | 'verified' | 'changedSinceVerified';
 
 /** A friend's identity trust on this device. Never synced to linked devices. */

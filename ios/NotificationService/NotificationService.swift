@@ -19,8 +19,8 @@ private final class NseEventListener: ClientEventListener, @unchecked Sendable {
     func onFriendsChanged() {}
     func onIdentityChanged() {}
     func onFriendRequestReceived() {}
-    func onMessageReceived(model: EntryModel) {}
-    func onDeliveryChanged(model: EntryModel) {}
+    func onContentReceived(kind: ContentKind) {}
+    func onDeliveryChanged(kind: ContentKind) {}
     func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {}
 }
 

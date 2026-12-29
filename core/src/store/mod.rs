@@ -10,7 +10,7 @@ use rusqlite::{Connection, ErrorCode, Row};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::ObscuraError;
-use crate::types::{EXPIRE_AFTER_VIEW_MS, EntryModel, MAX_EPHEMERAL_AGE_MS, STORY_MAX_AGE_MS};
+use crate::types::{ContentKind, EXPIRE_AFTER_VIEW_MS, MAX_EPHEMERAL_AGE_MS, STORY_MAX_AGE_MS};
 
 pub mod content_store;
 pub mod device_store;
@@ -85,9 +85,9 @@ pub enum PostCommitEffect {
     IdentityChanged(String),
     FriendsChanged,
     FriendRequestReceived,
-    EntryInboxed(EntryModel),
+    ContentReceived(ContentKind),
     /// What became of an entry this device sent changed.
-    DeliveryChanged(EntryModel),
+    DeliveryChanged(ContentKind),
     DeliveryOwed,
 }
 
@@ -619,7 +619,7 @@ CREATE TABLE IF NOT EXISTS profiles (
 CREATE TABLE IF NOT EXISTS deliveries (
     entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
     recipient_user_id TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('waiting', 'delivered', 'refused', 'cancelled')),
+    state TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'refused', 'cancelled')),
     PRIMARY KEY (entry_id, recipient_user_id)
 ) STRICT, WITHOUT ROWID;
 

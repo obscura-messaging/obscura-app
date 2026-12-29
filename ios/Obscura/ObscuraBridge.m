@@ -93,16 +93,16 @@ RCT_EXTERN_METHOD(prewarmAudioSession:(RCTPromiseResolveBlock)resolve rejecter:(
 RCT_EXTERN_METHOD(getLaunchIntent:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(getDebugLog:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 
-// ── Push permission + kit token registration ─────────────────────────────
+// ── Push permission + core token registration ─────────────────────────────
 RCT_EXTERN_METHOD(requestPushPermission:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(registerPushToken:(NSString *)token
                   resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 
-// ── Kit data surface ─────────────────────────────────────────────────────
+// ── Core data surface ─────────────────────────────────────────────────────
 //
 // These MUST mirror the @objc selectors in ObscuraBridge.swift. A Swift @objc method with no
 // RCT_EXTERN_METHOD here compiles but is invisible to React Native.
-RCT_EXTERN_METHOD(getMessages:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(getConversationItems:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(sendMessage:(NSString *)peerUserId content:(NSString *)content
                   resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(markSeen:(NSString *)entryId

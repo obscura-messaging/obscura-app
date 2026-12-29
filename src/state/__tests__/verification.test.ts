@@ -56,7 +56,7 @@ describe('verification', () => {
     expect(bobIdentity()).toEqual(UNVERIFIED_IDENTITY);
   });
 
-  it('still refreshes friends when the kit rejects', async () => {
+  it('still refreshes friends when the core rejects', async () => {
     bridge.__failNext('markVerified', 'STORAGE_ERROR');
     const calls = bridge.__calls.length;
     await expect(markVerified(BOB.userId)).rejects.toMatchObject({ code: 'STORAGE_ERROR' });

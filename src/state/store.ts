@@ -6,7 +6,7 @@ import {
   type Friend,
   type ConnectionState,
   type ObscuraEvent,
-  type EntryModel,
+  type ContentKind,
   type ConversationItem,
   type StoryItem,
   type ProfileItem,
@@ -183,11 +183,11 @@ function sliceRefresher<K extends Slice>(
   });
 }
 
-export const refreshMessages = sliceRefresher('messages', () => Obscura.getMessages());
+export const refreshMessages = sliceRefresher('messages', () => Obscura.getConversationItems());
 export const refreshStories = sliceRefresher('stories', () => Obscura.getStories());
 export const refreshProfiles = sliceRefresher('profiles', () => Obscura.getProfiles());
 
-const REFRESH_FOR_MODEL: Record<EntryModel, () => Promise<void>> = {
+const REFRESH_FOR_KIND: Record<ContentKind, () => Promise<void>> = {
   directMessage: refreshMessages,
   pix: refreshMessages,
   seen: refreshMessages,
@@ -195,9 +195,9 @@ const REFRESH_FOR_MODEL: Record<EntryModel, () => Promise<void>> = {
   profile: refreshProfiles,
 };
 
-/** Refresh each slice the given models live in, once. */
-async function refreshSlicesForModels(models: Iterable<EntryModel>): Promise<void> {
-  const refreshers = new Set(Array.from(models, model => REFRESH_FOR_MODEL[model]));
+/** Refresh each slice the given kinds live in, once. */
+async function refreshSlicesForKinds(kinds: Iterable<ContentKind>): Promise<void> {
+  const refreshers = new Set(Array.from(kinds, kind => REFRESH_FOR_KIND[kind]));
   await Promise.all(Array.from(refreshers, refresh => refresh()));
 }
 
@@ -208,7 +208,7 @@ export async function refreshAll(): Promise<void> {
 export const sweepAndRefresh: () => Promise<void> = coalesce(async () => {
   try {
     const touched = await Obscura.sweepExpired();
-    await refreshSlicesForModels(touched);
+    await refreshSlicesForKinds(touched);
   } catch (e) {
     logError('expiry.sweep', e);
   }
@@ -315,9 +315,9 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
         await Obscura.registerPushToken(event.token).catch(e => logError('push.register', e));
       }
       return;
-    case 'messageReceived':
+    case 'contentReceived':
     case 'deliveryChanged':
-      await refreshSlicesForModels([event.model]);
+      await refreshSlicesForKinds([event.kind]);
       return;
   }
 }
@@ -353,7 +353,7 @@ export async function loadSession(): Promise<boolean> {
     connState,
     friends,
   });
-  // Push can store rows with no JS running and `messageReceived` may be dropped, so cold start syncs.
+  // Push can store rows with no JS running and `contentReceived` may be dropped, so cold start syncs.
   await syncAll();
   return true;
 }

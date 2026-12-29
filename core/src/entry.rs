@@ -5,8 +5,8 @@ use crate::proto::client::{
     client_message::Payload,
 };
 use crate::types::{
-    ConversationContent, ConversationItem, DeliveryStatus, EntryModel, StoredAttachment, StoryItem,
-    clamp_future_timestamp, display_duration_from_wire,
+    ContentKind, ConversationContent, ConversationItem, DeliveryStatus, StoredAttachment,
+    StoryItem, clamp_future_timestamp, display_duration_from_wire,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,11 +31,11 @@ impl EntryKind {
         Self::ALL.into_iter().find(|k| k.as_str() == value)
     }
 
-    pub fn model(self) -> EntryModel {
+    pub fn content_kind(self) -> ContentKind {
         match self {
-            Self::Message => EntryModel::DirectMessage,
-            Self::Pix => EntryModel::Pix,
-            Self::Story => EntryModel::Story,
+            Self::Message => ContentKind::DirectMessage,
+            Self::Pix => ContentKind::Pix,
+            Self::Story => ContentKind::Story,
         }
     }
 }

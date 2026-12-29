@@ -23,7 +23,7 @@ import uniffi.obscura_core.AuthState
 import uniffi.obscura_core.ClientEventListener
 import uniffi.obscura_core.ConnectionState
 import uniffi.obscura_core.ConversationContent
-import uniffi.obscura_core.EntryModel
+import uniffi.obscura_core.ContentKind
 import uniffi.obscura_core.FriendStatus
 import uniffi.obscura_core.HttpRequest
 import uniffi.obscura_core.HttpResponse
@@ -155,14 +155,14 @@ private class LiveLogger : ObscuraLogger {
 
 private class LiveListener : ClientEventListener {
     val friendRequests = AtomicInteger(0)
-    val models = Collections.synchronizedList(mutableListOf<EntryModel>())
+    val kinds = Collections.synchronizedList(mutableListOf<ContentKind>())
     override fun onConnectionStateChanged(state: ConnectionState) {}
     override fun onAuthStateChanged(state: AuthState) {}
     override fun onFriendsChanged() {}
     override fun onIdentityChanged() {}
     override fun onFriendRequestReceived() { friendRequests.incrementAndGet() }
-    override fun onMessageReceived(model: EntryModel) { models += model }
-    override fun onDeliveryChanged(model: EntryModel) {}
+    override fun onContentReceived(kind: ContentKind) { kinds += kind }
+    override fun onDeliveryChanged(kind: ContentKind) {}
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
 }
 
@@ -244,10 +244,10 @@ class LiveServerIntegrationTest {
             // 1:1 Direct message & seen receipt
             val greeting = ConversationContent.Message("Hello live server!")
             val msgId = alice.sendMessage(bobId, greeting.text)
-            waitUntil { bob.getMessages().any { it.content == greeting } }
-            bob.markSeen(bob.getMessages().single { it.content == greeting }.id)
+            waitUntil { bob.getConversationItems().any { it.content == greeting } }
+            bob.markSeen(bob.getConversationItems().single { it.content == greeting }.id)
             waitUntil {
-                alice.getMessages().any { it.id == msgId && it.viewedAt != null }
+                alice.getConversationItems().any { it.id == msgId && it.viewedAt != null }
             }
 
             // Capture (Pix + Story) upload and download
@@ -266,10 +266,10 @@ class LiveServerIntegrationTest {
             )
 
             waitUntil {
-                bob.getMessages().any { it.content is ConversationContent.Pix } &&
+                bob.getConversationItems().any { it.content is ConversationContent.Pix } &&
                     bob.getStories().any { it.authorUserId == aliceId }
             }
-            val bobPix = bob.getMessages().first { it.content is ConversationContent.Pix }
+            val bobPix = bob.getConversationItems().first { it.content is ConversationContent.Pix }
             val downloadedPath = bob.downloadAttachmentToCache(bobPix.id)
             assertTrue(Files.exists(Path.of(downloadedPath)))
 
@@ -294,7 +294,7 @@ class LiveServerIntegrationTest {
                 alice.approveLink(linkReq.code())
                 aliceTablet.completeLink(linkReq)
                 assertEquals(AuthState.AUTHENTICATED, aliceTablet.authState())
-                assertTrue(aliceTablet.getMessages().any { it.content == greeting })
+                assertTrue(aliceTablet.getConversationItems().any { it.content == greeting })
             } finally {
                 aliceTablet.shutdown()
             }

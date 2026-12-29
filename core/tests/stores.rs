@@ -18,10 +18,10 @@ use obscura_core::store::{
     device_store::{self, LocalDevice},
     friend_store::{self, FriendList},
     history_sync, identity_store,
-    outbox::{self, Fact, Outcome, Owed, Subject},
+    outbox::{self, Fact, Outcome, Outgoing, Owed},
 };
 use obscura_core::types::{
-    DeliveryStatus, EntryModel, Friend, FriendIdentity, FriendStatus, IdentityVerification,
+    ContentKind, DeliveryStatus, Friend, FriendIdentity, FriendStatus, IdentityVerification,
     MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem, STORY_MAX_AGE_MS, StoredAttachment,
 };
 
@@ -558,7 +558,10 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
         let copied = content_store::get_entries(ctx.conn, 3_000)?;
         let bare = |all: &[StoredEntry]| all.iter().map(|e| e.entry.clone()).collect::<Vec<_>>();
         assert_eq!(bare(&copied), bare(&entries));
-        assert_eq!(content_store::get_conversations(ctx.conn, 3_000)?.len(), 2);
+        assert_eq!(
+            content_store::get_conversation_items(ctx.conn, 3_000)?.len(),
+            2
+        );
         assert_eq!(content_store::get_stories(ctx.conn, 3_000)?.len(), 1);
         assert_eq!(content_store::get_profiles(ctx.conn)?.len(), 1);
         Ok(())
@@ -574,17 +577,17 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
         .await
         .unwrap();
     assert_eq!(
-        outcome.touched_models,
+        outcome.touched_kinds,
         vec![
-            EntryModel::DirectMessage,
-            EntryModel::Pix,
-            EntryModel::Story,
+            ContentKind::DirectMessage,
+            ContentKind::Pix,
+            ContentKind::Story,
         ]
     );
-    assert_eq!(outcome.purged_media_refs, vec!["att_exp".to_owned()]);
+    assert_eq!(outcome.media_to_purge, vec!["att_exp".to_owned()]);
     assert!(outcome.should_checkpoint);
     db.truncate_wal().await.unwrap();
-    for mref in &outcome.purged_media_refs {
+    for mref in &outcome.media_to_purge {
         attachment::purge_cached(&cache_dir, mref).unwrap();
         let m = mref.clone();
         db.write_tx(move |ctx| content_store::remove_pending_media_purge(ctx.conn, &m))
@@ -704,13 +707,13 @@ impl Phone {
             .unwrap();
     }
 
-    async fn owed(&self) -> Vec<(Subject, Owed)> {
+    async fn owed(&self) -> Vec<(Owed, Outgoing)> {
         self.db
             .read(|conn| {
                 let mut all = Vec::new();
-                for subject in outbox::pending(conn, NOW)? {
-                    let owed = outbox::load(conn, &subject, "alice", NOW)?.unwrap();
-                    all.push((subject, owed));
+                for owed in outbox::all_owed(conn, NOW)? {
+                    let outgoing = outbox::build(conn, &owed, "alice", NOW)?.unwrap();
+                    all.push((owed, outgoing));
                 }
                 Ok(all)
             })
@@ -718,10 +721,10 @@ impl Phone {
             .unwrap()
     }
 
-    async fn settle(&self, (subject, owed): &(Subject, Owed), recipient: &str, outcome: Outcome) {
-        let (subject, owed, recipient) = (subject.clone(), owed.clone(), recipient.to_owned());
+    async fn settle(&self, (owed, outgoing): &(Owed, Outgoing), recipient: &str, outcome: Outcome) {
+        let (owed, outgoing, recipient) = (owed.clone(), outgoing.clone(), recipient.to_owned());
         self.db
-            .write_tx(move |ctx| outbox::settle(ctx, &subject, &owed, &[recipient], outcome))
+            .write_tx(move |ctx| outbox::settle(ctx, &owed, &outgoing, &[recipient], outcome))
             .await
             .unwrap();
     }
@@ -753,12 +756,12 @@ async fn a_fact_is_owed_once_and_sent_as_it_stands() {
     phone.owe_profile("Old", &["bob", "carol"]).await;
     let sent = phone.owed().await;
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, Subject::Profile);
+    assert_eq!(sent[0].0, Owed::Profile);
     assert_eq!(sent[0].1.message, profile("Old").to_client_message());
 
     phone.owe_profile("New", &["bob"]).await;
     for recipient in ["bob", "carol"] {
-        phone.settle(&sent[0], recipient, Outcome::Delivered).await;
+        phone.settle(&sent[0], recipient, Outcome::Sent).await;
     }
     let left = phone.owed().await;
     assert_eq!(left.len(), 1);
@@ -767,7 +770,7 @@ async fn a_fact_is_owed_once_and_sent_as_it_stands() {
 
     phone.settle(&left[0], "bob", Outcome::Refused).await;
     assert_eq!(phone.owed().await, left);
-    phone.settle(&left[0], "bob", Outcome::Delivered).await;
+    phone.settle(&left[0], "bob", Outcome::Sent).await;
     assert!(phone.owed().await.is_empty());
 }
 
@@ -782,7 +785,7 @@ async fn an_entry_remembers_what_became_of_it() {
     let sent = phone.owed().await.remove(0);
     assert_eq!(sent.1.message, message("dm_1", "alice").to_client_message());
 
-    phone.settle(&sent, "alice", Outcome::Delivered).await;
+    phone.settle(&sent, "alice", Outcome::Sent).await;
     assert_eq!(phone.status(dm).await, Some(Sending));
     assert_eq!(phone.changes(), 0);
 
@@ -793,7 +796,7 @@ async fn an_entry_remembers_what_became_of_it() {
     }
     assert_eq!(phone.owed().await[0].1.recipients, ["bob"]);
 
-    phone.settle(&sent, "bob", Outcome::Delivered).await;
+    phone.settle(&sent, "bob", Outcome::Sent).await;
     assert_eq!(phone.status(dm).await, Some(Sent));
     assert_eq!(phone.changes(), 2);
     assert!(phone.owed().await.is_empty());
@@ -828,7 +831,7 @@ async fn cancelling_a_recipient_keeps_what_never_arrived_on_record() {
 
     phone.settle(&under_way, "bob", Outcome::Refused).await;
     assert_eq!(phone.status(bob_only).await, Some(DeliveryStatus::Failed));
-    phone.settle(&under_way, "bob", Outcome::Delivered).await;
+    phone.settle(&under_way, "bob", Outcome::Sent).await;
     assert_eq!(phone.status(bob_only).await, Some(DeliveryStatus::Sent));
 }
 
@@ -860,8 +863,8 @@ async fn an_entry_is_told_apart_by_its_author_and_takes_its_deliveries_with_it()
         .unwrap()
         .expect("another author may use the same id");
     assert_eq!(
-        sweep(story_expired).await.touched_models,
-        [EntryModel::Story]
+        sweep(story_expired).await.touched_kinds,
+        [ContentKind::Story]
     );
     assert_eq!(phone.status(own).await, Some(DeliveryStatus::Sending));
 

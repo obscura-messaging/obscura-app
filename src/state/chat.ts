@@ -29,7 +29,7 @@ export function nextPeerTypingState(
   friendUserId: string,
   event: ObscuraEvent,
 ): boolean {
-  if (event.type === 'messageReceived' && event.model === 'directMessage') {
+  if (event.type === 'contentReceived' && event.kind === 'directMessage') {
     return false;
   }
   if (event.type === 'typingChanged' && event.peerUserId === friendUserId) {

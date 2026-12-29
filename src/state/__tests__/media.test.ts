@@ -47,7 +47,7 @@ describe('sendCapture', () => {
     await sendCapture(CAPTURE, [BOB, CAROL], true);
 
     expect(bridge.__calls.filter(c => c === 'sendCapture')).toHaveLength(1);
-    expect(await Obscura.getMessages()).toEqual([
+    expect(await Obscura.getConversationItems()).toEqual([
       expect.objectContaining({
         kind: 'pix',
         peerUserId: BOB.userId,
@@ -88,7 +88,7 @@ describe('sendCapture', () => {
   it('refreshes only the slices it wrote to', async () => {
     bridge.__calls.length = 0;
     await sendCapture(CAPTURE, [], true);
-    expect(bridge.__calls).not.toContain('getMessages');
+    expect(bridge.__calls).not.toContain('getConversationItems');
     expect(useStore.getState().stories).toHaveLength(1);
   });
 
@@ -133,7 +133,7 @@ describe('sendCapture', () => {
     await expect(sendCapture(CAPTURE, [BOB], true)).rejects.toMatchObject({ code: 'RESIZE_ERROR' });
     expect(bridge.__calls).not.toContain('sendCapture');
     expect(bridge.deletedFiles).not.toContain(CAPTURE.path);
-    expect(await Obscura.getMessages()).toEqual([]);
+    expect(await Obscura.getConversationItems()).toEqual([]);
     expect(await Obscura.getStories()).toEqual([]);
   });
 

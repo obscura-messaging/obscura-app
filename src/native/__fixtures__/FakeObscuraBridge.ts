@@ -10,7 +10,7 @@ import type {
   CaptureRequest,
   ConnectionState,
   DeviceInfo,
-  EntryModel,
+  ContentKind,
   Friend,
   LaunchIntent,
   LoginScenario,
@@ -61,7 +61,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
   private deferred = new Map<string, Promise<void>>();
   private loginQueue: LoginScenario[] = [];
   private unreachable = new Set<string>();
-  private sweepResult: EntryModel[] = ['directMessage', 'pix', 'story'];
+  private sweepResult: ContentKind[] = ['directMessage', 'pix', 'story'];
   private linkCode: string | null = null;
   private linkWait: { resolve: () => void; reject: (e: Error) => void } | null = null;
   private seq = 1_700_000_000_000;
@@ -107,8 +107,8 @@ export class FakeObscuraBridge implements ObscuraBridge {
 
   removeListeners(_count: number): void {}
 
-  getMessages(): Promise<RawConversationItem[]> {
-    return this.step('getMessages', () => [...this.messages]);
+  getConversationItems(): Promise<RawConversationItem[]> {
+    return this.step('getConversationItems', () => [...this.messages]);
   }
   getStories(): Promise<RawStoryItem[]> {
     return this.step('getStories', () => [...this.stories]);
@@ -116,7 +116,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
   getProfiles(): Promise<ProfileItem[]> {
     return this.step('getProfiles', () => [...this.profiles]);
   }
-  sweepExpired(): Promise<EntryModel[]> {
+  sweepExpired(): Promise<ContentKind[]> {
     return this.step('sweepExpired', () => [...this.sweepResult]);
   }
 
@@ -378,7 +378,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
     return this.step('getFriends', () => [...this.friends]);
   }
 
-  /** Like the kit: a number only for a friend whose identity key is known (see `__setIdentityKnown`). */
+  /** Like the core: a number only for a friend whose identity key is known (see `__setIdentityKnown`). */
   getSafetyNumber(userId: string): Promise<string> {
     return this.step('getSafetyNumber', () => {
       const number = this.safetyNumbers.get(userId);
@@ -530,17 +530,17 @@ export class FakeObscuraBridge implements ObscuraBridge {
       item.delivery = 'sent';
       this.__emit({
         type: 'deliveryChanged',
-        model: item.kind === 'pix' ? 'pix' : 'directMessage',
+        kind: item.kind === 'pix' ? 'pix' : 'directMessage',
       });
     }
     for (const story of this.stories) {
       if (story.delivery !== 'sending' || this.storyOwed()) continue;
       story.delivery = 'sent';
-      this.__emit({ type: 'deliveryChanged', model: 'story' });
+      this.__emit({ type: 'deliveryChanged', kind: 'story' });
     }
   }
-  __setSweepResult(models: EntryModel[]): void {
-    this.sweepResult = models;
+  __setSweepResult(kinds: ContentKind[]): void {
+    this.sweepResult = kinds;
   }
 
   __deliverMessage(input: Partial<RawDirectMessageItem> = {}): RawDirectMessageItem {
@@ -557,7 +557,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       content: input.content ?? 'hello',
     };
     this.messages.push(item);
-    this.__emit({ type: 'messageReceived', model: 'directMessage' });
+    this.__emit({ type: 'contentReceived', kind: 'directMessage' });
     return item;
   }
 
@@ -593,7 +593,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       displayDuration: input.displayDuration ?? 5,
     };
     this.messages.push(item);
-    this.__emit({ type: 'messageReceived', model: 'pix' });
+    this.__emit({ type: 'contentReceived', kind: 'pix' });
     return item;
   }
 
@@ -604,7 +604,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
     const opts = typeof input === 'string' ? { entryId: input, viewedAt: viewedAtArg } : input;
     const item = this.messages.find(m => m.id === opts.entryId);
     if (item && item.viewedAt === null) item.viewedAt = opts.viewedAt ?? opts.sentAt ?? ++this.seq;
-    this.__emit({ type: 'messageReceived', model: 'seen' });
+    this.__emit({ type: 'contentReceived', kind: 'seen' });
   }
 
   __deliverStory(
@@ -631,7 +631,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       delivery: null,
     };
     this.stories.push(story);
-    this.__emit({ type: 'messageReceived', model: 'story' });
+    this.__emit({ type: 'contentReceived', kind: 'story' });
     return story;
   }
 
@@ -648,7 +648,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       bio: input.bio ?? '',
     };
     this.profiles = [...this.profiles.filter(p => p.userId !== input.userId), profile];
-    this.__emit({ type: 'messageReceived', model: 'profile' });
+    this.__emit({ type: 'contentReceived', kind: 'profile' });
     return profile;
   }
 
@@ -667,7 +667,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
   __setIdentityKnown(userId: string, safetyNumber: string): void {
     this.safetyNumbers.set(userId, safetyNumber);
   }
-  /** Like the kit when a peer resets their account: a new number, a notice, and `identityChanged`. */
+  /** Like the core when a peer resets their account: a new number, a notice, and `identityChanged`. */
   __changeIdentity(userId: string, safetyNumber: string): void {
     this.safetyNumbers.set(userId, safetyNumber);
     this.friends = this.friends.map(f =>

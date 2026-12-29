@@ -12,7 +12,7 @@ use obscura_core::proto::client::{
     ClientMessage, FriendRequest, StoryPost, client_message::Payload,
 };
 use obscura_core::types::{
-    AuthState, ConnectionState, ConversationContent, DeliveryStatus, EntryModel, FriendStatus,
+    AuthState, ConnectionState, ContentKind, ConversationContent, DeliveryStatus, FriendStatus,
     LoginScenario, MAX_EPHEMERAL_AGE_MS, MediaType, PushPlatform, STORY_MAX_AGE_MS, TypingState,
 };
 use obscura_core::{AccountStorageHost, SessionManager, SessionManagerConfig};
@@ -79,7 +79,7 @@ async fn run(
                 .await
         }
         Op::Seen => {
-            let id = client.get_messages().await?[0].id;
+            let id = client.get_conversation_items().await?[0].id;
             client.mark_seen(id).await
         }
         Op::Request => client.add_friend_by_code(bob_code).await,
@@ -97,7 +97,7 @@ async fn agrees(op: Op, cast: &Cast, alice_uid: &str, bob_uid: &str) -> bool {
     match op {
         Op::Message | Op::Pix | Op::Seen => {
             for who in everyone {
-                let messages = who.client.get_messages().await.unwrap();
+                let messages = who.client.get_conversation_items().await.unwrap();
                 let [message] = &messages[..] else {
                     return false;
                 };
@@ -188,7 +188,13 @@ async fn converges(op: Op, fault: Fault) -> bool {
             .unwrap();
         for who in [&alice, &alice_tablet] {
             assert!(
-                eventually(async || !who.client.get_messages().await.unwrap().is_empty()).await
+                eventually(async || !who
+                    .client
+                    .get_conversation_items()
+                    .await
+                    .unwrap()
+                    .is_empty())
+                .await
             );
         }
     }
@@ -211,24 +217,17 @@ async fn converges(op: Op, fault: Fault) -> bool {
         bob,
     };
     let mut ok = eventually(async || agrees(op, &cast, &alice_uid, &bob_uid).await).await;
-    let model = match op {
-        Op::Message => Some(EntryModel::DirectMessage),
-        Op::Pix => Some(EntryModel::Pix),
-        Op::Story => Some(EntryModel::Story),
+    let kind = match op {
+        Op::Message => Some(ContentKind::DirectMessage),
+        Op::Pix => Some(ContentKind::Pix),
+        Op::Story => Some(ContentKind::Story),
         _ => None,
     };
-    if ok && let Some(model) = model {
+    if ok && let Some(kind) = kind {
         for who in [&cast.bob, &cast.alice_tablet] {
-            wait_until(|| {
-                who.listener
-                    .models_received
-                    .lock()
-                    .unwrap()
-                    .contains(&model)
-            })
-            .await;
-            let received = who.listener.models_received.lock().unwrap().clone();
-            ok &= received.iter().filter(|m| **m == model).count() == 1;
+            wait_until(|| who.listener.kinds_received.lock().unwrap().contains(&kind)).await;
+            let received = who.listener.kinds_received.lock().unwrap().clone();
+            ok &= received.iter().filter(|m| **m == kind).count() == 1;
         }
     }
     for who in [&cast.alice, &cast.alice_tablet, &cast.bob] {
@@ -252,11 +251,11 @@ async fn every_operation_converges_after_every_interruption() {
 }
 
 async fn messages(who: &ClientHarness) -> usize {
-    who.client.get_messages().await.unwrap().len()
+    who.client.get_conversation_items().await.unwrap().len()
 }
 
 async fn statuses(who: &ClientHarness) -> Vec<Option<DeliveryStatus>> {
-    let messages = who.client.get_messages().await.unwrap();
+    let messages = who.client.get_conversation_items().await.unwrap();
     messages.iter().map(|m| m.delivery).collect()
 }
 
@@ -363,7 +362,7 @@ async fn a_failed_send_is_retried_while_connected() {
     wait_until(|| !alice.listener.delivery_changes.lock().unwrap().is_empty()).await;
     assert_eq!(
         *alice.listener.delivery_changes.lock().unwrap(),
-        [EntryModel::DirectMessage]
+        [ContentKind::DirectMessage]
     );
     shut_down(&[&alice, &bob]).await;
 }
@@ -411,7 +410,7 @@ async fn expired_entries_are_never_sent_but_their_receipts_are() {
     alice.client.disconnect();
     alice.net.set_fault(Fault::Offline);
     capture(&alice, vec![], true).await.unwrap();
-    let received = alice.client.get_messages().await.unwrap()[0].id;
+    let received = alice.client.get_conversation_items().await.unwrap()[0].id;
     alice.client.mark_seen(received).await.unwrap();
     alice.delivery_pass().await;
     now.fetch_add(STORY_MAX_AGE_MS + 1, Ordering::SeqCst);
@@ -421,9 +420,11 @@ async fn expired_entries_are_never_sent_but_their_receipts_are() {
     alice.net.set_fault(Fault::None);
     alice.client.connect().await.unwrap();
     assert!(
-        eventually(async || bob.client.get_messages().await.unwrap()[0]
-            .viewed_at
-            .is_some())
+        eventually(
+            async || bob.client.get_conversation_items().await.unwrap()[0]
+                .viewed_at
+                .is_some()
+        )
         .await
     );
     alice.delivery_pass().await;
@@ -581,7 +582,10 @@ async fn a_story_for_more_friends_than_one_request_holds_reaches_them_all() {
     capture(&alice, vec![], true).await.unwrap();
     alice.net.set_fault(Fault::None);
     alice.client.connect().await.unwrap();
-    alice.client.finish_delivery(Duration::from_secs(120)).await;
+    alice
+        .client
+        .wait_for_delivery(Duration::from_secs(120))
+        .await;
     let stories = alice.client.get_stories().await.unwrap();
     assert_eq!(
         stories[0].delivery,
@@ -770,7 +774,7 @@ async fn suspending_lets_a_send_under_way_finish_but_never_waits_offline() {
         manager.start_restore();
         let client = manager.ready_client().await.unwrap();
         wait_until(|| client.connection_state() == ConnectionState::Connected).await;
-        client.finish_delivery(Duration::from_secs(5)).await;
+        client.wait_for_delivery(Duration::from_secs(5)).await;
         net.set_fault(fault);
         client
             .send_message(bob_uid.clone(), "bye".to_owned())

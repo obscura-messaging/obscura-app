@@ -92,7 +92,7 @@ via UniFFI avoids maintaining two parallel protocol, storage, and protobuf stack
   fact owed again while its old version is being sent gets a new sequence
   number, so that delivery does not settle it.
 - **What became of an entry is recorded, not inferred:** Each recipient of an
-  entry keeps a row until the entry is erased. If delivered rows were simply
+  entry keeps a row until the entry is erased. If sent rows were simply
   removed, a refusal or a removed friend would look the same as success. Only
   the sending device has these rows, so the others make no claim. "Sent" means
   the server took it; whether the friend saw it is what the receipt says.

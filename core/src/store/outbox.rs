@@ -21,7 +21,7 @@ use crate::types::{Friend, FriendStatus, MAX_EPHEMERAL_AGE_MS};
 pub const DELIVERY_STATUS: &str = "(SELECT CASE
         WHEN count(*) = 0 THEN NULL
         WHEN sum(d.state = 'waiting') > 0 THEN 'sending'
-        WHEN sum(d.state = 'delivered') > 0 THEN 'sent'
+        WHEN sum(d.state = 'sent') > 0 THEN 'sent'
         ELSE 'failed'
     END FROM deliveries d WHERE d.entry_id = e.id AND d.recipient_user_id != e.author_user_id)";
 
@@ -53,7 +53,7 @@ impl Fact {
 
 /// One message to deliver, to everyone still owed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Subject {
+pub enum Owed {
     Friendship {
         user_id: String,
     },
@@ -68,7 +68,7 @@ pub enum Subject {
     },
 }
 
-impl Subject {
+impl Owed {
     /// The fact this is, and its one recipient if each is told something different.
     fn fact(&self) -> Option<(Fact, Option<&str>)> {
         match self {
@@ -81,7 +81,7 @@ impl Subject {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Owed {
+pub struct Outgoing {
     pub message: ClientMessage,
     pub recipients: Vec<String>,
     /// The newest fact row `message` answers; a fact owed again since then stays owed.
@@ -90,7 +90,7 @@ pub struct Owed {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    Delivered,
+    Sent,
     /// Entries report this to the user. Everything refused stays owed.
     Refused,
 }
@@ -144,8 +144,8 @@ pub fn owe_entry<'a>(
 }
 
 /// Everything owed now: facts first, as the rest may make no sense without them.
-pub fn pending(conn: &Connection, now_ms: i64) -> Result<Vec<Subject>, ObscuraError> {
-    let mut subjects = conn
+pub fn all_owed(conn: &Connection, now_ms: i64) -> Result<Vec<Owed>, ObscuraError> {
+    let mut owed = conn
         .prepare_cached(
             "SELECT fact, recipient_user_id, min(seq) AS first FROM owed_facts
              GROUP BY fact, CASE fact WHEN 'friendship' THEN recipient_user_id END
@@ -153,50 +153,50 @@ pub fn pending(conn: &Connection, now_ms: i64) -> Result<Vec<Subject>, ObscuraEr
         )?
         .query_map([], |r| {
             Ok(match parsed(r, "fact", Fact::parse)? {
-                Fact::Friendship => Subject::Friendship { user_id: r.get(1)? },
-                Fact::FriendList => Subject::FriendList,
-                Fact::Profile => Subject::Profile,
+                Fact::Friendship => Owed::Friendship { user_id: r.get(1)? },
+                Fact::FriendList => Owed::FriendList,
+                Fact::Profile => Owed::Profile,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    subjects.extend(
+    owed.extend(
         conn.prepare_cached(
             "SELECT author_user_id, wire_id FROM owed_receipts WHERE viewed_at > ?1
              GROUP BY author_user_id, wire_id ORDER BY min(viewed_at)",
         )?
         .query_map(params![now_ms - MAX_EPHEMERAL_AGE_MS], |r| {
-            Ok(Subject::Receipt {
+            Ok(Owed::Receipt {
                 author_user_id: r.get(0)?,
                 wire_id: r.get(1)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?,
     );
-    subjects.extend(
+    owed.extend(
         conn.prepare_cached(
             "SELECT id FROM entries WHERE expires_at > ?1 AND id IN (
                  SELECT entry_id FROM deliveries WHERE state IN ('waiting', 'refused')
              ) ORDER BY sent_at, id",
         )?
-        .query_map(params![now_ms], |r| Ok(Subject::Entry { id: r.get(0)? }))?
+        .query_map(params![now_ms], |r| Ok(Owed::Entry { id: r.get(0)? }))?
         .collect::<Result<Vec<_>, _>>()?,
     );
-    Ok(subjects)
+    Ok(owed)
 }
 
-/// Builds the message for `subject` as things stand now; `None` if it is no longer owed.
-pub fn load(
+/// Builds the message for `owed` as things stand now; `None` if it is no longer owed.
+pub fn build(
     conn: &Connection,
-    subject: &Subject,
+    owed: &Owed,
     own_username: &str,
     now_ms: i64,
-) -> Result<Option<Owed>, ObscuraError> {
+) -> Result<Option<Outgoing>, ObscuraError> {
     let at_now = |payload| ClientMessage {
         timestamp: now_ms.max(0) as u64,
         payload: Some(payload),
     };
-    let message = match subject {
-        Subject::Friendship { user_id } => {
+    let message = match owed {
+        Owed::Friendship { user_id } => {
             match friend_store::get(conn, user_id)?.map(|f| f.status) {
                 Some(FriendStatus::PendingSent) => {
                     Some(at_now(Payload::FriendRequest(FriendRequest {
@@ -209,18 +209,18 @@ pub fn load(
                 Some(FriendStatus::PendingReceived) | None => None,
             }
         }
-        Subject::FriendList => {
+        Owed::FriendList => {
             let list = friend_store::list(conn)?;
             Some(at_now(Payload::FriendListSync(FriendListSync {
                 version: list.version,
                 friends: list.friends.iter().map(Friend::to_proto).collect(),
             })))
         }
-        Subject::Profile => match device_store::local_user(conn)? {
+        Owed::Profile => match device_store::local_user(conn)? {
             Some(own) => content_store::get_profile(conn, &own)?.map(|p| p.to_client_message()),
             None => None,
         },
-        Subject::Receipt {
+        Owed::Receipt {
             author_user_id,
             wire_id,
         } => conn
@@ -236,29 +236,29 @@ pub fn load(
                     viewed_at: viewed_at.max(0) as u64,
                 }))
             }),
-        Subject::Entry { id } => {
+        Owed::Entry { id } => {
             content_store::get_entry(conn, *id, now_ms)?.map(|e| e.entry.to_client_message())
         }
     };
     let Some(message) = message else {
         return Ok(None);
     };
-    let (recipients, through_seq) = recipients(conn, subject)?;
-    Ok((!recipients.is_empty()).then_some(Owed {
+    let (recipients, through_seq) = recipients(conn, owed)?;
+    Ok((!recipients.is_empty()).then_some(Outgoing {
         message,
         recipients,
         through_seq,
     }))
 }
 
-fn recipients(conn: &Connection, subject: &Subject) -> Result<(Vec<String>, i64), ObscuraError> {
+fn recipients(conn: &Connection, owed: &Owed) -> Result<(Vec<String>, i64), ObscuraError> {
     let names = |sql: &str, args: &[&dyn ToSql]| {
         conn.prepare_cached(sql)?
             .query_map(args, |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()
     };
-    if let Some((fact, only)) = subject.fact() {
-        let owed = names(
+    if let Some((fact, only)) = owed.fact() {
+        let user_ids = names(
             "SELECT recipient_user_id FROM owed_facts
              WHERE fact = ?1 AND recipient_user_id = ifnull(?2, recipient_user_id)",
             &[&fact.as_str(), &only],
@@ -268,10 +268,10 @@ fn recipients(conn: &Connection, subject: &Subject) -> Result<(Vec<String>, i64)
             params![fact.as_str()],
             |r| r.get(0),
         )?;
-        return Ok((owed, through_seq));
+        return Ok((user_ids, through_seq));
     }
-    let owed = match subject {
-        Subject::Receipt {
+    let user_ids = match owed {
+        Owed::Receipt {
             author_user_id,
             wire_id,
         } => names(
@@ -279,32 +279,32 @@ fn recipients(conn: &Connection, subject: &Subject) -> Result<(Vec<String>, i64)
              WHERE author_user_id = ?1 AND wire_id = ?2",
             &[author_user_id, wire_id],
         )?,
-        Subject::Entry { id } => names(
+        Owed::Entry { id } => names(
             "SELECT recipient_user_id FROM deliveries
              WHERE entry_id = ?1 AND state IN ('waiting', 'refused')",
             &[id],
         )?,
         _ => Vec::new(),
     };
-    Ok((owed, 0))
+    Ok((user_ids, 0))
 }
 
 /// Records what became of `owed` for some of its recipients.
 pub fn settle(
     ctx: &DbContext<'_>,
-    subject: &Subject,
     owed: &Owed,
+    outgoing: &Outgoing,
     recipients: &[String],
     outcome: Outcome,
 ) -> Result<(), ObscuraError> {
-    if let Subject::Entry { id } = subject {
+    if let Owed::Entry { id } = owed {
         let mut changed = Vec::new();
         for recipient in recipients {
             changed.extend(match outcome {
                 // Whether or not it was cancelled meanwhile, it arrived.
-                Outcome::Delivered => update_states(
+                Outcome::Sent => update_states(
                     ctx.conn,
-                    "UPDATE deliveries SET state = 'delivered'
+                    "UPDATE deliveries SET state = 'sent'
                      WHERE entry_id = ?1 AND recipient_user_id = ?2 RETURNING entry_id, recipient_user_id",
                     params![id, recipient],
                 )?,
@@ -323,15 +323,15 @@ pub fn settle(
         return Ok(());
     }
     for recipient in recipients {
-        if let Some((fact, _)) = subject.fact() {
+        if let Some((fact, _)) = owed.fact() {
             ctx.conn.execute(
                 "DELETE FROM owed_facts WHERE fact = ?1 AND recipient_user_id = ?2 AND seq <= ?3",
-                params![fact.as_str(), recipient, owed.through_seq],
+                params![fact.as_str(), recipient, outgoing.through_seq],
             )?;
-        } else if let Subject::Receipt {
+        } else if let Owed::Receipt {
             author_user_id,
             wire_id,
-        } = subject
+        } = owed
         {
             ctx.conn.execute(
                 "DELETE FROM owed_receipts
@@ -360,7 +360,7 @@ pub fn cancel_recipient(ctx: &DbContext<'_>, user_id: &str) -> Result<(), Obscur
     announce(ctx, changed)
 }
 
-pub fn remove_expired(conn: &Connection, now_ms: i64) -> Result<usize, ObscuraError> {
+pub fn remove_expired_receipts(conn: &Connection, now_ms: i64) -> Result<usize, ObscuraError> {
     Ok(conn.execute(
         "DELETE FROM owed_receipts WHERE viewed_at <= ?1",
         params![now_ms - MAX_EPHEMERAL_AGE_MS],
@@ -395,7 +395,7 @@ fn announce(ctx: &DbContext<'_>, changed: Vec<(i64, String)>) -> Result<(), Obsc
         kinds.extend(kind.map(|kind| (id, kind)));
     }
     for kind in kinds.into_values() {
-        ctx.push_effect(PostCommitEffect::DeliveryChanged(kind.model()));
+        ctx.push_effect(PostCommitEffect::DeliveryChanged(kind.content_kind()));
     }
     Ok(())
 }

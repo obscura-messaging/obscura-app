@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ObscuraError;
 use crate::network::gateway::GatewayInner;
-use crate::types::{AuthState, ConnectionState, EntryModel};
+use crate::types::{AuthState, ConnectionState, ContentKind};
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,9 +50,9 @@ pub trait ClientEventListener: Send + Sync {
     /// `on_friends_changed`, so the event carries nothing a host could log.
     fn on_identity_changed(&self);
     fn on_friend_request_received(&self);
-    fn on_message_received(&self, model: EntryModel);
-    /// The `delivery` of an entry changed; re-read entries of `model`.
-    fn on_delivery_changed(&self, model: EntryModel);
+    fn on_content_received(&self, kind: ContentKind);
+    /// The `delivery` of an entry changed; re-read entries of `kind`.
+    fn on_delivery_changed(&self, kind: ContentKind);
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool);
 }
 

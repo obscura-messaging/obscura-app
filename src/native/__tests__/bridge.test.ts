@@ -20,7 +20,7 @@ describe('onObscuraEvent', () => {
   });
 });
 
-describe('Obscura.getMessages', () => {
+describe('Obscura.getConversationItems', () => {
   it('transforms RawConversationItem into DirectMessageItem | PixItem, parses captionMeta, and normalizes mediaType', async () => {
     const boldMeta = {
       style: 'bold' as const,
@@ -71,7 +71,7 @@ describe('Obscura.getMessages', () => {
       },
     ];
 
-    const items = await Obscura.getMessages();
+    const items = await Obscura.getConversationItems();
 
     expect(items).toEqual([
       {
@@ -130,7 +130,7 @@ describe('Obscura.getMessages', () => {
       },
     ];
 
-    await expect(Obscura.getMessages()).rejects.toThrow('Invalid media type: image/jpeg');
+    await expect(Obscura.getConversationItems()).rejects.toThrow('Invalid media type: image/jpeg');
   });
 });
 
