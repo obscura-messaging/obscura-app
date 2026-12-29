@@ -24,6 +24,7 @@ export type RootStackParamList = {
   Auth: undefined;
   MainTabs: NavigatorScreenParams<MainTabParamList> | undefined;
   Chat: { userId: string; username: string };
+  Friend: { userId: string; username: string };
   SafetyNumber: { userId: string; username: string };
   MediaPreview: { path: string; mediaType: MediaType };
   RecipientPicker: Capture;

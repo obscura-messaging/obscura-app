@@ -220,7 +220,13 @@ impl AuthManager {
         let response = self
             .api()
             .register_user(username, password, &self.device_name, &device_keys)
-            .await?;
+            .await
+            .map_err(|e| match e {
+                ObscuraError::Http { status: 409, .. } => {
+                    ObscuraError::invalid_arg("That username is taken")
+                }
+                e => e,
+            })?;
         self.install(
             response.clone(),
             username,

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Text, StyleSheet, Platform } from 'react-native';
 import { toast } from '../components/Toast';
 import { Button, Card, Screen } from '../components/ui';
-import { errorMessage } from '../domain/errors';
+import { reportError } from '../utils/log';
 import { safetyNumberRows, verificationView } from '../domain/verification';
 import { useFriend } from '../state/store';
 import {
@@ -34,7 +34,7 @@ export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber
       })
       .catch(e => {
         if (cancelled) return;
-        setLoadError(errorMessage(e));
+        setLoadError(reportError('safetyNumber.load', e));
       });
     return () => {
       cancelled = true;
@@ -56,7 +56,7 @@ export function SafetyNumberScreen({ route }: RootStackScreenProps<'SafetyNumber
       if (view.action.kind === 'markVerified') await markVerified(userId);
       else await clearVerified(userId);
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(reportError('safetyNumber.verify', e));
     } finally {
       setBusy(false);
     }

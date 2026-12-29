@@ -89,19 +89,6 @@ export interface LaunchIntent {
 export type LoginScenario =
   'existingDevice' | 'linkRequired' | 'deviceMismatch' | 'invalidCredentials';
 
-/** The `code` of a core rejection, mirroring `error_code` in `core/src/error.rs`. Other failures use a per-method code. */
-export type ObscuraErrorCode =
-  | 'NOT_AUTHENTICATED'
-  | 'INVALID_ARGUMENT'
-  | 'INVALID_FRIEND_CODE'
-  | 'HTTP_ERROR'
-  | 'CONNECTION_FAILED'
-  | 'SEND_FAILED'
-  | 'PROTOCOL_VIOLATION'
-  | 'STORAGE_ERROR'
-  | 'NOT_PRIMARY'
-  | 'LINK_FAILED';
-
 type EventModule = NonNullable<ConstructorParameters<typeof NativeEventEmitter>[0]>;
 
 /** The native `ObscuraBridge` module. Behaviour beyond these types is in `docs/BRIDGE.md`. */

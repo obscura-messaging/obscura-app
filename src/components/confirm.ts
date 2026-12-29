@@ -1,7 +1,9 @@
 import { Alert } from 'react-native';
 import { deviceLabel } from '../domain/devices';
-import { errorMessage } from '../domain/errors';
+import { removeFriendPrompt, type Friend } from '../domain/friends';
+import { reportError } from '../utils/log';
 import { approveLink, linkCodeDeviceName } from '../state/devices';
+import { removeFriend } from '../state/store';
 import { toast } from '../state/toast';
 
 /** Ask before an action; resolves true only when the user picks `action`. */
@@ -34,7 +36,7 @@ export async function confirmAndApproveLink(code: string): Promise<boolean> {
   try {
     name = await linkCodeDeviceName(code);
   } catch (e) {
-    toast.error(errorMessage(e));
+    toast.error(reportError('link.read', e));
     return false;
   }
   if (name === null) {
@@ -53,7 +55,21 @@ export async function confirmAndApproveLink(code: string): Promise<boolean> {
     toast.success(`${label} linked`);
     return true;
   } catch (e) {
-    toast.error(errorMessage(e));
+    toast.error(reportError('link.approve', e));
+    return false;
+  }
+}
+
+/** Remove a friend, or a request, once the user confirms. Resolves whether it was removed. */
+export async function confirmAndRemoveFriend(friend: Friend): Promise<boolean> {
+  const { title, body, actionLabel } = removeFriendPrompt(friend);
+  if (!(await confirm(title, body, actionLabel, true))) return false;
+  try {
+    await removeFriend(friend.userId);
+    toast.success(`Removed ${friend.username}`);
+    return true;
+  } catch (e) {
+    toast.error(reportError('friend.remove', e));
     return false;
   }
 }

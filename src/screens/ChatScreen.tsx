@@ -27,28 +27,27 @@ import { acknowledgeIdentityChange } from '../state/verification';
 import { identityChangeNotice } from '../domain/verification';
 import { useAppActive } from '../state/appState';
 import { isBackSwipeGesture, shouldCompleteBackSwipe } from '../utils/gesture';
-import { errorMessage } from '../domain/errors';
-import { logError } from '../utils/log';
+import { logError, reportError } from '../utils/log';
 import { toast } from '../components/Toast';
-import { ShieldIcon } from '../components/icons';
+import { PersonIcon } from '../components/icons';
 import { ChatMessageRow, TypingIndicatorRow } from '../components/ChatMessageRow';
 import { ChatComposer } from '../components/ChatComposer';
 import type { RootStackScreenProps, RootStackParamList } from '../navigation/types';
 import { openPixViewer } from '../navigation/openPixViewer';
 import { useTheme } from '../theme';
 
-function SafetyNumberButton({ onPress }: { onPress: () => void }) {
+function FriendButton({ onPress }: { onPress: () => void }) {
   const { colors } = useTheme();
   return (
-    <TouchableOpacity style={cs.headerBtn} onPress={onPress} accessibilityLabel="Safety number">
-      <ShieldIcon color={colors.accent} />
+    <TouchableOpacity style={cs.headerBtn} onPress={onPress} accessibilityLabel="Friend details">
+      <PersonIcon color={colors.accent} />
     </TouchableOpacity>
   );
 }
 
 /** Built at module level so the header renders one stable component type. */
-function safetyNumberButton(onPress: () => void) {
-  return () => <SafetyNumberButton onPress={onPress} />;
+function friendButton(onPress: () => void) {
+  return () => <FriendButton onPress={onPress} />;
 }
 
 const VIEWABILITY = { itemVisiblePercentThreshold: 50 };
@@ -68,12 +67,18 @@ export function ChatScreen({ route }: RootStackScreenProps<'Chat'>) {
     () => nav.navigate('SafetyNumber', { userId: friend.userId, username: friend.username }),
     [nav, friend.userId, friend.username],
   );
+  const openFriend = useCallback(
+    () => nav.navigate('Friend', { userId: friend.userId, username: friend.username }),
+    [nav, friend.userId, friend.username],
+  );
   useLayoutEffect(() => {
-    nav.setOptions({ headerRight: safetyNumberButton(openSafetyNumber) });
-  }, [nav, openSafetyNumber]);
+    nav.setOptions({ headerRight: friendButton(openFriend) });
+  }, [nav, openFriend]);
 
   const acknowledge = () =>
-    acknowledgeIdentityChange(friend.userId).catch(e => toast.error(errorMessage(e)));
+    acknowledgeIdentityChange(friend.userId).catch(e =>
+      toast.error(reportError('identity.acknowledge', e)),
+    );
   const headerHeight = useHeaderHeight();
   const allItems = useMessages();
   const listRef = useRef<FlatList<ChatTimelineItem>>(null);

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, FlatList, StyleSheet } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { errorMessage } from '../domain/errors';
+import { reportError } from '../utils/log';
 import { sendButtonLabel, sendingMessage } from '../domain/friends';
 import { toast } from '../components/Toast';
 import { CheckIcon } from '../components/icons';
@@ -40,7 +40,7 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
       nav.popToTop();
       toast.success(sendingMessage(recipients.length, includeStory));
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(reportError('capture.send', e));
       setSending(false);
     }
   };

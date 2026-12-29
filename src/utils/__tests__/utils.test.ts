@@ -1,6 +1,6 @@
 import { timeAgo } from '../format';
 import { clamp, isBackSwipeGesture, shouldCompleteBackSwipe, touchDist } from '../gesture';
-import { getJsLog, logError } from '../log';
+import { getJsLog, logError, reportError } from '../log';
 
 describe('timeAgo', () => {
   it('formats compact relative timestamps across seconds, minutes, hours, and days', () => {
@@ -64,5 +64,11 @@ describe('logError & getJsLog', () => {
     expect(ring).toHaveLength(200);
     expect(ring[0]).toContain('line-5');
     expect(ring[ring.length - 1]).toContain('line-204');
+  });
+
+  it('logs the raw failure while describing it to the user', () => {
+    const e = Object.assign(new Error('ECONNREFUSED'), { code: 'CONNECTION_FAILED' });
+    expect(reportError('send', e)).not.toContain('ECONNREFUSED');
+    expect(getJsLog().pop()).toContain('[send] ECONNREFUSED');
   });
 });

@@ -1,3 +1,4 @@
+import { describeError } from '../errors';
 import { deviceLabel, linkProblem, orderDevices, type DeviceInfo } from '../devices';
 
 const device = (deviceId: string, name: string | null, isPrimary = false): DeviceInfo => ({
@@ -35,7 +36,10 @@ describe('linkProblem', () => {
     expect(linkProblem(rejection('LINK_FAILED'))).toEqual({ kind: 'expired' });
   });
 
-  it('reports anything else with its message', () => {
-    expect(linkProblem(rejection('HTTP_ERROR'))).toEqual({ kind: 'failed', message: 'boom' });
+  it('describes anything else', () => {
+    expect(linkProblem(rejection('HTTP_ERROR'))).toEqual({
+      kind: 'failed',
+      message: describeError(rejection('HTTP_ERROR')),
+    });
   });
 });

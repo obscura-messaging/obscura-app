@@ -6,8 +6,7 @@ import { toast } from '../components/Toast';
 import { CodeCard } from '../components/CodeCard';
 import { Button, Input, Screen, SectionHeader } from '../components/ui';
 import { useSignedIn, addFriend, getFriendCode } from '../state/store';
-import { errorMessage } from '../domain/errors';
-import { logError } from '../utils/log';
+import { logError, reportError } from '../utils/log';
 import type { RootStackParamList } from '../navigation/types';
 import { useThemedStyles, type Theme } from '../theme';
 
@@ -33,7 +32,7 @@ export function AddFriendScreen() {
       setCodeInput('');
       toast.success('Friend requested');
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(reportError('friend.add', e));
     } finally {
       setAdding(false);
     }

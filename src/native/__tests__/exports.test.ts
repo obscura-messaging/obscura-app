@@ -9,6 +9,11 @@ const contract = ts.createSourceFile(
   source('src/native/ObscuraModule.ts'),
   ts.ScriptTarget.Latest,
 );
+const errors = ts.createSourceFile(
+  'errors.ts',
+  source('src/domain/errors.ts'),
+  ts.ScriptTarget.Latest,
+);
 
 const methods = contract.statements
   .filter(ts.isInterfaceDeclaration)
@@ -36,7 +41,7 @@ describe('native exports match the bridge contract', () => {
   });
 
   it('preserves the same deliberate error codes from the Rust core', () => {
-    const declaration = contract.statements
+    const declaration = errors.statements
       .filter(ts.isTypeAliasDeclaration)
       .find(alias => alias.name.text === 'ObscuraErrorCode')!;
     if (!ts.isUnionTypeNode(declaration.type)) throw new Error('Expected an error-code union');
