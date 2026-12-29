@@ -72,7 +72,7 @@ impl ObscuraClient {
             Ok(false) => {}
             Err(e) => {
                 self.log(format!("RECV duplicate lookup failed: {e}"));
-                self.logger.database_error(
+                self.log.host().database_error(
                     "content".to_owned(),
                     "containsEnvelope".to_owned(),
                     e.to_string(),
@@ -85,7 +85,7 @@ impl ObscuraClient {
             Ok(enc) => enc,
             Err(e) => {
                 self.log(format!("RECV decrypt failed: {e}"));
-                self.logger.decrypt_failed(e.to_string());
+                self.log.host().decrypt_failed(e.to_string());
                 return;
             }
         };
@@ -144,12 +144,13 @@ impl ObscuraClient {
             }
             Err(DecryptCommitError::DecryptFailed(reason)) => {
                 self.log(format!("RECV decrypt failed: {reason}"));
-                self.logger.decrypt_failed(reason);
+                self.log.host().decrypt_failed(reason);
                 return;
             }
             Err(DecryptCommitError::DatabaseError(stage, reason)) => {
                 self.log(format!("RECV {stage} not stored: {reason}"));
-                self.logger
+                self.log
+                    .host()
                     .database_error(stage.to_owned(), "receive".to_owned(), reason);
                 return;
             }
@@ -221,7 +222,7 @@ impl ObscuraClient {
     {
         if let Err(e) = ack(id_bytes) {
             self.log(format!("RECV ack failed: {e}"));
-            self.logger.ack_failed(e.to_string());
+            self.log.host().ack_failed(e.to_string());
         }
         self.last_processed_at_ms
             .store((self.clock)(), Ordering::SeqCst);
@@ -255,7 +256,7 @@ impl ObscuraClient {
             Ok::<_, ObscuraError>(())
         });
         if let Some(Err(e)) = sync.await {
-            self.logger.pre_key_sync_failed(e.to_string());
+            self.log.host().pre_key_sync_failed(e.to_string());
         }
     }
 

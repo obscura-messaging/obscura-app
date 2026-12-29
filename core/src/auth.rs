@@ -10,6 +10,7 @@ use crate::crypto::prekeys::{self, ProvisioningKeys};
 use crate::error::ObscuraError;
 use crate::network::api::{APIClient, AuthResponse, LinkSession};
 use crate::network::transport::{ObscuraLogger, PersistedSession, SessionStorage};
+use crate::runtime::Clock;
 use crate::store::device_store::{self, LocalDevice};
 use crate::store::signal_store::SignalStore;
 use crate::store::{DbContext, DbHandle};
@@ -121,7 +122,6 @@ struct AuthInnerState {
 
 pub type OnRejectedFn = Arc<dyn Fn() + Send + Sync>;
 pub type AuthStateChangedFn = Arc<dyn Fn(AuthState) + Send + Sync>;
-pub type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 pub struct AuthManager {
     db: DbHandle,
@@ -131,7 +131,7 @@ pub struct AuthManager {
     on_auth_state_changed: AuthStateChangedFn,
     on_rejected: OnRejectedFn,
     api: APIClient,
-    clock: ClockFn,
+    clock: Clock,
     state: Mutex<AuthInnerState>,
 }
 
@@ -142,7 +142,7 @@ impl AuthManager {
         device_name: String,
         logger: Arc<dyn ObscuraLogger>,
         on_auth_state_changed: AuthStateChangedFn,
-        clock: ClockFn,
+        clock: Clock,
         build: impl FnOnce(&Weak<Self>) -> (APIClient, OnRejectedFn, T),
     ) -> (Arc<Self>, T) {
         let mut extra = None;

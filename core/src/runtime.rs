@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::task::JoinHandle;
@@ -39,6 +39,9 @@ where
 {
     runtime_handle().spawn_blocking(f)
 }
+
+/// The time in milliseconds since the Unix epoch; tests move it by hand.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()

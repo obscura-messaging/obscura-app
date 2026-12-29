@@ -4,8 +4,9 @@ use crate::store::content_store;
 
 use super::ObscuraClient;
 
+#[uniffi::export(async_runtime = "tokio")]
 impl ObscuraClient {
-    pub(super) async fn download_attachment_to_cache_impl(
+    pub async fn download_attachment_to_cache(
         &self,
         entry_id: i64,
     ) -> Result<String, ObscuraError> {
@@ -61,7 +62,9 @@ impl ObscuraClient {
         }
         Ok(written.to_string_lossy().into_owned())
     }
+}
 
+impl ObscuraClient {
     pub(super) async fn fetch_ciphertext(&self, server_id: &str) -> Result<Vec<u8>, ObscuraError> {
         self.require_fresh_token().await?;
         self.api.fetch_attachment(server_id).await

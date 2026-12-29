@@ -8,9 +8,9 @@ use crate::crypto::{attachment, prekeys};
 use crate::error::ObscuraError;
 use crate::lifecycle::{GenericNotice, Lifecycle, Link, PushDrainOutcome};
 use crate::network::gateway::{Detached, PendingConnect};
-use crate::types::{AuthState, ConnectionState};
+use crate::types::{AuthState, ConnectionState, LoginScenario};
 
-use super::{ObscuraClient, append_log};
+use super::ObscuraClient;
 
 const PUSH_IDLE_MS: i64 = 500;
 const PUSH_RECENT_ACTIVITY_MS: i64 = 10_000;
@@ -59,8 +59,11 @@ impl Drop for DrainHold<'_> {
     }
 }
 
+#[uniffi::export(async_runtime = "tokio")]
 impl ObscuraClient {
-    pub(super) async fn restore_persisted_session_impl(&self) -> bool {
+    /// Restores the stored session, then connects only if the app is
+    /// foregrounded; a push drain in flight keeps the socket itself.
+    pub async fn restore_persisted_session(&self) -> bool {
         let _restoring = self.restore_mutex.lock().await;
         match self.auth.restore().await {
             Ok(true) => {}
@@ -77,17 +80,23 @@ impl ObscuraClient {
         self.auth_state() == AuthState::Authenticated
     }
 
-    pub(super) fn app_foregrounded_impl(&self) {
+    /// The app became visible: connect if signed in.
+    pub fn app_foregrounded(&self) {
         let (effect, ()) = self.transition_link(|lc| (lc.foregrounded(), ()));
         drop(self.apply_link(effect));
     }
 
-    pub(super) fn app_backgrounded_impl(&self) {
+    /// The app left the screen: disconnect unless a push drain holds the socket.
+    pub fn app_backgrounded(&self) {
         let (effect, ()) = self.transition_link(|lc| (lc.backgrounded(), ()));
         drop(self.apply_link(effect));
     }
 
-    pub(super) async fn drain_for_push_impl(&self, budget_ms: i64) -> PushDrainOutcome {
+    /// Handles a push wake: waits for an in-flight restore, drains queued
+    /// envelopes within `budget_ms` holding the socket open even if the app is
+    /// backgrounded, then releases it if nothing else needs it. The outcome
+    /// names the one generic notice, if any, the host should post.
+    pub async fn drain_for_push(&self, budget_ms: i64) -> PushDrainOutcome {
         let hold = DrainHold::start(self);
         drop(self.restore_mutex.lock().await);
         let processed = if self.auth_state() != AuthState::Authenticated {
@@ -109,17 +118,37 @@ impl ObscuraClient {
         }
     }
 
-    pub(super) async fn connect_impl(&self) -> Result<(), ObscuraError> {
-        self.auth.require_credentials()?;
-        if prekeys::is_sync_due(&self.db, (self.clock)()).await? {
-            self.request_prekey_sync();
-        }
-        self.gateway.connect().await?;
-        self.log("CONNECTED");
-        Ok(())
+    pub async fn register(&self, username: String, password: String) -> Result<(), ObscuraError> {
+        self.auth.register(&username, &password).await
     }
 
-    pub(super) async fn shutdown_impl(&self) {
+    pub async fn login(
+        &self,
+        username: String,
+        password: String,
+    ) -> Result<LoginScenario, ObscuraError> {
+        self.auth.login(&username, &password).await
+    }
+
+    pub async fn reset_account(
+        &self,
+        username: String,
+        password: String,
+    ) -> Result<(), ObscuraError> {
+        self.auth
+            .reset_account(&username, &password, || self.wipe_device_internal(false))
+            .await
+    }
+
+    pub async fn logout(&self) -> Result<(), ObscuraError> {
+        self.end_session(true).await
+    }
+
+    pub async fn wipe_device(&self) -> Result<(), ObscuraError> {
+        self.wipe_device_internal(true).await
+    }
+
+    pub async fn shutdown(&self) {
         self.shutdown_token.cancel();
         self.cancel_link().await;
         self.gateway.disconnect();
@@ -132,6 +161,23 @@ impl ObscuraClient {
         self.db.shutdown().await;
     }
 
+    pub async fn connect(&self) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        if prekeys::is_sync_due(&self.db, (self.clock)()).await? {
+            self.request_prekey_sync();
+        }
+        self.gateway.connect().await?;
+        self.log("CONNECTED");
+        Ok(())
+    }
+
+    pub fn disconnect(&self) {
+        self.gateway.disconnect();
+        self.log("DISCONNECTED");
+    }
+}
+
+impl ObscuraClient {
     pub async fn process_pending_messages(&self, timeout_ms: i64) -> Result<i32, ObscuraError> {
         let _guard = self.drain_mutex.lock().await;
         let start = *self.processed_envelopes_tx.borrow();
@@ -189,20 +235,18 @@ impl ObscuraClient {
                 let auth = Arc::clone(&self.auth);
                 let prekey_sync_tx = self.prekey_sync_tx.clone();
                 let clock = Arc::clone(&self.clock);
-                let debug_log = Arc::clone(&self.debug_log);
-                let logger = Arc::clone(&self.logger);
+                let log = self.log.clone();
                 Some(crate::runtime::spawn(async move {
-                    let log = |msg: &str| append_log(&debug_log, &logger, clock(), msg);
                     match prekeys::is_sync_due(&db, clock()).await {
                         Ok(true) if auth.credentials().is_some() => {
                             let _ = prekey_sync_tx.send(());
                         }
                         Ok(_) => {}
-                        Err(e) => log(&format!("PREKEYS due check failed: {e}")),
+                        Err(e) => log.write(format!("PREKEYS due check failed: {e}")),
                     }
                     match pending.run().await {
-                        Ok(()) => log("CONNECTED"),
-                        Err(e) => log(&format!("LIFECYCLE connect failed: {e}")),
+                        Ok(()) => log.write("CONNECTED"),
+                        Err(e) => log.write(format!("LIFECYCLE connect failed: {e}")),
                     }
                 }))
             }

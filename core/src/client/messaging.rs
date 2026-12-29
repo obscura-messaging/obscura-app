@@ -9,12 +9,23 @@ use crate::media;
 use crate::proto::client::{ClientMessage, TypingSignal, client_message::Payload};
 use crate::store::outbox::{self, Fact};
 use crate::store::{DbContext, content_store, friend_store};
-use crate::types::{MediaType, ProfileItem, StoredAttachment, TypingState};
+use crate::types::{
+    ConversationItem, MediaType, ProfileItem, StoredAttachment, StoryItem, TypingState,
+};
+use crate::wire::typing::typing_conv_id;
 
 use super::{ObscuraClient, generate_wire_id};
 
+#[uniffi::export(async_runtime = "tokio")]
 impl ObscuraClient {
-    pub(super) async fn send_message_impl(
+    pub async fn get_conversation_items(&self) -> Result<Vec<ConversationItem>, ObscuraError> {
+        let now = (self.clock)();
+        self.db
+            .read(move |conn| content_store::get_conversation_items(conn, now))
+            .await
+    }
+
+    pub async fn send_message(
         &self,
         peer_user_id: String,
         content: String,
@@ -35,7 +46,7 @@ impl ObscuraClient {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn send_capture_impl(
+    pub async fn send_capture(
         &self,
         file_path: String,
         media_type: MediaType,
@@ -95,7 +106,7 @@ impl ObscuraClient {
             .await
     }
 
-    pub(super) async fn mark_seen_impl(&self, entry_id: i64) -> Result<(), ObscuraError> {
+    pub async fn mark_seen(&self, entry_id: i64) -> Result<(), ObscuraError> {
         let own_user_id = self.auth.require_credentials()?.user_id;
         let now = (self.clock)();
         self.db
@@ -114,7 +125,18 @@ impl ObscuraClient {
             .await
     }
 
-    pub(super) async fn update_profile_impl(
+    pub async fn get_stories(&self) -> Result<Vec<StoryItem>, ObscuraError> {
+        let now = (self.clock)();
+        self.db
+            .read(move |conn| content_store::get_stories(conn, now))
+            .await
+    }
+
+    pub async fn get_profiles(&self) -> Result<Vec<ProfileItem>, ObscuraError> {
+        self.db.read(content_store::get_profiles).await
+    }
+
+    pub async fn update_profile(
         &self,
         display_name: String,
         bio: String,
@@ -137,6 +159,36 @@ impl ObscuraClient {
             .await
     }
 
+    pub async fn send_typing(
+        &self,
+        peer_user_id: String,
+        state: TypingState,
+    ) -> Result<(), ObscuraError> {
+        if peer_user_id.trim().is_empty() {
+            return Err(ObscuraError::invalid_arg("peerUserId must not be blank"));
+        }
+        let self_creds = self.auth.require_credentials()?;
+        let context_id = typing_conv_id(&self_creds.user_id, &peer_user_id);
+        self.send_typing_in_context(&[peer_user_id], &context_id, state)
+            .await
+    }
+
+    pub fn observe_peer_typing(&self, peer_user_id: String) -> Result<(), ObscuraError> {
+        if peer_user_id.trim().is_empty() {
+            return Err(ObscuraError::invalid_arg("peerUserId must not be blank"));
+        }
+        let self_creds = self.auth.require_credentials()?;
+        let context_id = typing_conv_id(&self_creds.user_id, &peer_user_id);
+        self.typing.observe_peer(&peer_user_id, &context_id);
+        Ok(())
+    }
+
+    pub fn stop_observing_peer_typing(&self, peer_user_id: String) {
+        self.typing.stop_observing_peer(&peer_user_id);
+    }
+}
+
+impl ObscuraClient {
     pub async fn sweep_expired(&self) {
         if let Err(e) = self.sweep_expired_at((self.clock)()).await {
             self.log(format!("SWEEP failed: {e}"));

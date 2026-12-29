@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use libsignal_protocol::{IdentityKeyPair, KeyPair};
+use libsignal_protocol::{IdentityKeyPair, KeyPair, PrivateKey};
 use prost::Message as _;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -14,7 +14,7 @@ use crate::store::device_store;
 use crate::store::friend_store::{self, FriendList};
 use crate::store::history_sync;
 use crate::store::signal_store::SignalStore;
-use crate::types::{DeviceInfo, Friend, LinkRequest};
+use crate::types::{DeviceInfo, Friend};
 use crate::wire::uuid_codec::is_uuid;
 
 use super::ObscuraClient;
@@ -24,9 +24,41 @@ const LINK_POLL_MS: u64 = 250;
 /// Identifies one `begin_link` request. Its token is minted when the request is,
 /// so a `cancel_link` that lands before `complete_link` starts still cancels it.
 #[derive(Clone)]
-pub(crate) struct LinkTicket {
+pub(super) struct LinkTicket {
     id: u64,
     token: CancellationToken,
+}
+
+/// A link this device asked for, until its primary approves it.
+#[derive(uniffi::Object, Clone)]
+pub struct LinkRequest {
+    code: String,
+    session_id: String,
+    user_id: String,
+    expires_at: i64,
+    ephemeral_private_key: PrivateKey,
+    username: String,
+    device_name: String,
+    ticket: LinkTicket,
+}
+
+impl std::fmt::Debug for LinkRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkRequest")
+            .field("session_id", &self.session_id)
+            .field("user_id", &self.user_id)
+            .field("expires_at", &self.expires_at)
+            .field("username", &self.username)
+            .field("device_name", &self.device_name)
+            .finish_non_exhaustive()
+    }
+}
+
+#[uniffi::export]
+impl LinkRequest {
+    pub fn code(&self) -> String {
+        self.code.clone()
+    }
 }
 
 #[derive(Default)]
@@ -120,8 +152,9 @@ impl LinkCoordinator {
     }
 }
 
+#[uniffi::export(async_runtime = "tokio")]
 impl ObscuraClient {
-    pub(super) async fn begin_link_impl(
+    pub async fn begin_link(
         &self,
         username: String,
         password: String,
@@ -152,10 +185,7 @@ impl ObscuraClient {
         }))
     }
 
-    pub(super) async fn complete_link_impl(
-        &self,
-        request: Arc<LinkRequest>,
-    ) -> Result<(), ObscuraError> {
+    pub async fn complete_link(&self, request: Arc<LinkRequest>) -> Result<(), ObscuraError> {
         let ticket = &request.ticket;
         self.link_coordinator.start(ticket)?;
         let res = self.complete_link_inner(&request, &ticket.token).await;
@@ -163,7 +193,11 @@ impl ObscuraClient {
         res
     }
 
-    pub(super) async fn approve_link_impl(&self, code: String) -> Result<(), ObscuraError> {
+    pub async fn cancel_link(&self) {
+        self.link_coordinator.cancel_and_wait().await;
+    }
+
+    pub async fn approve_link(&self, code: String) -> Result<(), ObscuraError> {
         let self_creds = self.require_primary().await?;
         let link_code = link::decode_code(&code)?;
 
@@ -201,7 +235,7 @@ impl ObscuraClient {
         }
     }
 
-    pub(super) async fn devices_impl(&self) -> Result<Vec<DeviceInfo>, ObscuraError> {
+    pub async fn devices(&self) -> Result<Vec<DeviceInfo>, ObscuraError> {
         let self_creds = self.require_fresh_token().await?;
         let list = self.api.fetch_own_devices().await?;
         if list.iter().filter(|d| d.is_primary).count() != 1 {
@@ -218,7 +252,7 @@ impl ObscuraClient {
             .collect())
     }
 
-    pub(super) async fn unlink_device_impl(&self, device_id: String) -> Result<(), ObscuraError> {
+    pub async fn unlink_device(&self, device_id: String) -> Result<(), ObscuraError> {
         let self_creds = self.require_fresh_token().await?;
         let primary = self.is_primary().await?;
         if device_id == self_creds.device_id && primary {
@@ -240,7 +274,9 @@ impl ObscuraClient {
                 .await
         }
     }
+}
 
+impl ObscuraClient {
     async fn complete_link_inner(
         &self,
         request: &LinkRequest,
