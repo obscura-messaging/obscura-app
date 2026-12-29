@@ -586,7 +586,7 @@ extension ObscuraBridge {
                      resolver resolve: @escaping RCTPromiseResolveBlock,
                      rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "SEND_MESSAGE_ERROR") {
-            try await self.client.sendMessage(peerUserId: peerUserId, content: content)
+            String(try await self.client.sendMessage(peerUserId: peerUserId, content: content))
         }
     }
 
@@ -595,7 +595,7 @@ extension ObscuraBridge {
                   resolver resolve: @escaping RCTPromiseResolveBlock,
                   rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "MARK_SEEN_ERROR") {
-            try await self.client.markSeen(entryId: entryId)
+            try await self.client.markSeen(entryId: ObscuraBridge.localId(entryId))
             return nil
         }
     }
@@ -635,6 +635,12 @@ extension ObscuraBridge {
             let touched = try await self.client.sweepExpired()
             return touched.map(\.jsValue)
         }
+    }
+
+    /// JS holds local ids as strings, since its numbers cannot represent every Int64.
+    static func localId(_ id: String) throws -> Int64 {
+        guard let id = Int64(id) else { throw ObscuraError.InvalidArgument(reason: "Invalid entry id") }
+        return id
     }
 
     static func attachmentDict(_ att: AttachmentRef) -> [String: Any] {
@@ -778,7 +784,7 @@ extension ObscuraBridge {
                             resolver resolve: @escaping RCTPromiseResolveBlock,
                             rejecter reject: @escaping RCTPromiseRejectBlock) {
         settle(resolve, reject, fallbackCode: "DOWNLOAD_ERROR") {
-            try await self.client.downloadAttachmentToCache(entryId: entryId)
+            try await self.client.downloadAttachmentToCache(entryId: ObscuraBridge.localId(entryId))
         }
     }
 }
