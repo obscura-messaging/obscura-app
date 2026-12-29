@@ -11,7 +11,7 @@
  * renderer (`react-test-renderer` or `@testing-library/react-native`) that this repo does not yet
  * depend on. That is a dependency decision, and it belongs in its own change with its own jest
  * project entry. The event switch and cold-start pull are plain functions
- * covered by `src/state/__tests__/store.test.ts`; only hook wiring needs a renderer.
+ * covered by `src/state/__tests__/session.test.ts`; only hook wiring needs a renderer.
  */
 module.exports = {
   preset: 'ts-jest',

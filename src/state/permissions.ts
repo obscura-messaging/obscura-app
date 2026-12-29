@@ -9,7 +9,7 @@ export function canPromptFor(status: CameraPermissionStatus): boolean {
 
 /** One prompt at a time: Android drops concurrent requests. */
 export async function requestStartupPermissions(): Promise<void> {
-  // Imported lazily so the store stays loadable without the camera module (in tests).
+  // Imported lazily so session.ts stays loadable without the camera module (in tests).
   const { Camera } = await import('react-native-vision-camera');
   if (canPromptFor(Camera.getCameraPermissionStatus())) await Camera.requestCameraPermission();
   if (canPromptFor(Camera.getMicrophonePermissionStatus()))

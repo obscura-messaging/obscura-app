@@ -11,7 +11,8 @@ import {
   storyViewerGroups,
   type ViewerCursor,
 } from '../domain/viewer';
-import { useIdentity, useMessages, useStories, markSeen } from '../state/store';
+import { markSeen } from '../state/chat';
+import { useIdentity, useMessages, useStories } from '../state/store';
 import { logError } from '../utils/log';
 import type { RootStackScreenProps } from '../navigation/types';
 import { useTheme } from '../theme';

@@ -5,10 +5,10 @@
 
 import { serializeCaptionMeta, type CaptionMeta } from '../../domain/caption';
 import { UNVERIFIED_IDENTITY, isAccepted, type FriendIdentity } from '../../domain/friends';
+import type { ConnectionState } from '../../domain/session';
 import type {
   AuthState,
   CaptureRequest,
-  ConnectionState,
   DeviceInfo,
   Friend,
   LaunchIntent,

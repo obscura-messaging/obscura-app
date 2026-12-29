@@ -1,9 +1,7 @@
 import { Obscura } from '../native/ObscuraModule';
 import { parseSafetyNumber, type SafetyNumber } from '../domain/verification';
 import { logError } from '../utils/log';
-import { refreshFriends } from './store';
-
-export type { SafetyNumber };
+import { refreshFriends } from './friends';
 
 /** Rejects when no session with the friend exists yet, or the core returns a malformed number. */
 export async function loadSafetyNumber(userId: string): Promise<SafetyNumber> {

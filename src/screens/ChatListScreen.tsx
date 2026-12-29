@@ -4,16 +4,10 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { activityPreview, friendActivities, type PixBadge } from '../domain/chats';
-import { pendingFriendSubtitle } from '../domain/friends';
-import {
-  useSignedIn,
-  useMessages,
-  useAcceptedFriends,
-  usePendingFriends,
-  acceptFriend,
-  type DeviceRole,
-  type Friend,
-} from '../state/store';
+import { pendingFriendSubtitle, type Friend } from '../domain/friends';
+import type { DeviceRole } from '../domain/session';
+import { acceptFriend } from '../state/friends';
+import { useSignedIn, useMessages, useAcceptedFriends, usePendingFriends } from '../state/store';
 import { StoriesRow } from '../components/StoriesRow';
 import { Avatar } from '../components/Avatar';
 import { confirmAndRemoveFriend } from '../components/confirm';

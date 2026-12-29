@@ -7,7 +7,8 @@ import type {
   NativeStackNavigationProp,
 } from '@react-navigation/native-stack';
 
-import { useSessionStatus, subscribeToLaunchScreen } from '../state/store';
+import { subscribeToLaunchScreen } from '../state/host';
+import { useSessionStatus } from '../state/store';
 import { useTheme, useThemedStyles, type Theme, type ThemeColors } from '../theme';
 import { MainTabs } from './MainTabs';
 

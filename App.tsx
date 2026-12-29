@@ -3,7 +3,7 @@ import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'react-native';
 
-import { ObscuraBootstrap } from './src/state/store';
+import { ObscuraBootstrap } from './src/state/session';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { AboveScreens } from './src/components/AboveScreens';
 import { ToastHost } from './src/components/Toast';

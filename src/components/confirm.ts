@@ -3,7 +3,7 @@ import { deviceLabel } from '../domain/devices';
 import { removeFriendPrompt, type Friend } from '../domain/friends';
 import { reportError } from '../utils/log';
 import { approveLink, linkCodeDeviceName } from '../state/devices';
-import { removeFriend } from '../state/store';
+import { removeFriend } from '../state/friends';
 import { toast } from '../state/toast';
 
 /** Ask before an action; resolves true only when the user picks `action`. */

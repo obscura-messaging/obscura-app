@@ -1,10 +1,8 @@
-import { Obscura, type DeviceInfo } from '../native/ObscuraModule';
-import { orderDevices } from '../domain/devices';
+import { Obscura } from '../native/ObscuraModule';
+import { orderDevices, type DeviceInfo } from '../domain/devices';
 import { errorCode } from '../domain/errors';
 import { cleanCode } from '../domain/qr';
 import { resetSession, setDeviceRole } from './store';
-
-export type { DeviceInfo };
 
 /** Run an action only the primary may take. `NOT_PRIMARY` means the session was wrong, so correct it. */
 export async function primaryOnly<T>(action: () => Promise<T>): Promise<T> {

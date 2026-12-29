@@ -1,5 +1,7 @@
-import { nextPeerTypingState, notifyTyping, sendChatMessage } from '../chat';
-import { loadSession, resetSession, useStore } from '../store';
+import { markSeen, nextPeerTypingState, notifyTyping, sendChatMessage } from '../chat';
+import { refreshMessages } from '../refresh';
+import { loadSession } from '../session';
+import { resetSession, useStore } from '../store';
 import { Obscura, type Friend } from '../../native/ObscuraModule';
 import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { getFakeBridge } from '../../native/__fixtures__/reactNativeMock';
@@ -72,6 +74,26 @@ describe('sendChatMessage offline', () => {
       code: 'INVALID_ARGUMENT',
     });
     expect(await Obscura.getConversationItems()).toEqual([]);
+  });
+});
+
+describe('markSeen', () => {
+  it('marks the entry through the bridge and refreshes messages', async () => {
+    bridge.__setFriends([BOB]);
+    await loadSession();
+    bridge.__deliverMessage({
+      id: 'dm_1',
+      peerUserId: BOB.userId,
+      authorUserId: BOB.userId,
+      content: 'hi',
+    });
+    await refreshMessages();
+    expect(useStore.getState().messages[0].viewedAt).toBeNull();
+
+    await markSeen('dm_1');
+
+    expect((await Obscura.getConversationItems())[0].viewedAt).toEqual(expect.any(Number));
+    expect(typeof useStore.getState().messages[0].viewedAt).toBe('number');
   });
 });
 

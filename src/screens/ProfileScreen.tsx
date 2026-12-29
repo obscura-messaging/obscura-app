@@ -15,16 +15,11 @@ import {
   type PillOption,
 } from '../components/ui';
 import type { RootStackParamList } from '../navigation/types';
-import {
-  useSignedIn,
-  useConnState,
-  useIdentity,
-  useProfiles,
-  saveOwnProfile,
-  logout,
-  loadDebugLog,
-  type ConnectionState,
-} from '../state/store';
+import type { ConnectionState } from '../domain/session';
+import { saveOwnProfile } from '../state/friends';
+import { loadDebugLog } from '../state/host';
+import { logout } from '../state/session';
+import { useSignedIn, useConnState, useIdentity, useProfiles } from '../state/store';
 import { friendProfileEntries } from '../domain/friends';
 import { PALETTES, type ThemeModePreference } from '../domain/theme';
 import {

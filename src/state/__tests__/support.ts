@@ -1,5 +1,6 @@
 import type { DeviceRole, Me } from '../../domain/session';
-import { useStore, type Friend } from '../store';
+import type { Friend } from '../../domain/friends';
+import { useStore } from '../store';
 
 /** Put the store in a signed-in session without going through the core. */
 export function signInAs(

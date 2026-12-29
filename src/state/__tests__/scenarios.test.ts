@@ -1,13 +1,7 @@
-import {
-  useStore,
-  loadSession,
-  applyObscuraEvent,
-  addFriend,
-  acceptFriend,
-  removeFriend,
-  markSeen,
-  resetSession,
-} from '../store';
+import { markSeen } from '../chat';
+import { addFriend, acceptFriend, removeFriend } from '../friends';
+import { loadSession, applyObscuraEvent } from '../session';
+import { useStore, resetSession } from '../store';
 import { logIn, linkThisDevice } from '../login';
 import { sendCapture, type Capture } from '../media';
 import { activityPreview, chatTimeline, friendActivities } from '../../domain/chats';
