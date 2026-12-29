@@ -1,8 +1,6 @@
 import type { CaptionMeta } from './caption';
 import type { Friend } from './friends';
-import type { MediaType } from './viewer';
-
-export type { MediaType };
+import type { MediaType } from './media';
 
 /**
  * What became of an entry this device sent: still on its way, accepted by the server, or neither

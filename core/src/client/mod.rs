@@ -12,25 +12,19 @@ use tokio_util::sync::CancellationToken;
 use crate::auth::{AuthManager, Credentials, TokenStatus};
 use crate::crypto::prekeys;
 use crate::error::ObscuraError;
-use crate::lifecycle::{AppLifecycle, PushDrainOutcome};
+use crate::lifecycle::AppLifecycle;
+use crate::log::Log;
 use crate::messaging::messenger::Messenger;
 use crate::messaging::sender::MessageSender;
 use crate::network::api::APIClient;
 use crate::network::gateway::Gateway;
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
-use crate::redact::{RedactingLogger, redact};
-use crate::store::content_store;
+use crate::runtime::Clock;
 use crate::store::device_store;
-use crate::store::friend_store;
-use crate::store::outbox::{self, Lane};
-use crate::store::{DbHandle, EffectDispatcher, PostCommitEffect, identity_store};
-use crate::types::{
-    AuthState, ConnectionState, ContentKind, ConversationItem, DeviceInfo, Friend, LinkRequest,
-    LoginScenario, MediaType, ObscuraClientConfig, ProfileItem, PushPlatform, StoryItem,
-    TypingState,
-};
-use crate::wire::friend_code;
-use crate::wire::typing::{TypingTracker, typing_conv_id};
+use crate::store::outbox::Lane;
+use crate::store::{DbHandle, EffectDispatcher, PostCommitEffect};
+use crate::types::{AuthState, ConnectionState, ContentKind, ObscuraClientConfig, PushPlatform};
+use crate::wire::typing::TypingTracker;
 
 mod delivery;
 mod friends;
@@ -41,14 +35,13 @@ mod messaging;
 mod receive;
 mod session;
 
-pub(crate) use linking::LinkTicket;
+pub use linking::LinkRequest;
 
 use delivery::Delivery;
 use interruptible::Interruptible;
 use linking::LinkCoordinator;
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
-const DEBUG_LOG_SIZE: usize = 200;
 
 /// Queued by an effect for the platform, which must not be called from inside the operation that
 /// caused it. Events carry no content, so one that is already waiting covers a repeat.
@@ -71,11 +64,10 @@ pub struct ObscuraClient {
     pub(crate) messenger: Messenger,
     pub(crate) sender: MessageSender,
     pub(crate) typing: TypingTracker,
-    logger: Arc<dyn ObscuraLogger>,
+    log: Log,
     attachment_cache_dir: Option<PathBuf>,
     push_platform: PushPlatform,
-    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
-    debug_log: Arc<Mutex<VecDeque<String>>>,
+    clock: Clock,
     delivery: Arc<Delivery>,
     prekey_sync: Interruptible,
     jobs: Mutex<Vec<JoinHandle<()>>>,
@@ -131,270 +123,13 @@ impl ObscuraClient {
     }
 
     pub fn get_debug_log(&self) -> Vec<String> {
-        self.debug_log
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .cloned()
-            .collect()
-    }
-
-    pub fn friend_code(&self) -> Result<String, ObscuraError> {
-        let self_creds = self.auth.require_credentials()?;
-        Ok(friend_code::encode(
-            &self_creds.user_id,
-            &self_creds.username,
-        ))
-    }
-
-    /// Restores the stored session, then connects only if the app is
-    /// foregrounded; a push drain in flight keeps the socket itself.
-    pub async fn restore_persisted_session(&self) -> bool {
-        self.restore_persisted_session_impl().await
-    }
-
-    /// The app became visible: connect if signed in.
-    pub fn app_foregrounded(&self) {
-        self.app_foregrounded_impl();
-    }
-
-    /// The app left the screen: disconnect unless a push drain holds the socket.
-    pub fn app_backgrounded(&self) {
-        self.app_backgrounded_impl();
-    }
-
-    /// Handles a push wake: waits for an in-flight restore, drains queued
-    /// envelopes within `budget_ms` holding the socket open even if the app is
-    /// backgrounded, then releases it if nothing else needs it. The outcome
-    /// names the one generic notice, if any, the host should post.
-    pub async fn drain_for_push(&self, budget_ms: i64) -> PushDrainOutcome {
-        self.drain_for_push_impl(budget_ms).await
-    }
-
-    pub async fn register(&self, username: String, password: String) -> Result<(), ObscuraError> {
-        self.auth.register(&username, &password).await
-    }
-
-    pub async fn login(
-        &self,
-        username: String,
-        password: String,
-    ) -> Result<LoginScenario, ObscuraError> {
-        self.auth.login(&username, &password).await
-    }
-
-    pub async fn reset_account(
-        &self,
-        username: String,
-        password: String,
-    ) -> Result<(), ObscuraError> {
-        self.auth
-            .reset_account(&username, &password, || self.wipe_device_internal(false))
-            .await
-    }
-
-    pub async fn logout(&self) -> Result<(), ObscuraError> {
-        self.end_session(true).await
-    }
-
-    pub async fn wipe_device(&self) -> Result<(), ObscuraError> {
-        self.wipe_device_internal(true).await
-    }
-
-    pub async fn shutdown(&self) {
-        self.shutdown_impl().await;
+        self.log.recent()
     }
 
     pub async fn is_primary(&self) -> Result<bool, ObscuraError> {
         self.db
             .read(|conn| Ok(device_store::get_local(conn)?.is_some_and(|d| d.is_primary())))
             .await
-    }
-
-    pub async fn begin_link(
-        &self,
-        username: String,
-        password: String,
-        device_name: String,
-    ) -> Result<Arc<LinkRequest>, ObscuraError> {
-        self.begin_link_impl(username, password, device_name).await
-    }
-
-    pub async fn complete_link(&self, request: Arc<LinkRequest>) -> Result<(), ObscuraError> {
-        self.complete_link_impl(request).await
-    }
-
-    pub async fn cancel_link(&self) {
-        self.link_coordinator.cancel_and_wait().await;
-    }
-
-    pub async fn approve_link(&self, code: String) -> Result<(), ObscuraError> {
-        self.approve_link_impl(code).await
-    }
-
-    pub async fn devices(&self) -> Result<Vec<DeviceInfo>, ObscuraError> {
-        self.devices_impl().await
-    }
-
-    pub async fn unlink_device(&self, device_id: String) -> Result<(), ObscuraError> {
-        self.unlink_device_impl(device_id).await
-    }
-
-    pub async fn connect(&self) -> Result<(), ObscuraError> {
-        self.connect_impl().await
-    }
-
-    pub fn disconnect(&self) {
-        self.gateway.disconnect();
-        self.log("DISCONNECTED");
-    }
-
-    pub async fn register_push_token(&self, token: String) -> Result<(), ObscuraError> {
-        self.auth.require_credentials()?;
-        self.db
-            .write_tx(move |ctx| outbox::owe_push_token(ctx, &token))
-            .await
-    }
-
-    pub async fn get_friends(&self) -> Result<Vec<Friend>, ObscuraError> {
-        self.db.read(friend_store::get_all).await
-    }
-
-    pub async fn add_friend_by_code(&self, code: String) -> Result<(), ObscuraError> {
-        self.require_primary().await?;
-        let decoded = friend_code::decode(&code)?;
-        self.befriend(&decoded.user_id, &decoded.username).await
-    }
-
-    pub async fn accept_friend(&self, user_id: String) -> Result<(), ObscuraError> {
-        self.accept_friend_impl(user_id).await
-    }
-
-    pub async fn remove_friend(&self, user_id: String) -> Result<(), ObscuraError> {
-        self.remove_friend_impl(user_id).await
-    }
-
-    /// The 60-digit safety number with friend `user_id`; both sides compute the same one.
-    /// Fails with `InvalidArgument` until a session with any of their devices has been set up.
-    pub async fn safety_number(&self, user_id: String) -> Result<String, ObscuraError> {
-        self.safety_number_impl(user_id).await
-    }
-
-    /// Records that the user compared safety numbers with `user_id` and they matched. Verification
-    /// is bound to the current identity key, so a later change makes it `ChangedSinceVerified`.
-    pub async fn mark_verified(&self, user_id: String) -> Result<(), ObscuraError> {
-        self.auth.require_credentials()?;
-        self.update_identity(user_id, identity_store::mark_verified)
-            .await
-    }
-
-    pub async fn clear_verified(&self, user_id: String) -> Result<(), ObscuraError> {
-        self.auth.require_credentials()?;
-        self.update_identity(user_id, identity_store::clear_verified)
-            .await
-    }
-
-    /// Dismisses the notice that `user_id`'s identity key changed.
-    pub async fn acknowledge_identity_change(&self, user_id: String) -> Result<(), ObscuraError> {
-        self.auth.require_credentials()?;
-        self.update_identity(user_id, identity_store::acknowledge_change)
-            .await
-    }
-
-    pub async fn get_conversation_items(&self) -> Result<Vec<ConversationItem>, ObscuraError> {
-        let now = (self.clock)();
-        self.db
-            .read(move |conn| content_store::get_conversation_items(conn, now))
-            .await
-    }
-
-    pub async fn send_message(
-        &self,
-        peer_user_id: String,
-        content: String,
-    ) -> Result<i64, ObscuraError> {
-        self.send_message_impl(peer_user_id, content).await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn send_capture(
-        &self,
-        file_path: String,
-        media_type: MediaType,
-        caption: String,
-        caption_meta: Option<String>,
-        display_duration: i32,
-        peer_user_ids: Vec<String>,
-        to_story: bool,
-    ) -> Result<(), ObscuraError> {
-        self.send_capture_impl(
-            file_path,
-            media_type,
-            caption,
-            caption_meta,
-            display_duration,
-            peer_user_ids,
-            to_story,
-        )
-        .await
-    }
-
-    pub async fn download_attachment_to_cache(
-        &self,
-        entry_id: i64,
-    ) -> Result<String, ObscuraError> {
-        self.download_attachment_to_cache_impl(entry_id).await
-    }
-
-    pub async fn mark_seen(&self, entry_id: i64) -> Result<(), ObscuraError> {
-        self.mark_seen_impl(entry_id).await
-    }
-
-    pub async fn get_stories(&self) -> Result<Vec<StoryItem>, ObscuraError> {
-        let now = (self.clock)();
-        self.db
-            .read(move |conn| content_store::get_stories(conn, now))
-            .await
-    }
-
-    pub async fn get_profiles(&self) -> Result<Vec<ProfileItem>, ObscuraError> {
-        self.db.read(content_store::get_profiles).await
-    }
-
-    pub async fn update_profile(
-        &self,
-        display_name: String,
-        bio: String,
-    ) -> Result<(), ObscuraError> {
-        self.update_profile_impl(display_name, bio).await
-    }
-
-    pub async fn send_typing(
-        &self,
-        peer_user_id: String,
-        state: TypingState,
-    ) -> Result<(), ObscuraError> {
-        if peer_user_id.trim().is_empty() {
-            return Err(ObscuraError::invalid_arg("peerUserId must not be blank"));
-        }
-        let self_creds = self.auth.require_credentials()?;
-        let context_id = typing_conv_id(&self_creds.user_id, &peer_user_id);
-        self.send_typing_in_context(&[peer_user_id], &context_id, state)
-            .await
-    }
-
-    pub fn observe_peer_typing(&self, peer_user_id: String) -> Result<(), ObscuraError> {
-        if peer_user_id.trim().is_empty() {
-            return Err(ObscuraError::invalid_arg("peerUserId must not be blank"));
-        }
-        let self_creds = self.auth.require_credentials()?;
-        let context_id = typing_conv_id(&self_creds.user_id, &peer_user_id);
-        self.typing.observe_peer(&peer_user_id, &context_id);
-        Ok(())
-    }
-
-    pub fn stop_observing_peer_typing(&self, peer_user_id: String) {
-        self.typing.stop_observing_peer(&peer_user_id);
     }
 }
 
@@ -419,12 +154,10 @@ impl ObscuraClient {
         transport: Arc<dyn Transport>,
         logger: Arc<dyn ObscuraLogger>,
         listener: Arc<dyn ClientEventListener>,
-        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+        clock: Clock,
     ) -> Result<Arc<Self>, ObscuraError> {
         config.validate()?;
-        let logger = RedactingLogger::wrap(logger);
-
-        let debug_log = Arc::new(Mutex::new(VecDeque::with_capacity(DEBUG_LOG_SIZE)));
+        let log = Log::new(logger, Arc::clone(&clock));
         let delivery = Arc::new(Delivery::default());
         let events = Arc::new(Mutex::new(VecDeque::new()));
         let event_queued = Arc::new(Notify::new());
@@ -470,7 +203,7 @@ impl ObscuraClient {
             db.clone(),
             session_storage,
             config.device_name.clone(),
-            Arc::clone(&logger),
+            Arc::clone(log.host()),
             Arc::new(move |st| listener_for_auth.on_auth_state_changed(st)),
             Arc::clone(&clock),
             |weak_auth| {
@@ -512,9 +245,7 @@ impl ObscuraClient {
                     });
                 let listener_for_gw = Arc::clone(&listener);
                 let delivery_for_gw = Arc::clone(&delivery);
-                let debug_for_gw = Arc::clone(&debug_log);
-                let logger_for_gw = Arc::clone(&logger);
-                let clock_for_gw = Arc::clone(&clock);
+                let log_for_gw = log.clone();
                 let gateway = Gateway::new(
                     api.clone(),
                     transport,
@@ -526,37 +257,28 @@ impl ObscuraClient {
                         }
                         listener_for_gw.on_connection_state_changed(st);
                     }),
-                    Arc::new(move |msg| {
-                        append_log(&debug_for_gw, &logger_for_gw, (clock_for_gw)(), &msg);
-                    }),
+                    Arc::new(move |msg| log_for_gw.write(msg)),
                 );
 
                 let gw_for_rejected = gateway.clone();
                 let typing_for_rejected = typing.clone();
-                let debug_for_rejected = Arc::clone(&debug_log);
-                let logger_for_rejected = Arc::clone(&logger);
-                let clock_for_rejected = Arc::clone(&clock);
+                let log_for_rejected = log.clone();
                 let on_rejected: crate::auth::OnRejectedFn = Arc::new(move || {
                     gw_for_rejected.disconnect();
                     typing_for_rejected.clear();
-                    append_log(
-                        &debug_for_rejected,
-                        &logger_for_rejected,
-                        (clock_for_rejected)(),
-                        "SESSION ended",
-                    );
+                    log_for_rejected.write("SESSION ended");
                 });
 
                 (api.clone(), on_rejected, (api, gateway))
             },
         );
 
-        let messenger = Messenger::new(db.clone(), api.clone(), Arc::clone(&auth));
+        let messenger = Messenger::new(db.clone(), Arc::clone(&auth));
         let sender = MessageSender::new(
             api.clone(),
             messenger.clone(),
             db.clone(),
-            Arc::clone(&logger),
+            Arc::clone(log.host()),
             Arc::clone(&auth),
         );
 
@@ -571,11 +293,10 @@ impl ObscuraClient {
             messenger,
             sender,
             typing,
-            logger: Arc::clone(&logger),
+            log: log.clone(),
             attachment_cache_dir: config.attachment_cache_dir.map(PathBuf::from),
             push_platform: config.push_platform,
             clock: Arc::clone(&clock),
-            debug_log: Arc::clone(&debug_log),
             delivery: Arc::clone(&delivery),
             prekey_sync: Interruptible::default(),
             jobs: Mutex::default(),
@@ -591,21 +312,13 @@ impl ObscuraClient {
         });
 
         let listener_for_disp = Arc::clone(&listener);
-        let logger_for_disp = Arc::clone(&client.logger);
-        let debug_for_disp = Arc::clone(&client.debug_log);
-        let clock_for_disp = Arc::clone(&client.clock);
         let disp_job = crate::runtime::spawn(async move {
             loop {
                 let next = events.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
                 match next {
                     Some(ListenerEvent::IdentityChanged) => {
-                        append_log(
-                            &debug_for_disp,
-                            &logger_for_disp,
-                            (clock_for_disp)(),
-                            "IDENTITY changed for a peer; sessions with its devices dropped",
-                        );
-                        logger_for_disp.identity_changed();
+                        log.write("IDENTITY changed for a peer; sessions with its devices dropped");
+                        log.host().identity_changed();
                         listener_for_disp.on_identity_changed();
                     }
                     Some(ListenerEvent::FriendsChanged) => listener_for_disp.on_friends_changed(),
@@ -699,12 +412,7 @@ impl ObscuraClient {
     }
 
     pub fn log(&self, message: impl AsRef<str>) {
-        append_log(
-            &self.debug_log,
-            &self.logger,
-            (self.clock)(),
-            message.as_ref(),
-        );
+        self.log.write(message);
     }
 }
 
@@ -718,27 +426,4 @@ pub(super) fn generate_wire_id(prefix: &str, now_ms: i64) -> String {
     }
     let token: String = chars.iter().collect();
     format!("{prefix}_{now_ms}_{token}")
-}
-
-pub(super) fn append_log(
-    debug_log: &Mutex<VecDeque<String>>,
-    logger: &Arc<dyn ObscuraLogger>,
-    now_ms: i64,
-    message: &str,
-) {
-    let message = redact(message);
-    let total_millis = now_ms.rem_euclid(86_400_000);
-    let hours = total_millis / 3_600_000;
-    let minutes = (total_millis % 3_600_000) / 60_000;
-    let seconds = (total_millis % 60_000) / 1_000;
-    let millis = total_millis % 1_000;
-    let line = format!("[{hours:02}:{minutes:02}:{seconds:02}.{millis:03}] {message}");
-    {
-        let mut log = debug_log.lock().unwrap_or_else(|p| p.into_inner());
-        if log.len() >= DEBUG_LOG_SIZE {
-            log.pop_back();
-        }
-        log.push_front(line);
-    }
-    logger.log(message);
 }

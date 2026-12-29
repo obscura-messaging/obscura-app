@@ -5,12 +5,32 @@ use crate::error::ObscuraError;
 use crate::store::outbox::{self, Fact};
 use crate::store::signal_store::SignalStore;
 use crate::store::{DbContext, PostCommitEffect, friend_store, identity_store};
-use crate::types::FriendStatus;
+use crate::types::{Friend, FriendStatus};
+use crate::wire::friend_code;
 
 use super::ObscuraClient;
 
+#[uniffi::export(async_runtime = "tokio")]
 impl ObscuraClient {
-    pub(super) async fn accept_friend_impl(&self, user_id: String) -> Result<(), ObscuraError> {
+    pub fn friend_code(&self) -> Result<String, ObscuraError> {
+        let self_creds = self.auth.require_credentials()?;
+        Ok(friend_code::encode(
+            &self_creds.user_id,
+            &self_creds.username,
+        ))
+    }
+
+    pub async fn get_friends(&self) -> Result<Vec<Friend>, ObscuraError> {
+        self.db.read(friend_store::get_all).await
+    }
+
+    pub async fn add_friend_by_code(&self, code: String) -> Result<(), ObscuraError> {
+        self.require_primary().await?;
+        let decoded = friend_code::decode(&code)?;
+        self.befriend(&decoded.user_id, &decoded.username).await
+    }
+
+    pub async fn accept_friend(&self, user_id: String) -> Result<(), ObscuraError> {
         self.require_primary().await?;
         self.db
             .write_tx(
@@ -25,7 +45,7 @@ impl ObscuraClient {
             .await
     }
 
-    pub(super) async fn remove_friend_impl(&self, user_id: String) -> Result<(), ObscuraError> {
+    pub async fn remove_friend(&self, user_id: String) -> Result<(), ObscuraError> {
         self.require_primary().await?;
         let now = (self.clock)();
         self.db
@@ -35,7 +55,9 @@ impl ObscuraClient {
         Ok(())
     }
 
-    pub(super) async fn safety_number_impl(&self, user_id: String) -> Result<String, ObscuraError> {
+    /// The 60-digit safety number with friend `user_id`; both sides compute the same one.
+    /// Fails with `InvalidArgument` until a session with any of their devices has been set up.
+    pub async fn safety_number(&self, user_id: String) -> Result<String, ObscuraError> {
         let self_creds = self.auth.require_credentials()?;
         let uid = user_id.clone();
         let (local_key, remote_key) = self
@@ -57,6 +79,29 @@ impl ObscuraClient {
         .map_err(|e| ObscuraError::storage(e.to_string()))?
     }
 
+    /// Records that the user compared safety numbers with `user_id` and they matched. Verification
+    /// is bound to the current identity key, so a later change makes it `ChangedSinceVerified`.
+    pub async fn mark_verified(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::mark_verified)
+            .await
+    }
+
+    pub async fn clear_verified(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::clear_verified)
+            .await
+    }
+
+    /// Dismisses the notice that `user_id`'s identity key changed.
+    pub async fn acknowledge_identity_change(&self, user_id: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.update_identity(user_id, identity_store::acknowledge_change)
+            .await
+    }
+}
+
+impl ObscuraClient {
     pub async fn befriend(
         &self,
         target_user_id: &str,

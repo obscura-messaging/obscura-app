@@ -167,6 +167,16 @@ impl From<&ObscuraError> for Failure {
     }
 }
 
+#[uniffi::export(async_runtime = "tokio")]
+impl ObscuraClient {
+    pub async fn register_push_token(&self, token: String) -> Result<(), ObscuraError> {
+        self.auth.require_credentials()?;
+        self.db
+            .write_tx(move |ctx| outbox::owe_push_token(ctx, &token))
+            .await
+    }
+}
+
 impl ObscuraClient {
     /// Waits up to `limit` for the deliveries already under way or due now. Rows waiting for a
     /// retry or a connection do not hold it up.

@@ -3,7 +3,8 @@ import { parseCaptionMeta, type CaptionMeta } from '../domain/caption';
 import type { ConversationItem, DeliveryStatus, DirectMessageItem, PixItem } from '../domain/chats';
 import type { DeviceInfo } from '../domain/devices';
 import type { Friend, FriendIdentity, IdentityVerification, ProfileItem } from '../domain/friends';
-import type { MediaType, StoryItem } from '../domain/viewer';
+import type { MediaType } from '../domain/media';
+import type { StoryItem } from '../domain/viewer';
 
 export type {
   CaptionMeta,
@@ -13,7 +14,6 @@ export type {
   Friend,
   FriendIdentity,
   IdentityVerification,
-  MediaType,
   PixItem,
   ProfileItem,
   StoryItem,

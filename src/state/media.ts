@@ -1,11 +1,9 @@
 import { serializeCaptionMeta, type CaptionMeta } from '../domain/caption';
-import type { MediaType } from '../domain/viewer';
+import type { MediaType } from '../domain/media';
 import { Obscura, type Friend } from '../native/ObscuraModule';
 import { fileUri } from '../utils/files';
 import { logError } from '../utils/log';
 import { refreshMessages, refreshStories } from './store';
-
-export type { MediaType };
 
 const inFlightByCache = new WeakMap<Map<string, string>, Map<string, Promise<string>>>();
 

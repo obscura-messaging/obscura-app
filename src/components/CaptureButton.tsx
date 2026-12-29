@@ -1,7 +1,7 @@
 import React, { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import type { Camera } from 'react-native-vision-camera';
-import type { MediaType } from '../domain/viewer';
+import type { MediaType } from '../domain/media';
 import { createTestCapture, discardCapture, prewarmAudio } from '../state/media';
 import { useTheme } from '../theme';
 import { toPath } from '../utils/files';

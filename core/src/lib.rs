@@ -22,6 +22,7 @@ pub mod entry;
 pub mod error;
 mod expiry;
 pub mod lifecycle;
+mod log;
 pub mod media;
 pub mod messaging;
 pub mod network;
@@ -33,7 +34,7 @@ pub mod types;
 pub mod wire;
 
 pub use auth::validate_username;
-pub use client::ObscuraClient;
+pub use client::{LinkRequest, ObscuraClient};
 pub use crypto::link::link_code_device_name;
 pub use error::{ObscuraError, error_code, error_message};
 pub use lifecycle::{GenericNotice, PushDrainOutcome};
@@ -46,9 +47,8 @@ pub use session_manager::{
 };
 pub use types::{
     AuthState, ConnectionState, ContentKind, ConversationContent, ConversationItem, DeliveryStatus,
-    DeviceInfo, Friend, FriendIdentity, FriendStatus, IdentityVerification, LinkRequest,
-    LoginScenario, MediaType, ObscuraClientConfig, ProfileItem, PushPlatform, StoryItem,
-    TypingState,
+    DeviceInfo, Friend, FriendIdentity, FriendStatus, IdentityVerification, LoginScenario,
+    MediaType, ObscuraClientConfig, ProfileItem, PushPlatform, StoryItem, TypingState,
 };
 
 /// Best-effort removal of orphaned regular files in `dir` older than `max_age_secs`.

@@ -449,34 +449,3 @@ fn extract_port(authority: &str) -> Option<&str> {
         Some(port)
     }
 }
-
-#[derive(uniffi::Object, Clone)]
-pub struct LinkRequest {
-    pub(crate) code: String,
-    pub(crate) session_id: String,
-    pub(crate) user_id: String,
-    pub(crate) expires_at: i64,
-    pub(crate) ephemeral_private_key: libsignal_protocol::PrivateKey,
-    pub(crate) username: String,
-    pub(crate) device_name: String,
-    pub(crate) ticket: crate::client::LinkTicket,
-}
-
-impl std::fmt::Debug for LinkRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LinkRequest")
-            .field("session_id", &self.session_id)
-            .field("user_id", &self.user_id)
-            .field("expires_at", &self.expires_at)
-            .field("username", &self.username)
-            .field("device_name", &self.device_name)
-            .finish_non_exhaustive()
-    }
-}
-
-#[uniffi::export]
-impl LinkRequest {
-    pub fn code(&self) -> String {
-        self.code.clone()
-    }
-}

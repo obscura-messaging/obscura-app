@@ -14,6 +14,7 @@ use crate::expiry;
 use crate::lifecycle::PushDrainOutcome;
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
 use crate::redact::RedactingLogger;
+use crate::runtime::Clock;
 use crate::store::DbHandle;
 use crate::types::{AuthState, ObscuraClientConfig, PushPlatform};
 
@@ -87,7 +88,7 @@ struct SessionManagerInner {
     logger: Arc<dyn ObscuraLogger>,
     event_listener: Arc<dyn ClientEventListener>,
     manager_listener: Option<Arc<dyn SessionManagerListener>>,
-    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    clock: Clock,
     lifecycle_mutex: AsyncMutex<()>,
     live: Mutex<Option<LiveClient>>,
     app_in_foreground: AtomicBool,
@@ -559,7 +560,7 @@ impl SessionManager {
         event_listener: Arc<dyn ClientEventListener>,
         manager_listener: Option<Arc<dyn SessionManagerListener>>,
         initial_foreground: bool,
-        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+        clock: Clock,
     ) -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::new(SessionManagerInner {
