@@ -543,7 +543,7 @@ async fn pix_attachments_encrypt_upload_download_and_cache() {
 
     let cached_path = bob
         .client
-        .download_attachment_to_cache(bob_msgs[0].id.clone())
+        .download_attachment_to_cache(bob_msgs[0].id)
         .await
         .unwrap();
     assert!(cached_path.ends_with(".jpg"));
@@ -593,7 +593,7 @@ async fn seen_receipts_mark_sender_message_viewed() {
     .await;
 
     let bob_msgs = bob.client.get_messages().await.unwrap();
-    bob.client.mark_seen(bob_msgs[0].id.clone()).await.unwrap();
+    bob.client.mark_seen(bob_msgs[0].id).await.unwrap();
     wait_until(|| {
         futures::executor::block_on(alice.client.get_messages())
             .unwrap()
@@ -1166,7 +1166,7 @@ async fn attachment_that_expires_during_download_leaves_no_cached_file() {
             .is_empty()
     })
     .await;
-    let pix_id = bob.client.get_messages().await.unwrap()[0].id.clone();
+    let pix_id = bob.client.get_messages().await.unwrap()[0].id;
 
     // While the server serves the download, Bob's clock passes the 30-day
     // limit, as if the sweep ran and purged this pix mid-download.
@@ -1236,14 +1236,14 @@ async fn sweep_retains_pending_media_purge_on_delete_failure_and_retries() {
     let first_path = std::path::PathBuf::from(
         alice
             .client
-            .download_attachment_to_cache(stories[0].id.clone())
+            .download_attachment_to_cache(stories[0].id)
             .await
             .unwrap(),
     );
     let second_path = std::path::PathBuf::from(
         alice
             .client
-            .download_attachment_to_cache(stories[1].id.clone())
+            .download_attachment_to_cache(stories[1].id)
             .await
             .unwrap(),
     );
@@ -1429,7 +1429,7 @@ async fn peer_messages_set_silent_flag_by_payload() {
     );
 
     // 6. SeenReceipt -> silent: true.
-    let dm_id = bob.client.get_messages().await.unwrap()[0].id.clone();
+    let dm_id = bob.client.get_messages().await.unwrap()[0].id;
     take_requests();
     bob.client.mark_seen(dm_id).await.unwrap();
     bob.delivery_pass().await;

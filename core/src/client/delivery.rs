@@ -2,16 +2,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::auth::Credentials;
 use crate::error::ObscuraError;
-use crate::messaging::sender::is_silent;
-use crate::store::outbox::{self, Owed};
+use crate::store::outbox::{self, Outcome, Owed, Subject};
 use crate::types::ConnectionState;
 use crate::wire::codec;
 
 use super::ObscuraClient;
+use super::interruptible::Interruptible;
 
 const RETRY_BASE_MS: u64 = 2_000;
 /// Caps the backoff at `RETRY_BASE_MS << 7`, about four minutes.
@@ -29,11 +30,11 @@ impl Passes {
     }
 }
 
-/// Wakes, interrupts and awaits the client's one delivery worker.
+/// Wakes and awaits the client's one delivery worker.
 pub(super) struct Delivery {
     passes: watch::Sender<Passes>,
-    running: AsyncMutex<()>,
-    interrupted: Notify,
+    /// The pass under way. Interrupted, what it has not sent stays owed.
+    pub(super) pass: Interruptible,
     retry_base_ms: AtomicU64,
 }
 
@@ -41,8 +42,7 @@ impl Default for Delivery {
     fn default() -> Self {
         Self {
             passes: watch::Sender::default(),
-            running: AsyncMutex::default(),
-            interrupted: Notify::new(),
+            pass: Interruptible::default(),
             retry_base_ms: AtomicU64::new(RETRY_BASE_MS),
         }
     }
@@ -51,12 +51,6 @@ impl Default for Delivery {
 impl Delivery {
     pub(super) fn wake(&self) {
         self.passes.send_modify(|p| p.requested += 1);
-    }
-
-    /// Cancels the running pass and waits until it has stopped. Its unsent rows stay owed.
-    pub(super) async fn interrupt(&self) {
-        self.interrupted.notify_waiters();
-        drop(self.running.lock().await);
     }
 
     fn retry_delay(&self, failures: u32) -> Duration {
@@ -70,7 +64,7 @@ impl Delivery {
         crate::runtime::spawn(async move {
             let mut passes = self.passes.subscribe();
             let mut failures = 0;
-            let mut cursor = 0;
+            let mut stuck_at = None;
             loop {
                 let retrying = failures > 0
                     && tokio::time::timeout(
@@ -96,7 +90,7 @@ impl Delivery {
                 let Some(client) = client.upgrade() else {
                     return;
                 };
-                failures = match client.delivery_pass(&mut cursor).await {
+                failures = match client.delivery_pass(&mut stuck_at).await {
                     Next::Retry => failures + 1,
                     Next::AwaitWake => 0,
                 };
@@ -157,125 +151,105 @@ impl ObscuraClient {
             .store(base.as_millis() as u64, Ordering::Relaxed);
     }
 
-    async fn delivery_pass(&self, cursor: &mut i64) -> Next {
-        let _running = self.delivery.running.lock().await;
-        // Registered before the session is read: ending a session interrupts after clearing it.
-        let interrupted = self.delivery.interrupted.notified();
-        tokio::pin!(interrupted);
-        interrupted.as_mut().enable();
-        let session = self.auth.generation();
-        let Some(own) = self.auth.credentials() else {
-            return Next::AwaitWake;
-        };
-        tokio::select! {
-            biased;
-            () = interrupted => Next::AwaitWake,
-            res = self.deliver_owed(&own.user_id, session, cursor) => match res {
-                Ok(next) => next,
-                Err(ObscuraError::NotAuthenticated) => Next::AwaitWake,
-                Err(e) => {
-                    self.log(format!("DELIVERY interrupted: {e}"));
-                    Next::Retry
-                }
-            },
+    async fn delivery_pass(&self, stuck_at: &mut Option<Subject>) -> Next {
+        let pass = self
+            .delivery
+            .pass
+            .run(async {
+                let session = self.auth.generation();
+                let own = self.auth.require_credentials()?;
+                self.deliver_owed(&own, session, stuck_at).await
+            })
+            .await;
+        match pass {
+            None | Some(Err(ObscuraError::NotAuthenticated)) => Next::AwaitWake,
+            Some(Ok(next)) => next,
+            Some(Err(e)) => {
+                self.log(format!("DELIVERY interrupted: {e}"));
+                Next::Retry
+            }
         }
     }
 
-    /// Tries everything owed once, oldest first. A pass cut short by an unreachable server
-    /// leaves `cursor` where it stopped, so the next one starts with the messages behind it.
+    /// Tries everything owed once. A pass cut short by an unreachable server leaves `stuck_at`
+    /// where it stopped, so the next one starts with what is behind it.
     async fn deliver_owed(
         &self,
-        own_user_id: &str,
+        own: &Credentials,
         session: u64,
-        cursor: &mut i64,
+        stuck_at: &mut Option<Subject>,
     ) -> Result<Next, ObscuraError> {
-        let resumed_at = *cursor;
-        let mut wrapped = resumed_at == 0;
+        let now = (self.clock)();
+        let mut pending = self.db.read(move |conn| outbox::pending(conn, now)).await?;
+        if let Some(stuck) = stuck_at.take()
+            && let Some(i) = pending.iter().position(|s| *s == stuck)
+        {
+            pending.rotate_left(i + 1);
+        }
         let mut next = Next::AwaitWake;
-        loop {
-            let (after, now) = (*cursor, (self.clock)());
-            let owed = self
-                .db
-                .read(move |conn| outbox::next(conn, after, now))
-                .await?;
-            let Some(owed) = owed else {
-                *cursor = 0;
-                if wrapped {
-                    return Ok(next);
-                }
-                wrapped = true;
-                continue;
-            };
-            if wrapped && resumed_at > 0 && owed.recipients[0].0 > resumed_at {
-                *cursor = 0;
-                return Ok(next);
-            }
-            *cursor = owed.recipients[owed.recipients.len() - 1].0;
-
+        for subject in pending {
             self.require_fresh_token().await?;
             if self.auth.generation() != session {
                 return Ok(Next::AwaitWake);
             }
-            match self.deliver(own_user_id, owed).await? {
+            match self.deliver(own, &subject).await? {
                 None | Some(Failure::Refused) => {}
                 Some(Failure::Transient) => next = Next::Retry,
-                Some(Failure::Unreachable) => return Ok(Next::Retry),
+                Some(Failure::Unreachable) => {
+                    *stuck_at = Some(subject);
+                    return Ok(Next::Retry);
+                }
                 Some(Failure::SignedOut) => return Ok(Next::AwaitWake),
             }
         }
+        Ok(next)
     }
 
-    /// Sends one message and clears the rows of recipients who have it. Own devices never
-    /// raise a push, so an alerting message goes to them in a request of its own.
+    /// Sends one message and records what became of it. Own devices never raise a push, so an
+    /// alerting message goes to them in a request of its own.
     async fn deliver(
         &self,
-        own_user_id: &str,
-        owed: Owed,
+        own: &Credentials,
+        subject: &Subject,
     ) -> Result<Option<Failure>, ObscuraError> {
-        let Owed {
-            message,
-            recipients,
-        } = owed;
-        let silent = is_silent(&message);
-        let (peers, own): (Vec<_>, Vec<_>) = recipients
-            .into_iter()
-            .partition(|(_, user_id)| silent || user_id != own_user_id);
+        let (about, username, now) = (subject.clone(), own.username.clone(), (self.clock)());
+        let owed = self
+            .db
+            .read(move |conn| outbox::load(conn, &about, &username, now))
+            .await?;
+        let Some(owed) = owed else {
+            return Ok(None);
+        };
+        let silent = !codec::alerts(owed.message.payload.as_ref());
+        let (peers, own_devices): (Vec<_>, Vec<_>) = owed
+            .recipients
+            .iter()
+            .cloned()
+            .partition(|user_id| silent || *user_id != own.user_id);
         let mut worst = None;
-        for (rows, silent) in [(peers, silent), (own, true)] {
-            if rows.is_empty() {
+        for (user_ids, silent) in [(peers, silent), (own_devices, true)] {
+            if user_ids.is_empty() {
                 continue;
             }
-            let user_ids: Vec<String> = rows.iter().map(|(_, user_id)| user_id.clone()).collect();
-            let results = self.sender.send(&user_ids, &message, silent).await;
-            let (delivered, failed): (Vec<_>, Vec<_>) =
-                results.into_iter().partition(|(_, res)| res.is_ok());
-
-            let settled: Vec<i64> = rows
-                .into_iter()
-                .filter(|(_, user_id)| delivered.iter().any(|(u, _)| u == user_id))
-                .map(|(seq, _)| seq)
-                .collect();
-            let reached_any = !settled.is_empty();
-            if reached_any {
-                self.db
-                    .write_tx(move |ctx| outbox::settle(ctx, &settled))
-                    .await?;
+            let (mut delivered, mut refused, mut failures) = (Vec::new(), Vec::new(), Vec::new());
+            for (user_id, res) in self.sender.send(&user_ids, &owed.message, silent).await {
+                let Err(e) = res else {
+                    delivered.push(user_id);
+                    continue;
+                };
+                self.log(format!(
+                    "DELIVERY of {} to a recipient failed: {e}",
+                    codec::kind(owed.message.payload.as_ref()),
+                ));
+                let failure = Failure::from(&e);
+                if failure == Failure::Refused {
+                    refused.push(user_id);
+                }
+                failures.push(failure);
             }
-
-            let errors: Vec<ObscuraError> = failed
-                .into_iter()
-                .filter_map(|(_, res)| res.err())
-                .collect();
-            let Some(first) = errors.first() else {
-                continue;
-            };
-            self.log(format!(
-                "DELIVERY of {} failed for {} of {} recipients: {first}",
-                codec::kind(message.payload.as_ref()),
-                errors.len(),
-                user_ids.len(),
-            ));
-            for failure in errors.iter().map(Failure::from) {
+            let reached_any = !delivered.is_empty();
+            self.settle(subject, &owed, delivered, refused).await?;
+            for failure in failures {
                 match failure {
                     Failure::SignedOut => return Ok(Some(failure)),
                     Failure::Unreachable if !reached_any => return Ok(Some(failure)),
@@ -285,5 +259,24 @@ impl ObscuraClient {
             }
         }
         Ok(worst)
+    }
+
+    async fn settle(
+        &self,
+        subject: &Subject,
+        owed: &Owed,
+        delivered: Vec<String>,
+        refused: Vec<String>,
+    ) -> Result<(), ObscuraError> {
+        if delivered.is_empty() && refused.is_empty() {
+            return Ok(());
+        }
+        let (subject, owed) = (subject.clone(), owed.clone());
+        self.db
+            .write_tx(move |ctx| {
+                outbox::settle(ctx, &subject, &owed, &delivered, Outcome::Delivered)?;
+                outbox::settle(ctx, &subject, &owed, &refused, Outcome::Refused)
+            })
+            .await
     }
 }

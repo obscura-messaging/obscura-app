@@ -1,40 +1,34 @@
 use rusqlite::Connection;
 
 use crate::crypto::attachment;
+use crate::entry::{Entry, EntryBody, non_empty};
 use crate::error::ObscuraError;
-use crate::proto::client::{ClientMessage, SeenReceipt, TypingSignal, client_message::Payload};
-use crate::store::{DbContext, content_store, friend_store, outbox};
-use crate::types::{
-    ConversationItem, EntryModel, MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem, StoredAttachment,
-    StoryItem, TypingState,
-};
+use crate::proto::client::{ClientMessage, TypingSignal, client_message::Payload};
+use crate::store::outbox::{self, Fact};
+use crate::store::{DbContext, content_store, friend_store};
+use crate::types::{EntryModel, MediaType, ProfileItem, TypingState};
 
-use super::{ObscuraClient, generate_entry_id};
+use super::{ObscuraClient, generate_wire_id};
 
 impl ObscuraClient {
     pub(super) async fn send_message_impl(
         &self,
         peer_user_id: String,
         content: String,
-    ) -> Result<String, ObscuraError> {
+    ) -> Result<i64, ObscuraError> {
         let own_user_id = self.auth.require_credentials()?.user_id;
         let sent_at = (self.clock)();
-        let id = generate_entry_id("dm", sent_at);
-        let item = ConversationItem::message(
-            id.clone(),
-            peer_user_id,
-            own_user_id,
+        let entry = Entry {
+            wire_id: generate_wire_id("dm", sent_at),
+            author_user_id: own_user_id,
             sent_at,
-            content,
-            None,
-        );
-        self.db
-            .write_tx(move |ctx| {
-                require_recipient(ctx.conn, &item.peer_user_id, &item.author_user_id)?;
-                add_conversation(ctx, &item, None)
-            })
-            .await?;
-        Ok(id)
+            body: EntryBody::Message {
+                peer_user_id,
+                viewed_at: None,
+                text: content,
+            },
+        };
+        self.db.write_tx(move |ctx| add_entry(ctx, &entry)).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -67,75 +61,59 @@ impl ObscuraClient {
         }
 
         let sent_at = (self.clock)();
-        let caption_meta = caption_meta.filter(|s| !s.is_empty());
-        let pixes: Vec<ConversationItem> = peer_user_ids
+        let caption_meta = caption_meta.and_then(non_empty);
+        let mut entries: Vec<Entry> = peer_user_ids
             .into_iter()
-            .map(|peer| {
-                ConversationItem::pix(
-                    generate_entry_id("pix", sent_at),
-                    peer,
-                    own_user_id.clone(),
-                    sent_at,
-                    attachment.as_ref(),
-                    (!caption.is_empty()).then(|| caption.clone()),
-                    caption_meta.clone(),
+            .map(|peer_user_id| Entry {
+                wire_id: generate_wire_id("pix", sent_at),
+                author_user_id: own_user_id.clone(),
+                sent_at,
+                body: EntryBody::Pix {
+                    peer_user_id,
+                    viewed_at: None,
+                    attachment: attachment.clone(),
+                    caption: non_empty(caption.clone()),
+                    caption_meta: caption_meta.clone(),
                     display_duration,
-                    None,
-                )
+                },
             })
             .collect();
-        let story = to_story.then(|| {
-            StoryItem::new(
-                generate_entry_id("story", sent_at),
-                own_user_id,
+        if to_story {
+            entries.push(Entry {
+                wire_id: generate_wire_id("story", sent_at),
+                author_user_id: own_user_id,
                 sent_at,
-                caption,
-                Some(attachment.as_ref()),
-                caption_meta,
-            )
-        });
+                body: EntryBody::Story {
+                    content: caption,
+                    attachment: Some(attachment),
+                    caption_meta,
+                },
+            });
+        }
         self.db
             .write_tx(move |ctx| {
-                for pix in &pixes {
-                    require_recipient(ctx.conn, &pix.peer_user_id, &pix.author_user_id)?;
-                    add_conversation(ctx, pix, Some(&attachment))?;
-                }
-                match &story {
-                    Some(story) => add_story(ctx, story, Some(&attachment)),
-                    None => Ok(()),
-                }
+                entries
+                    .iter()
+                    .try_for_each(|entry| add_entry(ctx, entry).map(drop))
             })
             .await
     }
 
-    pub(super) async fn mark_seen_impl(&self, entry_id: String) -> Result<(), ObscuraError> {
-        if entry_id.trim().is_empty() {
-            return Err(ObscuraError::invalid_arg("entryId must not be blank"));
-        }
+    pub(super) async fn mark_seen_impl(&self, entry_id: i64) -> Result<(), ObscuraError> {
         let own_user_id = self.auth.require_credentials()?.user_id;
         let now = (self.clock)();
         self.db
             .write_tx(move |ctx| {
-                let Some(row) = content_store::get_conversation(ctx.conn, &entry_id)? else {
+                let Some((author_user_id, wire_id)) =
+                    content_store::mark_seen(ctx.conn, entry_id, &own_user_id, now)?
+                else {
                     return Ok(());
                 };
-                if row.author_user_id == own_user_id || row.viewed_at.is_some() {
-                    return Ok(());
+                let mut recipients = vec![&own_user_id];
+                if friend_store::is_accepted(ctx.conn, &author_user_id)? {
+                    recipients.push(&author_user_id);
                 }
-                content_store::mark_conversation_viewed(ctx.conn, &entry_id, now)?;
-                let mut recipients = vec![own_user_id];
-                if friend_store::is_accepted(ctx.conn, &row.peer_user_id)? {
-                    recipients.push(row.peer_user_id.clone());
-                }
-                let receipt = ClientMessage {
-                    timestamp: now.max(0) as u64,
-                    payload: Some(Payload::SeenReceipt(SeenReceipt {
-                        entry_id,
-                        peer_user_id: row.peer_user_id,
-                        viewed_at: now.max(0) as u64,
-                    })),
-                };
-                outbox::enqueue(ctx, &recipients, &receipt, now + MAX_EPHEMERAL_AGE_MS)
+                outbox::owe_receipt(ctx, &author_user_id, &wire_id, now, recipients)
             })
             .await
     }
@@ -158,12 +136,7 @@ impl ObscuraClient {
                     bio,
                 };
                 content_store::insert_profile(ctx.conn, &item)?;
-                outbox::enqueue(
-                    ctx,
-                    &friends_and(ctx.conn, &item.user_id)?,
-                    &item.to_client_message(),
-                    now + MAX_EPHEMERAL_AGE_MS,
-                )
+                outbox::owe_fact(ctx, Fact::Profile, &friends_and(ctx.conn, &item.user_id)?)
             })
             .await
     }
@@ -243,30 +216,18 @@ fn friends_and(conn: &Connection, own_user_id: &str) -> Result<Vec<String>, Obsc
     Ok(recipients)
 }
 
-fn add_conversation(
-    ctx: &DbContext<'_>,
-    item: &ConversationItem,
-    attachment: Option<&StoredAttachment>,
-) -> Result<(), ObscuraError> {
-    content_store::insert_conversation(ctx.conn, item, attachment)?;
-    outbox::enqueue(
-        ctx,
-        [&item.peer_user_id, &item.author_user_id],
-        &item.to_client_message(attachment),
-        item.expires_at(),
-    )
-}
-
-fn add_story(
-    ctx: &DbContext<'_>,
-    item: &StoryItem,
-    attachment: Option<&StoredAttachment>,
-) -> Result<(), ObscuraError> {
-    content_store::insert_story(ctx.conn, item, attachment)?;
-    outbox::enqueue(
-        ctx,
-        &friends_and(ctx.conn, &item.author_user_id)?,
-        &item.to_client_message(attachment),
-        item.expires_at(),
-    )
+/// Stores an own entry and owes it to everyone it is for, own devices included.
+fn add_entry(ctx: &DbContext<'_>, entry: &Entry) -> Result<i64, ObscuraError> {
+    let own_user_id = &entry.author_user_id;
+    let recipients = match &entry.body {
+        EntryBody::Message { peer_user_id, .. } | EntryBody::Pix { peer_user_id, .. } => {
+            require_recipient(ctx.conn, peer_user_id, own_user_id)?;
+            vec![peer_user_id.clone(), own_user_id.clone()]
+        }
+        EntryBody::Story { .. } => friends_and(ctx.conn, own_user_id)?,
+    };
+    let id = content_store::insert_entry(ctx.conn, entry)?
+        .ok_or_else(|| ObscuraError::storage("Entry id already in use"))?;
+    outbox::owe_entry(ctx, id, &recipients)?;
+    Ok(id)
 }

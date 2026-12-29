@@ -1,10 +1,11 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::ObscuraError;
-use crate::proto::client::{ClientMessage, FriendListSync, client_message::Payload};
-use crate::store::device_store;
-use crate::store::{DbContext, PostCommitEffect, content_store, identity_store, outbox};
-use crate::types::{Friend, FriendStatus, MAX_EPHEMERAL_AGE_MS};
+use crate::store::outbox::{self, Fact};
+use crate::store::{
+    DbContext, PostCommitEffect, content_store, device_store, identity_store, parsed,
+};
+use crate::types::{Friend, FriendStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FriendList {
@@ -71,47 +72,39 @@ pub fn add(
     user_id: &str,
     username: &str,
     status: FriendStatus,
-    now_ms: i64,
 ) -> Result<(), ObscuraError> {
     ctx.conn.execute(
         "INSERT OR REPLACE INTO friends (user_id, username, status) VALUES (?1, ?2, ?3)",
         params![user_id, username, status.as_str()],
     )?;
-    list_changed(ctx, now_ms)
+    list_changed(ctx)
 }
 
 /// Marks a known friend accepted and owes them this account's profile. Repeating it only
 /// repeats the profile, which a friend who reset their account needs again.
-pub fn accept(ctx: &DbContext<'_>, user_id: &str, now_ms: i64) -> Result<(), ObscuraError> {
+pub fn accept(ctx: &DbContext<'_>, user_id: &str) -> Result<(), ObscuraError> {
     let changed = ctx.conn.execute(
         "UPDATE friends SET status = ?1 WHERE user_id = ?2 AND status != ?1",
         params![FriendStatus::Accepted.as_str(), user_id],
     )?;
     if changed > 0 {
-        list_changed(ctx, now_ms)?;
+        list_changed(ctx)?;
     }
-    let own_profile = match device_store::local_user(ctx.conn)? {
-        Some(own_user_id) => content_store::get_profile(ctx.conn, &own_user_id)?,
-        None => None,
-    };
-    if let Some(profile) = own_profile {
-        outbox::enqueue(
-            ctx,
-            [&user_id.to_owned()],
-            &profile.to_client_message(),
-            now_ms + MAX_EPHEMERAL_AGE_MS,
-        )?;
+    if let Some(own_user_id) = device_store::local_user(ctx.conn)?
+        && content_store::get_profile(ctx.conn, &own_user_id)?.is_some()
+    {
+        outbox::owe_fact(ctx, Fact::Profile, [&user_id.to_owned()])?;
     }
     Ok(())
 }
 
-pub fn remove(ctx: &DbContext<'_>, user_id: &str, now_ms: i64) -> Result<(), ObscuraError> {
+pub fn remove(ctx: &DbContext<'_>, user_id: &str) -> Result<(), ObscuraError> {
     let changed = ctx
         .conn
         .execute("DELETE FROM friends WHERE user_id = ?1", params![user_id])?;
     if changed > 0 {
-        outbox::remove_recipient(ctx, user_id)?;
-        list_changed(ctx, now_ms)?;
+        outbox::cancel_recipient(ctx, user_id)?;
+        list_changed(ctx)?;
     }
     Ok(())
 }
@@ -120,10 +113,13 @@ pub fn remove(ctx: &DbContext<'_>, user_id: &str, now_ms: i64) -> Result<(), Obs
 pub fn replace(ctx: &DbContext<'_>, list: &FriendList) -> Result<(), ObscuraError> {
     for known in get_all(ctx.conn)? {
         if !list.friends.iter().any(|f| f.user_id == known.user_id) {
-            outbox::remove_recipient(ctx, &known.user_id)?;
+            ctx.conn.execute(
+                "DELETE FROM friends WHERE user_id = ?1",
+                params![known.user_id],
+            )?;
+            outbox::cancel_recipient(ctx, &known.user_id)?;
         }
     }
-    ctx.conn.execute("DELETE FROM friends", [])?;
     for f in &list.friends {
         ctx.conn.execute(
             "INSERT OR REPLACE INTO friends (user_id, username, status) VALUES (?1, ?2, ?3)",
@@ -138,48 +134,24 @@ pub fn replace(ctx: &DbContext<'_>, list: &FriendList) -> Result<(), ObscuraErro
     Ok(())
 }
 
-/// Advances the list's version and, on the primary, owes the new list to the account's other
-/// devices. It never expires: nothing else would bring a device that missed it up to date.
-fn list_changed(ctx: &DbContext<'_>, now_ms: i64) -> Result<(), ObscuraError> {
+/// Advances the list's version and, on the primary, owes the list to the account's other devices.
+fn list_changed(ctx: &DbContext<'_>) -> Result<(), ObscuraError> {
     ctx.conn.execute(
         "INSERT INTO friend_list_version (id, version) VALUES (1, 1)
          ON CONFLICT(id) DO UPDATE SET version = version + 1",
         [],
     )?;
     ctx.push_effect(PostCommitEffect::FriendsChanged);
-    if !device_store::get_local(ctx.conn)?.is_some_and(|d| d.is_primary()) {
-        return Ok(());
+    if device_store::get_local(ctx.conn)?.is_some_and(|d| d.is_primary()) {
+        outbox::owe_fact(ctx, Fact::FriendList, &device_store::local_user(ctx.conn)?)?;
     }
-    let list = list(ctx.conn)?;
-    let message = ClientMessage {
-        timestamp: now_ms.max(0) as u64,
-        payload: Some(Payload::FriendListSync(FriendListSync {
-            version: list.version,
-            friends: list.friends.iter().map(Friend::to_proto).collect(),
-        })),
-    };
-    outbox::enqueue(
-        ctx,
-        &device_store::local_user(ctx.conn)?,
-        &message,
-        i64::MAX,
-    )
+    Ok(())
 }
 
 fn row_to_friend(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
     let user_id: String = r.get(0)?;
     let username: String = r.get(1)?;
-    let status_str: String = r.get(2)?;
-    let status = FriendStatus::from_db(&status_str).ok_or_else(|| {
-        rusqlite::Error::FromSqlConversionFailure(
-            2,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Invalid friend status: {status_str}"),
-            )),
-        )
-    })?;
+    let status = parsed(r, "status", FriendStatus::from_db)?;
     let current: Option<Vec<u8>> = r.get(3)?;
     let verified: Option<Vec<u8>> = r.get(4)?;
     let notice: bool = r.get(5)?;

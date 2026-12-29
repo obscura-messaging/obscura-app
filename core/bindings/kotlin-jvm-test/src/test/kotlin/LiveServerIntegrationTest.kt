@@ -162,7 +162,7 @@ private class LiveListener : ClientEventListener {
     override fun onIdentityChanged() {}
     override fun onFriendRequestReceived() { friendRequests.incrementAndGet() }
     override fun onMessageReceived(model: EntryModel) { models += model }
-    override fun onEntryDelivered(model: EntryModel) {}
+    override fun onDeliveryChanged(model: EntryModel) {}
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
 }
 
@@ -242,13 +242,10 @@ class LiveServerIntegrationTest {
             }
 
             // 1:1 Direct message & seen receipt
-            val msgId = alice.sendMessage(bobId, "Hello live server!")
-            waitUntil {
-                bob.getMessages().any {
-                    it.id == msgId && (it.content as? ConversationContent.Message)?.text == "Hello live server!"
-                }
-            }
-            bob.markSeen(msgId)
+            val greeting = ConversationContent.Message("Hello live server!")
+            val msgId = alice.sendMessage(bobId, greeting.text)
+            waitUntil { bob.getMessages().any { it.content == greeting } }
+            bob.markSeen(bob.getMessages().single { it.content == greeting }.id)
             waitUntil {
                 alice.getMessages().any { it.id == msgId && it.viewedAt != null }
             }
@@ -297,7 +294,7 @@ class LiveServerIntegrationTest {
                 alice.approveLink(linkReq.code())
                 aliceTablet.completeLink(linkReq)
                 assertEquals(AuthState.AUTHENTICATED, aliceTablet.authState())
-                assertTrue(aliceTablet.getMessages().any { it.id == msgId })
+                assertTrue(aliceTablet.getMessages().any { it.content == greeting })
             } finally {
                 aliceTablet.shutdown()
             }

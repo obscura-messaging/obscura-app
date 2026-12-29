@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -7,20 +8,21 @@ use libsignal_protocol::{
     message_decrypt, message_encrypt, process_prekey_bundle,
 };
 use obscura_core::crypto::{attachment, prekeys};
+use obscura_core::entry::{Entry, EntryBody, StoredEntry};
 use obscura_core::error::ObscuraError;
-use obscura_core::proto::client::{ClientMessage, client_message::Payload};
 use obscura_core::store::signal_store::{
     ARCHIVE_AGE_MS, MIN_ONE_TIME_KEPT, STALE_ONE_TIME_AGE_MS, SignalStore, address_for,
 };
 use obscura_core::store::{
-    DbHandle, PostCommitEffect, content_store, device_store,
+    DbHandle, PostCommitEffect, content_store,
+    device_store::{self, LocalDevice},
     friend_store::{self, FriendList},
     history_sync, identity_store,
-    outbox::{self, Owed},
+    outbox::{self, Fact, Outcome, Owed, Subject},
 };
 use obscura_core::types::{
-    ConversationItem, EntryModel, Friend, FriendIdentity, FriendStatus, IdentityVerification,
-    MediaType, ProfileItem, StoredAttachment, StoryItem,
+    DeliveryStatus, EntryModel, Friend, FriendIdentity, FriendStatus, IdentityVerification,
+    MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem, STORY_MAX_AGE_MS, StoredAttachment,
 };
 
 #[tokio::test]
@@ -499,45 +501,43 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
             "Bob C"
         );
 
-        let dm = ConversationItem::message(
-            "dm1".to_owned(),
-            peer.to_owned(),
-            peer.to_owned(),
-            1_000,
-            "hello".to_owned(),
-            None,
-        );
-        content_store::insert_conversation(ctx.conn, &dm, None)?;
-        content_store::mark_conversation_viewed(ctx.conn, "dm1", 2_000)?;
-
-        let pix_att = StoredAttachment {
-            id: "att_exp".to_owned(),
-            content_key: vec![1u8; 32],
-            nonce: vec![2u8; 12],
-            media_type: MediaType::Photo,
-        };
-        let pix = ConversationItem::pix(
-            "pix1".to_owned(),
-            peer.to_owned(),
-            self_id.to_owned(),
-            1_000,
-            pix_att.as_ref(),
-            Some("cap".to_owned()),
-            None,
-            5,
-            Some(2_000),
-        );
-        content_store::insert_conversation(ctx.conn, &pix, Some(&pix_att))?;
-
-        let story = StoryItem::new(
-            "st1".to_owned(),
-            peer.to_owned(),
-            1_000,
-            "story text".to_owned(),
-            None,
-            None,
-        );
-        content_store::insert_story(ctx.conn, &story, None)?;
+        for entry in [
+            Entry {
+                body: EntryBody::Message {
+                    peer_user_id: peer.to_owned(),
+                    viewed_at: Some(2_000),
+                    text: "hello".to_owned(),
+                },
+                ..message("dm1", peer)
+            },
+            Entry {
+                body: EntryBody::Pix {
+                    peer_user_id: peer.to_owned(),
+                    viewed_at: Some(2_000),
+                    attachment: StoredAttachment {
+                        id: "att_exp".to_owned(),
+                        content_key: vec![1u8; 32],
+                        nonce: vec![2u8; 12],
+                        media_type: MediaType::Photo,
+                    },
+                    caption: Some("cap".to_owned()),
+                    caption_meta: None,
+                    display_duration: 5,
+                },
+                ..message("pix1", self_id)
+            },
+            Entry {
+                body: EntryBody::Story {
+                    content: "story text".to_owned(),
+                    attachment: None,
+                    caption_meta: None,
+                },
+                ..message("st1", peer)
+            },
+        ] {
+            assert!(content_store::insert_entry(ctx.conn, &entry)?.is_some());
+            assert!(content_store::insert_entry(ctx.conn, &entry)?.is_none());
+        }
         Ok(())
     })
     .await
@@ -545,15 +545,21 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
 
     // Export snapshot before expiry and import into a second database
     let snapshot = db
-        .read(|conn| Ok(history_sync::export_snapshot(conn)?.unwrap()))
+        .read(|conn| Ok(history_sync::export_snapshot(conn, 3_000)?.unwrap()))
+        .await
+        .unwrap();
+    let entries = db
+        .read(|conn| content_store::get_entries(conn, 3_000))
         .await
         .unwrap();
     let db2 = DbHandle::open(None, &[], None).unwrap();
-    let snap_clone = snapshot.clone();
     db2.write_tx(move |ctx| {
-        history_sync::import_snapshot(ctx.conn, &snap_clone)?;
-        assert_eq!(content_store::get_messages(ctx.conn)?.len(), 2);
-        assert_eq!(content_store::get_all_stories(ctx.conn)?.len(), 1);
+        history_sync::import_snapshot(ctx.conn, snapshot, 3_000)?;
+        let copied = content_store::get_entries(ctx.conn, 3_000)?;
+        let bare = |all: &[StoredEntry]| all.iter().map(|e| e.entry.clone()).collect::<Vec<_>>();
+        assert_eq!(bare(&copied), bare(&entries));
+        assert_eq!(content_store::get_conversations(ctx.conn, 3_000)?.len(), 2);
+        assert_eq!(content_store::get_stories(ctx.conn, 3_000)?.len(), 1);
         assert_eq!(content_store::get_profiles(ctx.conn)?.len(), 1);
         Ok(())
     })
@@ -587,10 +593,12 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
     }
     assert!(!cached_file.exists());
 
-    // Erased tombstones prevent re-inserting swept entries
-    db.read(|conn| {
-        assert!(!content_store::can_insert_conversation(conn, "dm1")?);
-        assert!(!content_store::can_insert_story(conn, "st1")?);
+    // Erased tombstones prevent re-inserting swept entries, but only their author's
+    db.write_tx(|ctx| {
+        for wire_id in ["dm1", "st1"] {
+            assert!(content_store::insert_entry(ctx.conn, &message(wire_id, peer))?.is_none());
+            assert!(content_store::insert_entry(ctx.conn, &message(wire_id, self_id))?.is_some());
+        }
         Ok(())
     })
     .await
@@ -624,19 +632,20 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
     db.shutdown().await;
 }
 
-fn direct_message(id: &str) -> ClientMessage {
-    ConversationItem::message(
-        id.to_owned(),
-        "bob".to_owned(),
-        "alice".to_owned(),
-        1_000,
-        "hi".to_owned(),
-        None,
-    )
-    .to_client_message(None)
+fn message(wire_id: &str, author_user_id: &str) -> Entry {
+    Entry {
+        wire_id: wire_id.to_owned(),
+        author_user_id: author_user_id.to_owned(),
+        sent_at: 1_000,
+        body: EntryBody::Message {
+            peer_user_id: "bob".to_owned(),
+            viewed_at: None,
+            text: "hi".to_owned(),
+        },
+    }
 }
 
-fn profile(display_name: &str) -> ClientMessage {
+fn profile(display_name: &str) -> ProfileItem {
     ProfileItem {
         user_id: "alice".to_owned(),
         author_device_id: "phone".to_owned(),
@@ -644,128 +653,271 @@ fn profile(display_name: &str) -> ClientMessage {
         display_name: display_name.to_owned(),
         bio: String::new(),
     }
-    .to_client_message()
 }
 
-async fn owe(db: &DbHandle, recipients: &[&str], message: &ClientMessage, expires_at: i64) {
-    let recipients: Vec<String> = recipients.iter().map(|r| (*r).to_owned()).collect();
-    let message = message.clone();
-    db.write_tx(move |ctx| outbox::enqueue(ctx, &recipients, &message, expires_at))
+const NOW: i64 = 2_000;
+
+/// Alice's phone, with what she owes and the effects of it.
+struct Phone {
+    db: DbHandle,
+    effects: Arc<Mutex<Vec<PostCommitEffect>>>,
+}
+
+impl Phone {
+    async fn new() -> Self {
+        let effects: Arc<Mutex<Vec<PostCommitEffect>>> = Arc::default();
+        let sink = Arc::clone(&effects);
+        let dispatcher = Arc::new(move |effect| sink.lock().unwrap().push(effect));
+        let db = DbHandle::open(None, &[], Some(dispatcher)).unwrap();
+        db.write_tx(|ctx| {
+            let local = LocalDevice {
+                device_id: "phone".to_owned(),
+                primary_device_id: "phone".to_owned(),
+            };
+            device_store::store_local(ctx.conn, "alice", &local)
+        })
         .await
         .unwrap();
+        Self { db, effects }
+    }
+
+    async fn owe_entry(&self, entry: Entry, recipients: &[&str]) -> i64 {
+        let recipients = owned(recipients);
+        self.db
+            .write_tx(move |ctx| {
+                let id = content_store::insert_entry(ctx.conn, &entry)?.unwrap();
+                outbox::owe_entry(ctx, id, &recipients)?;
+                Ok(id)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn owe_profile(&self, display_name: &str, recipients: &[&str]) {
+        let (profile, recipients) = (profile(display_name), owned(recipients));
+        self.db
+            .write_tx(move |ctx| {
+                content_store::insert_profile(ctx.conn, &profile)?;
+                outbox::owe_fact(ctx, Fact::Profile, &recipients)
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn owed(&self) -> Vec<(Subject, Owed)> {
+        self.db
+            .read(|conn| {
+                let mut all = Vec::new();
+                for subject in outbox::pending(conn, NOW)? {
+                    let owed = outbox::load(conn, &subject, "alice", NOW)?.unwrap();
+                    all.push((subject, owed));
+                }
+                Ok(all)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn settle(&self, (subject, owed): &(Subject, Owed), recipient: &str, outcome: Outcome) {
+        let (subject, owed, recipient) = (subject.clone(), owed.clone(), recipient.to_owned());
+        self.db
+            .write_tx(move |ctx| outbox::settle(ctx, &subject, &owed, &[recipient], outcome))
+            .await
+            .unwrap();
+    }
+
+    async fn status(&self, id: i64) -> Option<DeliveryStatus> {
+        let stored = self
+            .db
+            .read(move |conn| content_store::get_entry(conn, id, NOW))
+            .await;
+        stored.unwrap().unwrap().delivery
+    }
+
+    fn changes(&self) -> usize {
+        let effects = self.effects.lock().unwrap();
+        effects
+            .iter()
+            .filter(|e| matches!(e, PostCommitEffect::DeliveryChanged(_)))
+            .count()
+    }
 }
 
-async fn owed(db: &DbHandle, now: i64) -> Vec<Owed> {
-    db.read(move |conn| {
-        let (mut all, mut cursor) = (Vec::new(), 0);
-        while let Some(owed) = outbox::next(conn, cursor, now)? {
-            cursor = owed.recipients.last().unwrap().0;
-            all.push(owed);
-        }
-        Ok(all)
-    })
-    .await
-    .unwrap()
-}
-
-fn recipients(owed: &Owed) -> Vec<&str> {
-    owed.recipients.iter().map(|(_, r)| r.as_str()).collect()
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| (*n).to_owned()).collect()
 }
 
 #[tokio::test]
-async fn outbox_groups_recipients_and_drops_what_expired() {
-    let db = DbHandle::open(None, &[], None).unwrap();
-    owe(&db, &["bob", "alice"], &direct_message("dm_1"), 100).await;
-    owe(&db, &["bob", "carol"], &profile("Alice"), 200).await;
+async fn a_fact_is_owed_once_and_sent_as_it_stands() {
+    let phone = Phone::new().await;
+    phone.owe_profile("Old", &["bob", "carol"]).await;
+    let sent = phone.owed().await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, Subject::Profile);
+    assert_eq!(sent[0].1.message, profile("Old").to_client_message());
 
-    let all = owed(&db, 0).await;
-    assert_eq!(all.len(), 2);
-    assert_eq!(all[0].message, direct_message("dm_1"));
-    assert_eq!(recipients(&all[0]), ["bob", "alice"]);
-    assert_eq!(recipients(&all[1]), ["bob", "carol"]);
-
-    assert_eq!(owed(&db, 100).await, all[1..]);
-    let removed = db
-        .write_tx(|ctx| outbox::remove_expired(ctx.conn, 100))
-        .await
-        .unwrap();
-    assert_eq!(removed, 2);
-    assert_eq!(owed(&db, 0).await, all[1..]);
-}
-
-#[tokio::test]
-async fn outbox_settles_the_row_sent_and_not_the_one_that_replaced_it() {
-    let db = DbHandle::open(None, &[], None).unwrap();
-    owe(&db, &["bob"], &profile("Old"), 100).await;
-    let sent = owed(&db, 0).await[0].recipients[0].0;
-    owe(&db, &["bob"], &profile("New"), 100).await;
-
-    db.write_tx(move |ctx| outbox::settle(ctx, &[sent]))
-        .await
-        .unwrap();
-
-    let left = owed(&db, 0).await;
+    phone.owe_profile("New", &["bob"]).await;
+    for recipient in ["bob", "carol"] {
+        phone.settle(&sent[0], recipient, Outcome::Delivered).await;
+    }
+    let left = phone.owed().await;
     assert_eq!(left.len(), 1);
-    assert_eq!(left[0].message, profile("New"));
+    assert_eq!(left[0].1.recipients, ["bob"]);
+    assert_eq!(left[0].1.message, profile("New").to_client_message());
+
+    phone.settle(&left[0], "bob", Outcome::Refused).await;
+    assert_eq!(phone.owed().await, left);
+    phone.settle(&left[0], "bob", Outcome::Delivered).await;
+    assert!(phone.owed().await.is_empty());
 }
 
 #[tokio::test]
-async fn outbox_reports_an_entry_delivered_once_its_last_recipient_settles() {
-    let effects: Arc<Mutex<Vec<PostCommitEffect>>> = Arc::default();
-    let sink = Arc::clone(&effects);
+async fn an_entry_remembers_what_became_of_it() {
+    use DeliveryStatus::{Failed, Sending, Sent};
+    let phone = Phone::new().await;
+    let dm = phone
+        .owe_entry(message("dm_1", "alice"), &["bob", "alice"])
+        .await;
+    assert_eq!(phone.status(dm).await, Some(Sending));
+    let sent = phone.owed().await.remove(0);
+    assert_eq!(sent.1.message, message("dm_1", "alice").to_client_message());
+
+    phone.settle(&sent, "alice", Outcome::Delivered).await;
+    assert_eq!(phone.status(dm).await, Some(Sending));
+    assert_eq!(phone.changes(), 0);
+
+    for _ in 0..2 {
+        phone.settle(&sent, "bob", Outcome::Refused).await;
+        assert_eq!(phone.status(dm).await, Some(Failed));
+        assert_eq!(phone.changes(), 1);
+    }
+    assert_eq!(phone.owed().await[0].1.recipients, ["bob"]);
+
+    phone.settle(&sent, "bob", Outcome::Delivered).await;
+    assert_eq!(phone.status(dm).await, Some(Sent));
+    assert_eq!(phone.changes(), 2);
+    assert!(phone.owed().await.is_empty());
+
+    let to_self = phone.owe_entry(message("dm_2", "alice"), &["alice"]).await;
+    assert_eq!(phone.status(to_self).await, None);
+}
+
+#[tokio::test]
+async fn cancelling_a_recipient_keeps_what_never_arrived_on_record() {
+    let phone = Phone::new().await;
+    phone.owe_profile("Alice", &["bob"]).await;
+    let both = phone
+        .owe_entry(message("st_1", "alice"), &["bob", "carol"])
+        .await;
+    let bob_only = phone.owe_entry(message("dm_1", "alice"), &["bob"]).await;
+    let under_way = phone.owed().await.pop().unwrap();
+    phone
+        .db
+        .write_tx(|ctx| {
+            outbox::owe_receipt(ctx, "bob", "dm_9", NOW, [&"bob".to_owned()])?;
+            outbox::cancel_recipient(ctx, "bob")
+        })
+        .await
+        .unwrap();
+
+    let left = phone.owed().await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1.recipients, ["carol"]);
+    assert_eq!(phone.status(both).await, Some(DeliveryStatus::Sending));
+    assert_eq!(phone.status(bob_only).await, Some(DeliveryStatus::Failed));
+
+    phone.settle(&under_way, "bob", Outcome::Refused).await;
+    assert_eq!(phone.status(bob_only).await, Some(DeliveryStatus::Failed));
+    phone.settle(&under_way, "bob", Outcome::Delivered).await;
+    assert_eq!(phone.status(bob_only).await, Some(DeliveryStatus::Sent));
+}
+
+#[tokio::test]
+async fn an_entry_is_told_apart_by_its_author_and_takes_its_deliveries_with_it() {
+    let phone = Phone::new().await;
+    let own = phone.owe_entry(message("same", "alice"), &["bob"]).await;
+    let story = Entry {
+        sent_at: 1,
+        body: EntryBody::Story {
+            content: "x".to_owned(),
+            attachment: None,
+            caption_meta: None,
+        },
+        ..message("same", "bob")
+    };
+    let story_expired = STORY_MAX_AGE_MS + 1;
+    let sweep = async |now| {
+        phone
+            .db
+            .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx.conn, now))
+            .await
+            .unwrap()
+    };
+    phone
+        .db
+        .write_tx(move |ctx| content_store::insert_entry(ctx.conn, &story))
+        .await
+        .unwrap()
+        .expect("another author may use the same id");
+    assert_eq!(
+        sweep(story_expired).await.touched_models,
+        [EntryModel::Story]
+    );
+    assert_eq!(phone.status(own).await, Some(DeliveryStatus::Sending));
+
+    sweep(1_000 + MAX_EPHEMERAL_AGE_MS).await;
+    let rows: i64 = phone
+        .db
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM deliveries", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn processed_envelopes_are_forgotten_once_they_cannot_come_again() {
+    let phone = Phone::new().await;
+    for (now, still_known) in [
+        (NOW + MAX_EPHEMERAL_AGE_MS - 1, true),
+        (NOW + MAX_EPHEMERAL_AGE_MS, false),
+    ] {
+        let known = phone
+            .db
+            .write_tx(move |ctx| {
+                content_store::record_envelope(ctx.conn, "env", NOW)?;
+                content_store::sweep_expired_in_tx(ctx.conn, now)?;
+                content_store::contains_envelope(ctx.conn, "env")
+            })
+            .await
+            .unwrap();
+        assert_eq!(known, still_known);
+    }
+}
+
+#[tokio::test]
+async fn effects_survive_a_cancelled_caller_and_a_panicking_listener() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
     let db = DbHandle::open(
         None,
         &[],
-        Some(Arc::new(move |effect| sink.lock().unwrap().push(effect))),
+        Some(Arc::new(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            panic!("listener failed");
+        })),
     )
     .unwrap();
-    let delivered = || {
-        let seen = effects.lock().unwrap();
-        seen.iter()
-            .filter(|e| {
-                matches!(
-                    e,
-                    PostCommitEffect::EntryDelivered(EntryModel::DirectMessage)
-                )
-            })
-            .count()
-    };
-    owe(&db, &["bob", "carol"], &direct_message("dm_1"), 100).await;
-    let rows = owed(&db, 0).await[0].recipients.clone();
-
-    let bob = rows[0].0;
-    db.write_tx(move |ctx| outbox::settle(ctx, &[bob]))
-        .await
-        .unwrap();
-    assert_eq!(delivered(), 0);
-
-    db.write_tx(|ctx| outbox::remove_recipient(ctx, "carol"))
-        .await
-        .unwrap();
-    assert_eq!(delivered(), 1);
-    assert!(owed(&db, 0).await.is_empty());
-}
-
-#[tokio::test]
-async fn outbox_keys_cannot_collide_and_typing_is_never_queued() {
-    let db = DbHandle::open(None, &[], None).unwrap();
-    owe(&db, &["bob"], &profile("Alice"), 100).await;
-    owe(&db, &["bob"], &direct_message("profile"), 100).await;
-    assert_eq!(owed(&db, 0).await.len(), 2);
-
-    db.write_tx(|ctx| outbox::remove_entry(ctx.conn, "profile"))
-        .await
-        .unwrap();
-    let left = owed(&db, 0).await;
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].message, profile("Alice"));
-
-    let typing = ClientMessage {
-        timestamp: 0,
-        payload: Some(Payload::TypingSignal(Default::default())),
-    };
-    let refused = db
-        .write_tx(move |ctx| outbox::enqueue(ctx, [&"bob".to_owned()], &typing, 100))
-        .await;
-    assert!(matches!(refused, Err(ObscuraError::InvalidArgument { .. })));
+    let write = db.write_tx(|ctx| {
+        ctx.push_effect(PostCommitEffect::DeliveryOwed);
+        ctx.push_effect(PostCommitEffect::FriendsChanged);
+        Ok(())
+    });
+    // Polled once: queued, then dropped before the reply.
+    tokio::select! {
+        biased;
+        _ = write => {}
+        () = std::future::ready(()) => {}
+    }
+    db.read(|_| Ok(())).await.unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }

@@ -4,6 +4,13 @@ import type { MediaAttachment, MediaType } from './viewer';
 
 export type { MediaAttachment, MediaType };
 
+/**
+ * What became of an entry this device sent: still on its way, accepted by the server, or neither
+ * because the server refused it or the friend was removed. `null` for an entry that arrived from
+ * another device, own devices included, as only the sender knows.
+ */
+export type DeliveryStatus = 'sending' | 'sent' | 'failed';
+
 export interface DirectMessageItem {
   kind: 'message';
   id: string;
@@ -11,8 +18,7 @@ export interface DirectMessageItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
-  /** An own entry not yet delivered to the peer. */
-  sending: boolean;
+  delivery: DeliveryStatus | null;
   content: string;
 }
 
@@ -23,8 +29,7 @@ export interface PixItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
-  /** An own entry not yet delivered to the peer. */
-  sending: boolean;
+  delivery: DeliveryStatus | null;
   attachment: MediaAttachment;
   caption: string | null;
   captionMeta: CaptionMeta | null;
@@ -35,17 +40,17 @@ export type ConversationItem = DirectMessageItem | PixItem;
 
 /** How a pix looks from this user's side of the conversation. */
 export type PixStatus =
-  'received_new' | 'received_viewed' | 'sending' | 'sent_pending' | 'sent_opened';
+  'received_new' | 'received_viewed' | DeliveryStatus | 'sent_elsewhere' | 'opened';
 
 export function pixStatus(
-  pix: Pick<PixItem, 'authorUserId' | 'viewedAt' | 'sending'>,
+  pix: Pick<PixItem, 'authorUserId' | 'viewedAt' | 'delivery'>,
   myUserId: string,
 ): PixStatus {
   const viewed = pix.viewedAt !== null;
   if (pix.authorUserId === myUserId) {
     // One of the friend's devices can open a pix while it is still owed to another.
-    if (viewed) return 'sent_opened';
-    return pix.sending ? 'sending' : 'sent_pending';
+    if (viewed) return 'opened';
+    return pix.delivery ?? 'sent_elsewhere';
   }
   return viewed ? 'received_viewed' : 'received_new';
 }
@@ -53,14 +58,14 @@ export function pixStatus(
 export type ActivePixStatus = Exclude<PixStatus, 'received_viewed'>;
 
 /** How a text message looks from this user's side of the conversation. */
-export type MessageStatus = 'received' | 'sending' | 'sent';
+export type MessageStatus = 'received' | DeliveryStatus;
 
 export function messageStatus(
-  message: Pick<DirectMessageItem, 'authorUserId' | 'sending'>,
+  message: Pick<DirectMessageItem, 'authorUserId' | 'delivery'>,
   myUserId: string,
 ): MessageStatus {
   if (message.authorUserId !== myUserId) return 'received';
-  return message.sending ? 'sending' : 'sent';
+  return message.delivery ?? 'sent';
 }
 
 export type PixBadge =
@@ -164,8 +169,8 @@ export interface FriendActivity {
 
 export function pixBadgeFor(unopenedCount: number, latestPix: PixStatus | undefined): PixBadge {
   if (unopenedCount > 0) return { kind: 'new', count: unopenedCount };
-  if (latestPix === 'sent_pending') return { kind: 'sent' };
-  if (latestPix === 'received_viewed' || latestPix === 'sent_opened') return { kind: 'opened' };
+  if (latestPix === 'sent') return { kind: 'sent' };
+  if (latestPix === 'received_viewed' || latestPix === 'opened') return { kind: 'opened' };
   return null;
 }
 
@@ -202,6 +207,7 @@ const MESSAGE_PREFIX: Record<MessageStatus, string> = {
   received: '',
   sending: 'Sending: ',
   sent: 'You: ',
+  failed: 'Not delivered: ',
 };
 
 /** Subtitle and emphasis for a conversation row in the chat list. */
@@ -225,9 +231,13 @@ export function activityPreview(
   switch (activity.latestPix) {
     case 'sending':
       return { text: 'Pix sending…', highlight: false };
-    case 'sent_pending':
-      return { text: 'Pix delivered', highlight: false };
-    case 'sent_opened':
+    case 'sent':
+      return { text: 'Pix sent', highlight: false };
+    case 'failed':
+      return { text: 'Pix not delivered', highlight: false };
+    case 'sent_elsewhere':
+      return { text: 'Pix sent from another device', highlight: false };
+    case 'opened':
       return { text: 'Pix opened', highlight: false };
     case 'received_viewed':
       return { text: 'Pix viewed', highlight: false };

@@ -27,7 +27,7 @@ impl AttachmentUpload {
 impl ObscuraClient {
     pub(super) async fn download_attachment_to_cache_impl(
         &self,
-        entry_id: String,
+        entry_id: i64,
     ) -> Result<String, ObscuraError> {
         let dir = self
             .attachment_cache_dir
@@ -35,10 +35,9 @@ impl ObscuraClient {
             .ok_or_else(|| ObscuraError::invalid_arg("attachmentCacheDir is not configured"))?
             .clone();
         let now = (self.clock)();
-        let eid = entry_id.clone();
         let att = self
             .db
-            .read(move |conn| content_store::get_attachment(conn, &eid, now))
+            .read(move |conn| content_store::get_attachment(conn, entry_id, now))
             .await?
             .ok_or_else(|| ObscuraError::invalid_arg("No attachment for this entry"))?;
 
@@ -55,10 +54,9 @@ impl ObscuraClient {
         // this id, while the download was in flight. Nothing would remove a
         // file written after that purge, so check again and remove it here.
         let now = (self.clock)();
-        let eid = entry_id.clone();
         let still_live = self
             .db
-            .read(move |conn| content_store::get_attachment(conn, &eid, now))
+            .read(move |conn| content_store::get_attachment(conn, entry_id, now))
             .await?
             .is_some();
         if !still_live {

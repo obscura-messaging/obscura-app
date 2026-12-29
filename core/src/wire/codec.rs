@@ -24,6 +24,23 @@ pub fn payload_disposition(payload: Option<&Payload>) -> PayloadDisposition {
     }
 }
 
+/// Whether a message raises a push on the recipient's devices. The rest arrive over the socket or
+/// wait for the next connection.
+pub fn alerts(payload: Option<&Payload>) -> bool {
+    match payload {
+        Some(Payload::DirectMessage(_) | Payload::Pix(_) | Payload::FriendRequest(_)) => true,
+        Some(
+            Payload::FriendAccept(_)
+            | Payload::FriendListSync(_)
+            | Payload::Profile(_)
+            | Payload::SeenReceipt(_)
+            | Payload::Story(_)
+            | Payload::TypingSignal(_),
+        )
+        | None => false,
+    }
+}
+
 pub fn kind(payload: Option<&Payload>) -> &'static str {
     match payload {
         Some(Payload::FriendRequest(_)) => "FRIEND_REQUEST",

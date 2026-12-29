@@ -136,7 +136,7 @@ describe('logout & sessionEpoch race protection', () => {
           authorUserId: BOB,
           sentAt: 1,
           viewedAt: null,
-          sending: false,
+          delivery: null,
           content: 'hi',
         },
       ],
@@ -395,7 +395,7 @@ describe('event and lifecycle sync triggers', () => {
     bridge.__deliverStory({ id: 's_1', authorUserId: BOB, content: 'story' });
     bridge.__deliverProfile({ userId: BOB, displayName: 'Bobby' });
 
-    for (const type of ['messageReceived', 'entryDelivered'] as const) {
+    for (const type of ['messageReceived', 'deliveryChanged'] as const) {
       bridge.__calls.length = 0;
       await applyObscuraEvent({ type, model });
       expect(bridge.__calls).toEqual([expectedCall]);

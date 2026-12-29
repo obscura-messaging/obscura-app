@@ -62,7 +62,7 @@ describe('sendChatMessage offline', () => {
     await sendChatMessage(BOB.userId, 'later');
 
     expect(useStore.getState().messages).toEqual([
-      expect.objectContaining({ content: 'later', sending: true }),
+      expect.objectContaining({ content: 'later', delivery: 'sending' }),
     ]);
     releaseTyping();
   });
@@ -129,7 +129,7 @@ describe('notifyTyping & nextPeerTypingState', () => {
     ).toBe(false);
     expect(
       nextPeerTypingState(true, BOB.userId, {
-        type: 'entryDelivered',
+        type: 'deliveryChanged',
         model: 'directMessage',
       }),
     ).toBe(true);

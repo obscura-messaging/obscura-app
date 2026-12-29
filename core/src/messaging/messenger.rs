@@ -293,11 +293,12 @@ impl Messenger {
             .await
     }
 
+    /// Encrypts for one device; `None` if there is no session with it (any more).
     pub async fn prepare_submission(
         &self,
         device_id: &str,
         message: &ClientMessage,
-    ) -> Result<send_message_request::Submission, ObscuraError> {
+    ) -> Result<Option<send_message_request::Submission>, ObscuraError> {
         let local_dev = self
             .auth
             .device_id()
@@ -309,7 +310,7 @@ impl Messenger {
         self.db
             .write_tx(move |ctx| {
                 if !SignalStore::contains_session(ctx.conn, &dev)? {
-                    return Err(ObscuraError::invalid_arg("No session with this device"));
+                    return Ok(None);
                 }
                 let remote_addr = address_for(&dev);
                 let local_addr = address_for(&local_dev);
@@ -346,10 +347,10 @@ impl Messenger {
                     r#type: msg_type,
                     content,
                 };
-                Ok(send_message_request::Submission {
+                Ok(Some(send_message_request::Submission {
                     device_id: dev_bytes,
                     message: encrypted.encode_to_vec(),
-                })
+                }))
             })
             .await
     }

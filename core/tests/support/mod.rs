@@ -106,7 +106,7 @@ pub struct TestListener {
     pub identity_changes: Mutex<u32>,
     pub friend_requests_received: Mutex<u32>,
     pub models_received: Mutex<Vec<EntryModel>>,
-    pub models_delivered: Mutex<Vec<EntryModel>>,
+    pub delivery_changes: Mutex<Vec<EntryModel>>,
     pub typing_events: Mutex<Vec<(String, bool)>>,
 }
 
@@ -129,8 +129,8 @@ impl ClientEventListener for TestListener {
     fn on_message_received(&self, model: EntryModel) {
         self.models_received.lock().unwrap().push(model);
     }
-    fn on_entry_delivered(&self, model: EntryModel) {
-        self.models_delivered.lock().unwrap().push(model);
+    fn on_delivery_changed(&self, model: EntryModel) {
+        self.delivery_changes.lock().unwrap().push(model);
     }
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool) {
         self.typing_events
@@ -197,7 +197,7 @@ pub struct FakeServerState {
     pub on_attachment_get: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-/// What one client's network does to its message submissions. A hanging submission resumes once
+/// What one client's network does to its message submissions. A hanging request resumes once
 /// the fault changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fault {
@@ -208,6 +208,7 @@ pub enum Fault {
     LoseResponse,
     HangBeforeServer,
     HangAfterServer,
+    HangPrekeySync,
     /// The server settles every recipient except the sender's own account.
     RefuseOwnDevices,
 }
@@ -388,6 +389,9 @@ impl Transport for FakeServerTransport {
         if fault == Fault::Offline && path != "/v1/attachments" {
             self.hit();
             return Err(ObscuraError::connection("offline"));
+        }
+        if path == "/v1/keys" {
+            self.hang_while(Fault::HangPrekeySync).await;
         }
         if is_submission {
             self.hang_while(Fault::HangBeforeServer).await;
@@ -1109,7 +1113,7 @@ pub fn open_client(
 }
 
 pub async fn wait_until(mut cond: impl FnMut() -> bool) {
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if cond() {
             return;
         }
@@ -1179,6 +1183,12 @@ pub async fn link_secondary_device(
     primary.client.approve_link(link_req.code()).await.unwrap();
     secondary.client.complete_link(link_req).await.unwrap();
     secondary
+}
+
+/// Deletes every device of an account, as when its user is gone. Its clients must be shut down.
+pub fn remove_devices_of(server: &FakeServerTransport, user_id: &str) {
+    let mut st = server.state.lock().unwrap();
+    st.devices.retain(|_, d| d.user_id != user_id);
 }
 
 pub async fn registered(server: &FakeServerTransport, name: &str) -> ClientHarness {

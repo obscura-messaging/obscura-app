@@ -85,19 +85,37 @@ via UniFFI avoids maintaining two parallel protocol, storage, and protobuf stack
   have. Operations return once committed, so being offline is not an error,
   and the user's own devices are a recipient like any other. Typing signals
   are worthless late and are never queued.
-- **Outbox rows die with what they carry:** A row holds the plaintext and media
-  keys of its entry, so erasing the entry deletes its rows in the same
-  transaction. The seen receipt is owed separately, because the message it
-  names is erased minutes after viewing. Rows are cleared by sequence number
-  rather than key, so a profile or friend list replaced while its predecessor
-  is being sent stays owed.
+- **Owed rows name things, they never copy them:** The message is built when it
+  is sent. Friendships, the friend list and the profile are facts: only their
+  current state matters and they never go stale, so they are owed until
+  delivered, once per recipient. Entries and receipts are events and expire. A
+  fact owed again while its old version is being sent gets a new sequence
+  number, so that delivery does not settle it.
+- **What became of an entry is recorded, not inferred:** Each recipient of an
+  entry keeps a row until the entry is erased. If delivered rows were simply
+  removed, a refusal or a removed friend would look the same as success. Only
+  the sending device has these rows, so the others make no claim. "Sent" means
+  the server took it; whether the friend saw it is what the receipt says.
+- **Peers' ids are only unique per author:** Whoever sends an entry picks its
+  id, so entries are keyed by author and wire id, and everything local refers
+  to a local row id. Otherwise a peer could erase or suppress somebody else's
+  entry by reusing its id.
+- **No lock is held across a request:** Each piece of background work runs one
+  at a time, but a slow typing signal or prekey upload must not hold up
+  messages or logout. Two sends to one user may therefore overlap, which is
+  safe because the ratchet only moves inside database transactions.
 - **Refusals wait, failures retry:** A request the server refuses fails the
   same way every time, so it is tried again only with the next delivery instead
-  of on a timer, and never holds up other recipients or messages.
+  of on a timer, and never holds up other recipients or messages. The user sees
+  it as not delivered meanwhile.
+- **Removing a friend is silent:** The other side is not told, as that would
+  announce the removal. Entries still owed to them are marked undelivered.
 - **Persist before ack:** Acknowledging an envelope deletes the server's copy,
   and decrypting spends the ratchet message key, so a redelivery cannot be read
   again. The decrypt transaction therefore also records the envelope and
-  everything it causes, including a reply to a friend request.
+  everything it causes, including a reply to a friend request. Effects are
+  dispatched before anyone can read the commit, so none is lost if the caller
+  is cancelled.
 - **Retry-safe expiry and WAL truncation:** Recording expired attachment IDs in
   `pending_media_purges` inside the `sweepExpired` transaction (with
   `PRAGMA secure_delete = ON`) and truncating the WAL afterwards guarantees that

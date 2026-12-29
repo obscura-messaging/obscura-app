@@ -4,7 +4,7 @@
  */
 
 import type { CaptionMeta } from './caption';
-import type { ConversationItem, PixItem } from './chats';
+import type { ConversationItem, DeliveryStatus, PixItem } from './chats';
 import { displayNameFor, type Friend, type Identity } from './friends';
 
 export type MediaType = 'photo' | 'video';
@@ -22,8 +22,7 @@ export interface StoryItem {
   content: string;
   attachment: MediaAttachment | null;
   captionMeta: CaptionMeta | null;
-  /** An own story not yet delivered to every friend. */
-  sending: boolean;
+  delivery: DeliveryStatus | null;
 }
 
 export interface ViewerSlide {
@@ -110,7 +109,8 @@ export function storyGroups<E extends StoryItem = StoryItem>(
 }
 
 export function ownStoryLabel(mine: ViewerGroup): string {
-  return mine.stories.some(s => s.sending) ? 'Sending…' : 'My story';
+  if (mine.stories.some(s => s.delivery === 'sending')) return 'Sending…';
+  return mine.stories.some(s => s.delivery === 'failed') ? 'Not delivered' : 'My story';
 }
 
 export function pixViewerGroups(

@@ -316,7 +316,7 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
       }
       return;
     case 'messageReceived':
-    case 'entryDelivered':
+    case 'deliveryChanged':
       await refreshSlicesForModels([event.model]);
       return;
   }

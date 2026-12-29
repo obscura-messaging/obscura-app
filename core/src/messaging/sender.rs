@@ -1,7 +1,5 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
-
-use tokio::sync::Mutex as AsyncMutex;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::auth::AuthManager;
 use crate::error::ObscuraError;
@@ -10,24 +8,13 @@ use crate::messaging::messenger::{
 };
 use crate::network::api::APIClient;
 use crate::network::transport::ObscuraLogger;
-use crate::proto::client::{ClientMessage, client_message::Payload};
+use crate::proto::client::ClientMessage;
 use crate::store::{DbHandle, device_store};
 use crate::wire::uuid_codec::is_uuid;
 
 pub const MAX_ROUNDS: usize = 3;
 /// The server's limit on both recipients and submissions in one request.
 pub const MAX_BATCH: usize = 100;
-
-/// Single source of truth for whether a `ClientMessage` should skip server-side
-/// push wakeups (`SendMessageRequest.silent = true`). Only direct messages, pix,
-/// and friend requests trigger alerting pushes; everything else delivers over
-/// WebSocket and queues silently.
-pub fn is_silent(msg: &ClientMessage) -> bool {
-    !matches!(
-        msg.payload,
-        Some(Payload::DirectMessage(_) | Payload::Pix(_) | Payload::FriendRequest(_))
-    )
-}
 
 /// Each recipient's outcome: `Ok` once all their devices have the message.
 pub type SendResults = Vec<(String, Result<(), ObscuraError>)>;
@@ -54,7 +41,6 @@ pub struct MessageSender {
     db: DbHandle,
     logger: Arc<dyn ObscuraLogger>,
     auth: Arc<AuthManager>,
-    recipient_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
 }
 
 impl MessageSender {
@@ -71,7 +57,6 @@ impl MessageSender {
             db,
             logger,
             auth,
-            recipient_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -88,29 +73,6 @@ impl MessageSender {
             .filter(|u| seen.insert(u.as_str()))
             .cloned()
             .collect();
-
-        // Acquire per-user locks in sorted order to prevent deadlocks across overlapping batches.
-        let mut sorted_users = users.clone();
-        sorted_users.sort();
-        let lock_arcs: Vec<Arc<AsyncMutex<()>>> = {
-            let mut map = self
-                .recipient_locks
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            sorted_users
-                .iter()
-                .map(|u| {
-                    Arc::clone(
-                        map.entry(u.clone())
-                            .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-                    )
-                })
-                .collect()
-        };
-        let mut guards = Vec::with_capacity(lock_arcs.len());
-        for arc in &lock_arcs {
-            guards.push(arc.lock().await);
-        }
 
         let mut results = SendResults::new();
         let mut pending = users;
@@ -172,10 +134,13 @@ impl MessageSender {
         }
         let mut submissions = Vec::with_capacity(targets.len());
         for device_id in targets {
-            let submission = self
+            let Some(submission) = self
                 .messenger
                 .prepare_submission(&device_id, message)
-                .await?;
+                .await?
+            else {
+                return Ok(None);
+            };
             submissions.push(UserSubmission {
                 user_id: user_id.to_owned(),
                 device_id,
@@ -349,49 +314,4 @@ impl MessageSender {
 
 fn no_devices() -> ObscuraError {
     ObscuraError::protocol("No devices found")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::proto::client::{
-        DirectMessage, FriendAccept, FriendListSync, FriendRequest, PixMessage, ProfileUpdate,
-        SeenReceipt, StoryPost, TypingSignal,
-    };
-
-    fn msg(payload: Option<Payload>) -> ClientMessage {
-        ClientMessage {
-            timestamp: 1,
-            payload,
-        }
-    }
-
-    #[test]
-    fn is_silent_alerts_only_for_dm_pix_and_friend_request() {
-        assert!(!is_silent(&msg(Some(Payload::DirectMessage(
-            DirectMessage::default()
-        )))));
-        assert!(!is_silent(&msg(Some(Payload::Pix(PixMessage::default())))));
-        assert!(!is_silent(&msg(Some(Payload::FriendRequest(
-            FriendRequest::default()
-        )))));
-
-        assert!(is_silent(&msg(Some(Payload::TypingSignal(
-            TypingSignal::default()
-        )))));
-        assert!(is_silent(&msg(Some(Payload::SeenReceipt(
-            SeenReceipt::default()
-        )))));
-        assert!(is_silent(&msg(Some(Payload::Story(StoryPost::default())))));
-        assert!(is_silent(&msg(Some(Payload::Profile(
-            ProfileUpdate::default()
-        )))));
-        assert!(is_silent(&msg(Some(Payload::FriendAccept(
-            FriendAccept::default()
-        )))));
-        assert!(is_silent(&msg(Some(Payload::FriendListSync(
-            FriendListSync::default()
-        )))));
-        assert!(is_silent(&msg(None)));
-    }
 }

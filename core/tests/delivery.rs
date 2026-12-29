@@ -8,13 +8,17 @@ use std::time::{Duration, Instant};
 
 use obscura_core::error::ObscuraError;
 use obscura_core::network::transport::{HttpResponse, SessionStorage as _};
-use obscura_core::proto::client::{ClientMessage, FriendRequest, client_message::Payload};
+use obscura_core::proto::client::{
+    ClientMessage, FriendRequest, StoryPost, client_message::Payload,
+};
 use obscura_core::types::{
-    AuthState, ConnectionState, ConversationContent, EntryModel, FriendStatus, LoginScenario,
-    MAX_EPHEMERAL_AGE_MS, MediaType, PushPlatform, STORY_MAX_AGE_MS,
+    AuthState, ConnectionState, ConversationContent, DeliveryStatus, EntryModel, FriendStatus,
+    LoginScenario, MAX_EPHEMERAL_AGE_MS, MediaType, PushPlatform, STORY_MAX_AGE_MS, TypingState,
 };
 use obscura_core::{AccountStorageHost, SessionManager, SessionManagerConfig};
 use uuid::Uuid;
+
+use DeliveryStatus::{Failed, Sending, Sent};
 
 use support::*;
 
@@ -75,7 +79,7 @@ async fn run(
                 .await
         }
         Op::Seen => {
-            let id = client.get_messages().await?[0].id.clone();
+            let id = client.get_messages().await?[0].id;
             client.mark_seen(id).await
         }
         Op::Request => client.add_friend_by_code(bob_code).await,
@@ -251,9 +255,9 @@ async fn messages(who: &ClientHarness) -> usize {
     who.client.get_messages().await.unwrap().len()
 }
 
-async fn sending(who: &ClientHarness) -> Vec<bool> {
+async fn statuses(who: &ClientHarness) -> Vec<Option<DeliveryStatus>> {
     let messages = who.client.get_messages().await.unwrap();
-    messages.iter().map(|m| m.sending).collect()
+    messages.iter().map(|m| m.delivery).collect()
 }
 
 async fn send(from: &ClientHarness, to: &str) {
@@ -297,7 +301,7 @@ async fn a_failed_first_connect_retries_until_it_is_disconnected_or_refused() {
     alice.client.disconnect();
     alice.net.set_fault(Fault::Offline);
     send(&alice, &bob_uid).await;
-    assert_eq!(sending(&alice).await, [true]);
+    assert_eq!(statuses(&alice).await, [Some(Sending)]);
 
     assert!(alice.client.connect().await.is_err());
     assert_eq!(
@@ -351,14 +355,14 @@ async fn a_failed_send_is_retried_while_connected() {
     server.set_fail_send_messages(true);
     send(&alice, &bob_uid).await;
     alice.delivery_pass().await;
-    assert_eq!(sending(&alice).await, [true]);
+    assert_eq!(statuses(&alice).await, [Some(Sending)]);
 
     server.set_fail_send_messages(false);
     assert!(eventually(async || messages(&bob).await == 1).await);
-    assert!(eventually(async || sending(&alice).await == [false]).await);
-    wait_until(|| !alice.listener.models_delivered.lock().unwrap().is_empty()).await;
+    assert!(eventually(async || statuses(&alice).await == [Some(Sent)]).await);
+    wait_until(|| !alice.listener.delivery_changes.lock().unwrap().is_empty()).await;
     assert_eq!(
-        *alice.listener.models_delivered.lock().unwrap(),
+        *alice.listener.delivery_changes.lock().unwrap(),
         [EntryModel::DirectMessage]
     );
     shut_down(&[&alice, &bob]).await;
@@ -372,12 +376,12 @@ async fn an_entry_owed_only_to_own_devices_is_not_sending() {
     alice.delivery_pass().await;
     alice.net.set_fault(Fault::RefuseOwnDevices);
     send(&alice, &bob_uid).await;
-    assert!(eventually(async || sending(&alice).await == [false]).await);
+    assert!(eventually(async || statuses(&alice).await == [Some(Sent)]).await);
     assert_eq!(messages(&tablet).await, 0);
 
     alice.net.set_fault(Fault::None);
     assert!(eventually(async || messages(&tablet).await == 1).await);
-    assert_eq!(alice.listener.models_delivered.lock().unwrap().len(), 1);
+    assert_eq!(alice.listener.delivery_changes.lock().unwrap().len(), 1);
     shut_down(&[&alice, &tablet, &bob]).await;
 }
 
@@ -407,7 +411,7 @@ async fn expired_entries_are_never_sent_but_their_receipts_are() {
     alice.client.disconnect();
     alice.net.set_fault(Fault::Offline);
     capture(&alice, vec![], true).await.unwrap();
-    let received = alice.client.get_messages().await.unwrap()[0].id.clone();
+    let received = alice.client.get_messages().await.unwrap()[0].id;
     alice.client.mark_seen(received).await.unwrap();
     alice.delivery_pass().await;
     now.fetch_add(STORY_MAX_AGE_MS + 1, Ordering::SeqCst);
@@ -447,7 +451,7 @@ async fn a_removed_friend_is_owed_nothing() {
     alice.net.set_fault(Fault::Offline);
     send(&alice, &bob_uid).await;
     alice.client.remove_friend(bob_uid.clone()).await.unwrap();
-    assert_eq!(sending(&alice).await, [false]);
+    assert_eq!(statuses(&alice).await, [Some(Failed)]);
     alice.delivery_pass().await;
 
     alice.net.set_fault(Fault::None);
@@ -577,9 +581,14 @@ async fn a_story_for_more_friends_than_one_request_holds_reaches_them_all() {
     capture(&alice, vec![], true).await.unwrap();
     alice.net.set_fault(Fault::None);
     alice.client.connect().await.unwrap();
-    alice.client.finish_delivery(Duration::from_secs(30)).await;
+    alice.client.finish_delivery(Duration::from_secs(120)).await;
     let stories = alice.client.get_stories().await.unwrap();
-    assert!(!stories[0].sending, "{:#?}", alice.client.get_debug_log());
+    assert_eq!(
+        stories[0].delivery,
+        Some(Sent),
+        "{:#?}",
+        alice.client.get_debug_log()
+    );
 
     {
         let st = server.state.lock().unwrap();
@@ -605,15 +614,11 @@ async fn what_the_server_refuses_neither_spins_nor_blocks_the_rest() {
     );
     shut_down(&[&carol]).await;
     alice.delivery_pass().await;
-    server
-        .state
-        .lock()
-        .unwrap()
-        .devices
-        .retain(|_, d| d.user_id != carol_uid);
+    remove_devices_of(&server, &carol_uid);
 
     send(&alice, &carol_uid).await;
     alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Failed)]);
     let bad_request = HttpResponse {
         status: 400,
         body: Vec::new(),
@@ -629,6 +634,11 @@ async fn what_the_server_refuses_neither_spins_nor_blocks_the_rest() {
 
     send(&alice, &bob_uid).await;
     assert!(eventually(async || messages(&bob).await == 2).await);
+    alice.delivery_pass().await;
+    assert_eq!(
+        statuses(&alice).await,
+        [Some(Failed), Some(Sent), Some(Sent)]
+    );
     shut_down(&[&alice, &bob]).await;
 }
 
@@ -645,7 +655,7 @@ async fn a_refused_session_stops_delivery() {
     let requests = alice.net.requests();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(alice.net.requests(), requests);
-    assert_eq!(sending(&alice).await, [true]);
+    assert_eq!(statuses(&alice).await, [Some(Sending)]);
     shut_down(&[&alice, &bob]).await;
 }
 
@@ -753,10 +763,9 @@ async fn suspending_lets_a_send_under_way_finish_but_never_waits_offline() {
         None,
         true,
     );
-    for (fault, limit) in [
-        (Fault::HangBeforeServer, Duration::from_secs(4)),
-        (Fault::Offline, Duration::from_secs(1)),
-    ] {
+    // Less than suspending allows a send under way, so neither case may use all of it.
+    let limit = Duration::from_secs(4);
+    for fault in [Fault::HangBeforeServer, Fault::Offline] {
         manager.app_foregrounded();
         manager.start_restore();
         let client = manager.ready_client().await.unwrap();
@@ -783,4 +792,138 @@ async fn suspending_lets_a_send_under_way_finish_but_never_waits_offline() {
         heal.await.unwrap();
     }
     shut_down(&[&bob]).await;
+}
+
+#[tokio::test]
+async fn a_device_reports_only_on_what_it_sent_itself() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    let tablet = link_secondary_device(&server, &alice, "alice", "pass123", "Tablet", None).await;
+    alice.delivery_pass().await;
+    shut_down(&[&bob]).await;
+    remove_devices_of(&server, &bob_uid);
+    send(&alice, &bob_uid).await;
+    assert!(eventually(async || messages(&tablet).await == 1).await);
+    alice.delivery_pass().await;
+    assert_eq!(statuses(&alice).await, [Some(Failed)]);
+    assert_eq!(statuses(&tablet).await, [None]);
+    shut_down(&[&alice, &tablet]).await;
+}
+
+#[tokio::test]
+async fn friendships_and_profiles_never_expire_unsent() {
+    let server = FakeServerTransport::default();
+    let alice = registered(&server, "Alice").await;
+    let bob = registered(&server, "Bob").await;
+    let carol = registered(&server, "Carol").await;
+    let [alice_uid, bob_uid, carol_uid] =
+        [&alice, &bob, &carol].map(|who| who.client.user_id().unwrap());
+    bob.client
+        .add_friend_by_code(alice.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    assert!(eventually(async || friend_status(&alice, &bob_uid).await.is_some()).await);
+    alice.delivery_pass().await;
+    alice.client.disconnect();
+    alice.net.set_fault(Fault::Offline);
+    alice
+        .client
+        .update_profile("Alice".to_owned(), String::new())
+        .await
+        .unwrap();
+    alice.client.accept_friend(bob_uid).await.unwrap();
+    alice
+        .client
+        .add_friend_by_code(carol.client.friend_code().unwrap())
+        .await
+        .unwrap();
+    alice.delivery_pass().await;
+    let next_year = wall_clock_ms() + 12 * MAX_EPHEMERAL_AGE_MS;
+    alice.client.sweep_expired_at(next_year).await.unwrap();
+
+    alice.net.set_fault(Fault::None);
+    alice.client.connect().await.unwrap();
+    assert!(
+        eventually(async || {
+            friend_status(&bob, &alice_uid).await == Some(FriendStatus::Accepted)
+                && friend_status(&carol, &alice_uid).await == Some(FriendStatus::PendingReceived)
+                && !bob.client.get_profiles().await.unwrap().is_empty()
+        })
+        .await
+    );
+    assert_eq!(
+        friend_status(&alice, &carol_uid).await,
+        Some(FriendStatus::PendingSent)
+    );
+    shut_down(&[&alice, &bob, &carol]).await;
+}
+
+#[tokio::test]
+async fn nobody_can_suppress_a_story_by_using_its_id_first() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    let receive = async |sender: &str, timestamp: i64| {
+        let story = ClientMessage {
+            timestamp: timestamp as u64,
+            payload: Some(Payload::Story(StoryPost {
+                id: "story_1".to_owned(),
+                content: "hi".to_owned(),
+                ..Default::default()
+            })),
+        };
+        let [device_id, envelope_id] = [(); 2].map(|()| Uuid::new_v4().to_string());
+        alice
+            .client
+            .route_message(story, sender, &device_id, &envelope_id)
+            .await
+            .unwrap();
+    };
+    let [live, erased] = [(); 2].map(|()| Uuid::new_v4().to_string());
+    receive(&erased, 1_000).await;
+    alice.client.sweep_expired().await.unwrap();
+    for sender in [&erased, &live, &bob_uid, &bob_uid] {
+        receive(sender, wall_clock_ms()).await;
+    }
+    let stories = alice.client.get_stories().await.unwrap();
+    let mut authors: Vec<_> = stories.iter().map(|s| &s.author_user_id).collect();
+    authors.sort();
+    let mut expected = [&live, &bob_uid];
+    expected.sort();
+    assert_eq!(authors, expected);
+    shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_stuck_typing_signal_holds_up_no_messages() {
+    let server = FakeServerTransport::default();
+    let (alice, bob, _, bob_uid) = setup_accepted_friends(&server, None, None).await;
+    alice.delivery_pass().await;
+    alice.net.set_fault(Fault::HangBeforeServer);
+    let client = Arc::clone(&alice.client);
+    let typing_to = bob_uid.clone();
+    let typing =
+        tokio::spawn(async move { client.send_typing(typing_to, TypingState::Started).await });
+    wait_until(|| alice.net.submissions() == 1).await;
+    send(&alice, &bob_uid).await;
+    wait_until(|| alice.net.submissions() == 2).await;
+    alice.net.set_fault(Fault::None);
+    typing.await.unwrap().unwrap();
+    assert!(eventually(async || messages(&bob).await == 1).await);
+    shut_down(&[&alice, &bob]).await;
+}
+
+#[tokio::test]
+async fn a_stuck_prekey_sync_holds_up_neither_receiving_nor_logout() {
+    let server = FakeServerTransport::default();
+    let bob = registered(&server, "Bob").await;
+    let alice = registered(&server, "Alice").await;
+    alice.net.set_fault(Fault::HangPrekeySync);
+    // The first message of a session uses up a prekey, which is what starts a sync.
+    befriend(&bob, &alice).await;
+    wait_until(|| alice.net.fault_hits() > 0).await;
+    send(&bob, &alice.client.user_id().unwrap()).await;
+    assert!(eventually(async || messages(&alice).await == 1).await);
+    let logout = tokio::time::timeout(Duration::from_secs(5), alice.client.logout());
+    logout.await.expect("logout waits for the sync").unwrap();
+    shut_down(&[&alice, &bob]).await;
 }

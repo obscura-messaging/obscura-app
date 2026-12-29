@@ -18,6 +18,7 @@ pub mod proto {
 pub mod auth;
 pub mod client;
 pub mod crypto;
+pub mod entry;
 pub mod error;
 pub mod lifecycle;
 pub mod media;
@@ -43,10 +44,10 @@ pub use session_manager::{
     AccountStorageHost, SessionManager, SessionManagerConfig, SessionManagerListener,
 };
 pub use types::{
-    AttachmentRef, AuthState, ConnectionState, ConversationContent, ConversationItem, DeviceInfo,
-    EntryModel, Friend, FriendIdentity, FriendStatus, IdentityVerification, LinkRequest,
-    LoginScenario, MediaType, ObscuraClientConfig, ProfileItem, PushPlatform, StoryItem,
-    TypingState,
+    AttachmentRef, AuthState, ConnectionState, ConversationContent, ConversationItem,
+    DeliveryStatus, DeviceInfo, EntryModel, Friend, FriendIdentity, FriendStatus,
+    IdentityVerification, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
+    PushPlatform, StoryItem, TypingState,
 };
 
 /// Best-effort removal of orphaned regular files in `processed_dir` older than `max_age_secs`.

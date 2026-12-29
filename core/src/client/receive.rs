@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use prost::Message as _;
 
 use crate::crypto::prekeys;
+use crate::entry::{Entry, EntryBody, non_blank};
 use crate::error::ObscuraError;
 use crate::messaging::messenger::DecryptCommitError;
 use crate::proto::client::{
@@ -14,8 +15,7 @@ use crate::store::device_store::{self, LocalDevice};
 use crate::store::friend_store::{self, FriendList};
 use crate::store::{DbContext, PostCommitEffect};
 use crate::types::{
-    ConversationItem, EntryModel, Friend, FriendStatus, ProfileItem, StoredAttachment, StoryItem,
-    TypingState, clamp_future_timestamp, display_duration_from_wire,
+    EntryModel, Friend, FriendStatus, ProfileItem, TypingState, clamp_future_timestamp,
 };
 use crate::wire::codec::{self, PayloadDisposition, payload_disposition};
 use crate::wire::uuid_codec::uuid_string;
@@ -106,7 +106,8 @@ impl ObscuraClient {
                     let parsed = match ClientMessage::decode(&plaintext[..]) {
                         Ok(m) => m,
                         Err(_) => {
-                            let _ = content_store::record_envelope(ctx.conn, &env_id_for_tx)?;
+                            let _ =
+                                content_store::record_envelope(ctx.conn, &env_id_for_tx, now_ms)?;
                             return Ok(None);
                         }
                     };
@@ -227,20 +228,16 @@ impl ObscuraClient {
             .send_modify(|n| *n = n.saturating_add(1));
     }
 
+    /// Runs apart from receiving, which a slow server must not hold up.
     pub(super) async fn sync_prekeys(&self) {
-        let _task_guard = self.session_task_mutex.lock().await;
-        let session_gen = self.auth.generation();
-        let res: Result<(), ObscuraError> = async {
+        let sync = self.prekey_sync.run(async {
+            let session_gen = self.auth.generation();
             self.require_fresh_token().await?;
-            if self.auth.generation() != session_gen {
-                return Ok(());
-            }
             let counts = self.api.fetch_pre_key_counts().await?;
             if self.auth.generation() != session_gen {
                 return Ok(());
             }
-            let now = (self.clock)();
-            let refill = prekeys::prepare_refill(&self.db, counts, now).await?;
+            let refill = prekeys::prepare_refill(&self.db, counts, (self.clock)()).await?;
             if !refill.is_empty() {
                 self.api.upload_pre_keys(&refill.to_upload()?).await?;
             }
@@ -254,10 +251,9 @@ impl ObscuraClient {
                     counts.one_time, counts.kyber
                 ));
             }
-            Ok(())
-        }
-        .await;
-        if let Err(e) = res {
+            Ok::<_, ObscuraError>(())
+        });
+        if let Some(Err(e)) = sync.await {
             self.logger.pre_key_sync_failed(e.to_string());
         }
     }
@@ -279,107 +275,57 @@ fn store_decrypted_in_tx(
     now_ms: i64,
 ) -> Result<(Option<Typing>, Vec<String>), ObscuraError> {
     let mut logs = Vec::new();
-    if !content_store::record_envelope(ctx.conn, envelope_id)? {
+    if !content_store::record_envelope(ctx.conn, envelope_id, now_ms)? {
         logs.push("RECV duplicate envelope".to_owned());
         return Ok((None, logs));
     }
     match payload_disposition(message.payload.as_ref()) {
         PayloadDisposition::Content => {
             let sent_at = clamp_future_timestamp(message.timestamp, now_ms);
-            match message.payload {
-                Some(Payload::DirectMessage(dm)) => {
-                    let Some(peer) =
-                        resolve_peer_user_id(sender_user_id, &dm.peer_user_id, self_user_id)
-                    else {
-                        logs.push(
-                            "RECV DIRECT_MESSAGE with blank id or invalid peer; ignored".to_owned(),
-                        );
-                        return Ok((None, logs));
-                    };
-                    if dm.id.trim().is_empty() {
-                        logs.push(
-                            "RECV DIRECT_MESSAGE with blank id or invalid peer; ignored".to_owned(),
-                        );
-                    } else if content_store::can_insert_conversation(ctx.conn, &dm.id)? {
-                        let item = ConversationItem::message(
-                            dm.id,
-                            peer,
-                            sender_user_id.to_owned(),
-                            sent_at,
-                            dm.content,
-                            None,
-                        );
-                        content_store::insert_conversation(ctx.conn, &item, None)?;
-                        ctx.push_effect(PostCommitEffect::EntryInboxed(EntryModel::DirectMessage));
-                    }
-                }
-                Some(Payload::Pix(pix)) => {
-                    let peer =
-                        resolve_peer_user_id(sender_user_id, &pix.peer_user_id, self_user_id);
-                    let att = pix
-                        .attachment
-                        .as_ref()
-                        .and_then(StoredAttachment::from_proto);
-                    let (Some(peer), Some(att)) = (peer, att) else {
-                        logs.push("RECV PIX with invalid fields; ignored".to_owned());
-                        return Ok((None, logs));
-                    };
-                    if pix.id.trim().is_empty() {
-                        logs.push("RECV PIX with invalid fields; ignored".to_owned());
-                    } else if content_store::can_insert_conversation(ctx.conn, &pix.id)? {
-                        let item = ConversationItem::pix(
-                            pix.id,
-                            peer,
-                            sender_user_id.to_owned(),
-                            sent_at,
-                            att.as_ref(),
-                            (!pix.caption.is_empty()).then_some(pix.caption),
-                            (!pix.caption_meta.is_empty()).then_some(pix.caption_meta),
-                            display_duration_from_wire(pix.display_duration_secs),
-                            None,
-                        );
-                        content_store::insert_conversation(ctx.conn, &item, Some(&att))?;
-                        ctx.push_effect(PostCommitEffect::EntryInboxed(EntryModel::Pix));
-                    }
-                }
+            let kind = codec::kind(message.payload.as_ref());
+            let peer_of =
+                |claimed: &str| resolve_peer_user_id(sender_user_id, claimed, self_user_id);
+            let (wire_id, body) = match message.payload {
+                Some(Payload::DirectMessage(dm)) => (
+                    dm.id,
+                    peer_of(&dm.peer_user_id).map(|peer_user_id| EntryBody::Message {
+                        peer_user_id,
+                        viewed_at: None,
+                        text: dm.content,
+                    }),
+                ),
+                Some(Payload::Pix(mut pix)) => (
+                    std::mem::take(&mut pix.id),
+                    peer_of(&pix.peer_user_id).and_then(|peer| EntryBody::from_pix(pix, peer)),
+                ),
+                Some(Payload::Story(mut story)) => (
+                    std::mem::take(&mut story.id),
+                    Some(EntryBody::from_story(story)),
+                ),
                 Some(Payload::SeenReceipt(sr)) => {
-                    let peer = resolve_peer_user_id(sender_user_id, &sr.peer_user_id, self_user_id);
-                    if sr.entry_id.trim().is_empty() || peer.is_none() {
-                        logs.push(
-                            "RECV SEEN_RECEIPT with blank entryId or invalid peer; ignored"
-                                .to_owned(),
-                        );
-                    } else if let Some(row) =
-                        content_store::get_conversation(ctx.conn, &sr.entry_id)?
-                        && Some(row.peer_user_id.as_str()) == peer.as_deref()
-                        && row.author_user_id != sender_user_id
-                        && row.viewed_at.is_none()
+                    let Some(peer) = peer_of(&sr.peer_user_id) else {
+                        logs.push("RECV SEEN_RECEIPT with an invalid peer; ignored".to_owned());
+                        return Ok((None, logs));
+                    };
+                    // Own devices report entries the peer wrote; the peer reports ours.
+                    let author = if Some(sender_user_id) == self_user_id {
+                        Some(peer.as_str())
+                    } else {
+                        self_user_id
+                    };
+                    let viewed_at = i64::try_from(sr.viewed_at).unwrap_or(sent_at).min(sent_at);
+                    if let Some(author) = author
+                        && content_store::apply_receipt(
+                            ctx.conn,
+                            author,
+                            &sr.entry_id,
+                            &peer,
+                            viewed_at,
+                        )?
                     {
-                        let raw_viewed = i64::try_from(sr.viewed_at).unwrap_or(sent_at).max(0);
-                        let viewed_at = raw_viewed.min(sent_at);
-                        content_store::mark_conversation_viewed(ctx.conn, &sr.entry_id, viewed_at)?;
                         ctx.push_effect(PostCommitEffect::EntryInboxed(EntryModel::Seen));
                     }
-                }
-                Some(Payload::Story(st)) => {
-                    if st.id.trim().is_empty() {
-                        logs.push("RECV STORY with blank id; ignored".to_owned());
-                    } else if content_store::can_insert_story(ctx.conn, &st.id)? {
-                        let att = st
-                            .attachment
-                            .as_ref()
-                            .and_then(StoredAttachment::from_proto);
-                        let item = StoryItem::new(
-                            st.id,
-                            sender_user_id.to_owned(),
-                            sent_at,
-                            st.content,
-                            att.as_ref().map(StoredAttachment::as_ref),
-                            (!st.caption_meta.is_empty()).then_some(st.caption_meta),
-                        );
-                        content_store::insert_story(ctx.conn, &item, att.as_ref())?;
-                        ctx.push_effect(PostCommitEffect::EntryInboxed(EntryModel::Story));
-                    }
+                    return Ok((None, logs));
                 }
                 Some(Payload::Profile(pr)) => {
                     let updated = content_store::upsert_profile_if_newer(
@@ -395,8 +341,22 @@ fn store_decrypted_in_tx(
                     if updated {
                         ctx.push_effect(PostCommitEffect::EntryInboxed(EntryModel::Profile));
                     }
+                    return Ok((None, logs));
                 }
-                _ => {}
+                _ => return Ok((None, logs)),
+            };
+            let (Some(wire_id), Some(body)) = (non_blank(wire_id), body) else {
+                logs.push(format!("RECV {kind} with invalid fields; ignored"));
+                return Ok((None, logs));
+            };
+            let entry = Entry {
+                wire_id,
+                author_user_id: sender_user_id.to_owned(),
+                sent_at,
+                body,
+            };
+            if content_store::insert_entry(ctx.conn, &entry)?.is_some() {
+                ctx.push_effect(PostCommitEffect::EntryInboxed(entry.body.kind().model()));
             }
             Ok((None, logs))
         }
@@ -407,7 +367,6 @@ fn store_decrypted_in_tx(
                 sender_user_id,
                 sender_device_id,
                 self_user_id,
-                now_ms,
                 &mut logs,
             )?;
             Ok((None, logs))
@@ -440,7 +399,6 @@ fn apply_friend_message_in_tx(
     sender_user_id: &str,
     sender_device_id: &str,
     self_user_id: Option<&str>,
-    now_ms: i64,
     logs: &mut Vec<String>,
 ) -> Result<(), ObscuraError> {
     let local = device_store::get_local(ctx.conn)?;
@@ -470,19 +428,18 @@ fn apply_friend_message_in_tx(
                 sender_user_id,
                 &req.username,
                 FriendStatus::PendingReceived,
-                now_ms,
             )?;
             ctx.push_effect(PostCommitEffect::FriendRequestReceived);
         }
         (
             Some(Payload::FriendRequest(_)),
             Some(FriendStatus::PendingSent | FriendStatus::Accepted),
-        ) => friends::accept_in_tx(ctx, sender_user_id, now_ms)?,
+        ) => friends::accept_in_tx(ctx, sender_user_id)?,
         (Some(Payload::FriendRequest(_)), Some(FriendStatus::PendingReceived)) => {
             logs.push("FRIEND_REQUEST from a known peer (pending_received); unchanged".to_owned());
         }
         (Some(Payload::FriendAccept(_)), Some(FriendStatus::PendingSent)) => {
-            friend_store::accept(ctx, sender_user_id, now_ms)?;
+            friend_store::accept(ctx, sender_user_id)?;
         }
         (Some(Payload::FriendAccept(_)), _) => {
             logs.push("FRIEND_ACCEPT without a pending request; ignored".to_owned());

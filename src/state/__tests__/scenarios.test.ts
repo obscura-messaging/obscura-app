@@ -97,7 +97,7 @@ describe('Scenario 2: offline capture -> delivery -> peer seen receipt -> expiry
 
     expect(bridge.deletedFiles).toContain('/fake/shot.jpg');
     expect(useStore.getState().messages).toHaveLength(1);
-    expect(useStore.getState().stories).toEqual([expect.objectContaining({ sending: true })]);
+    expect(useStore.getState().stories).toEqual([expect.objectContaining({ delivery: 'sending' })]);
 
     const [pixEntry] = useStore.getState().messages;
     if (pixEntry.kind !== 'pix') throw new Error('Expected pix entry');
@@ -118,19 +118,19 @@ describe('Scenario 2: offline capture -> delivery -> peer seen receipt -> expiry
     bridge.__deliverOwed();
     off();
     expect(events).toEqual([
-      { type: 'entryDelivered', model: 'pix' },
-      { type: 'entryDelivered', model: 'story' },
+      { type: 'deliveryChanged', model: 'pix' },
+      { type: 'deliveryChanged', model: 'story' },
     ]);
     await Promise.all(events.map(applyObscuraEvent));
 
-    expect(useStore.getState().stories).toEqual([expect.objectContaining({ sending: false })]);
+    expect(useStore.getState().stories).toEqual([expect.objectContaining({ delivery: 'sent' })]);
     [bobActivity] = friendActivities(
       useStore.getState().friends,
       ALICE,
       useStore.getState().messages,
     );
     expect(activityPreview(bobActivity, ALICE)).toEqual({
-      text: 'Pix delivered',
+      text: 'Pix sent',
       highlight: false,
     });
 

@@ -43,10 +43,19 @@ export function TypingIndicatorRow() {
   );
 }
 
+const MESSAGE_NOTE = {
+  received: null,
+  sending: 'Sending…',
+  sent: null,
+  failed: 'Not delivered',
+} as const;
+
 const SENT_PIX_LABEL = {
   sending: 'Pix sending…',
-  sent_pending: 'Pix delivered',
-  sent_opened: 'Pix opened',
+  sent: 'Pix sent',
+  failed: 'Pix not delivered',
+  sent_elsewhere: 'Pix sent from another device',
+  opened: 'Pix opened',
 } as const;
 
 export interface ChatMessageRowProps {
@@ -59,12 +68,11 @@ export function ChatMessageRow({ item, onOpenPix }: ChatMessageRowProps) {
 
   if (item.kind === 'message') {
     const mine = item.status !== 'received';
+    const note = MESSAGE_NOTE[item.status];
     return (
       <View style={[styles.msgRow, mine ? styles.ownMsgRow : styles.msgRowLeft]}>
         {/* Beside the bubble, so the list does not jump when it goes away. */}
-        {item.status === 'sending' && (
-          <Text style={[styles.sendingText, { color: colors.textDim }]}>Sending…</Text>
-        )}
+        {note !== null && <Text style={[styles.noteText, { color: colors.textDim }]}>{note}</Text>}
         <View
           style={[
             styles.msgBubble,
@@ -99,8 +107,10 @@ export function ChatMessageRow({ item, onOpenPix }: ChatMessageRowProps) {
         </View>
       );
     case 'sending':
-    case 'sent_pending':
-    case 'sent_opened':
+    case 'sent':
+    case 'failed':
+    case 'sent_elsewhere':
+    case 'opened':
       return (
         <View style={[styles.msgRow, styles.msgRowRight]}>
           <View
@@ -122,7 +132,7 @@ const styles = StyleSheet.create({
   msgRow: { marginVertical: 3 },
   msgRowRight: { alignItems: 'flex-end' },
   ownMsgRow: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6 },
-  sendingText: { fontSize: 11 },
+  noteText: { fontSize: 11 },
   msgRowLeft: { alignItems: 'flex-start' },
   msgBubble: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, maxWidth: '78%' },
   theirBubble: { borderWidth: 1 },

@@ -2,23 +2,20 @@ use rusqlite::Connection;
 
 use crate::crypto::safety_number;
 use crate::error::ObscuraError;
-use crate::proto::client::{ClientMessage, FriendAccept, FriendRequest, client_message::Payload};
+use crate::store::outbox::{self, Fact};
 use crate::store::signal_store::SignalStore;
-use crate::store::{
-    DbContext, PostCommitEffect, device_store, friend_store, identity_store, outbox,
-};
-use crate::types::{FriendStatus, MAX_EPHEMERAL_AGE_MS};
+use crate::store::{DbContext, PostCommitEffect, device_store, friend_store, identity_store};
+use crate::types::FriendStatus;
 
 use super::ObscuraClient;
 
 impl ObscuraClient {
     pub(super) async fn accept_friend_impl(&self, user_id: String) -> Result<(), ObscuraError> {
         self.require_primary().await?;
-        let now = (self.clock)();
         self.db
             .write_tx(
                 move |ctx| match friend_store::get(ctx.conn, &user_id)?.map(|f| f.status) {
-                    Some(FriendStatus::PendingReceived) => accept_in_tx(ctx, &user_id, now),
+                    Some(FriendStatus::PendingReceived) => accept_in_tx(ctx, &user_id),
                     Some(FriendStatus::Accepted) => Ok(()),
                     Some(FriendStatus::PendingSent) | None => Err(ObscuraError::invalid_arg(
                         "No friend request from this user",
@@ -30,10 +27,9 @@ impl ObscuraClient {
 
     pub(super) async fn remove_friend_impl(&self, user_id: String) -> Result<(), ObscuraError> {
         self.require_primary().await?;
-        let now = (self.clock)();
         self.db
             .write_tx(move |ctx| {
-                friend_store::remove(ctx, &user_id, now)?;
+                friend_store::remove(ctx, &user_id)?;
                 device_store::remove_by_user(ctx.conn, &user_id)
             })
             .await
@@ -72,32 +68,19 @@ impl ObscuraClient {
         }
         let user_id = target_user_id.to_owned();
         let username = target_username.to_owned();
-        let now = (self.clock)();
-        let request = ClientMessage {
-            timestamp: now.max(0) as u64,
-            payload: Some(Payload::FriendRequest(FriendRequest {
-                username: self_creds.username,
-            })),
-        };
         self.db
             .write_tx(move |ctx| {
                 match friend_store::get(ctx.conn, &user_id)?.map(|f| f.status) {
                     Some(FriendStatus::Accepted) => return Ok(()),
                     Some(FriendStatus::PendingReceived) => {
-                        return accept_in_tx(ctx, &user_id, now);
+                        return accept_in_tx(ctx, &user_id);
                     }
                     Some(FriendStatus::PendingSent) => {}
                     None => {
-                        friend_store::add(
-                            ctx,
-                            &user_id,
-                            &username,
-                            FriendStatus::PendingSent,
-                            now,
-                        )?;
+                        friend_store::add(ctx, &user_id, &username, FriendStatus::PendingSent)?;
                     }
                 }
-                outbox::enqueue(ctx, [&user_id], &request, now + MAX_EPHEMERAL_AGE_MS)
+                outbox::owe_fact(ctx, Fact::Friendship, [&user_id])
             })
             .await
     }
@@ -123,22 +106,9 @@ impl ObscuraClient {
 
 /// Accepts a known friend and owes them the acceptance, which also answers a request repeated
 /// by someone already accepted.
-pub(super) fn accept_in_tx(
-    ctx: &DbContext<'_>,
-    user_id: &str,
-    now_ms: i64,
-) -> Result<(), ObscuraError> {
-    let acceptance = ClientMessage {
-        timestamp: now_ms.max(0) as u64,
-        payload: Some(Payload::FriendAccept(FriendAccept {})),
-    };
-    outbox::enqueue(
-        ctx,
-        [&user_id.to_owned()],
-        &acceptance,
-        now_ms + MAX_EPHEMERAL_AGE_MS,
-    )?;
-    friend_store::accept(ctx, user_id, now_ms)
+pub(super) fn accept_in_tx(ctx: &DbContext<'_>, user_id: &str) -> Result<(), ObscuraError> {
+    outbox::owe_fact(ctx, Fact::Friendship, [&user_id.to_owned()])?;
+    friend_store::accept(ctx, user_id)
 }
 
 fn require_friend(conn: &Connection, user_id: &str) -> Result<(), ObscuraError> {

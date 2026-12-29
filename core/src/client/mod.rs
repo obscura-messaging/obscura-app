@@ -33,6 +33,7 @@ use crate::wire::typing::{TypingTracker, typing_conv_id};
 
 mod delivery;
 mod friends;
+mod interruptible;
 mod linking;
 mod media;
 mod messaging;
@@ -43,6 +44,7 @@ pub(crate) use linking::LinkTicket;
 pub use media::AttachmentUpload;
 
 use delivery::Delivery;
+use interruptible::Interruptible;
 use linking::LinkCoordinator;
 
 const MESSAGE_RECEIVED_CAPACITY: usize = 100;
@@ -52,7 +54,7 @@ const DEBUG_LOG_SIZE: usize = 200;
 /// that caused it.
 enum EntryNotice {
     Received(EntryModel),
-    Delivered(EntryModel),
+    DeliveryChanged(EntryModel),
 }
 
 #[derive(uniffi::Object)]
@@ -70,6 +72,7 @@ pub struct ObscuraClient {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     debug_log: Arc<Mutex<VecDeque<String>>>,
     delivery: Arc<Delivery>,
+    prekey_sync: Interruptible,
     jobs: Mutex<Vec<JoinHandle<()>>>,
     prekey_sync_tx: mpsc::UnboundedSender<()>,
     prekey_check_interval_ms: AtomicI64,
@@ -296,14 +299,17 @@ impl ObscuraClient {
     }
 
     pub async fn get_messages(&self) -> Result<Vec<ConversationItem>, ObscuraError> {
-        self.db.read(content_store::get_messages).await
+        let now = (self.clock)();
+        self.db
+            .read(move |conn| content_store::get_conversations(conn, now))
+            .await
     }
 
     pub async fn send_message(
         &self,
         peer_user_id: String,
         content: String,
-    ) -> Result<String, ObscuraError> {
+    ) -> Result<i64, ObscuraError> {
         self.send_message_impl(peer_user_id, content).await
     }
 
@@ -332,12 +338,12 @@ impl ObscuraClient {
 
     pub async fn download_attachment_to_cache(
         &self,
-        entry_id: String,
+        entry_id: i64,
     ) -> Result<String, ObscuraError> {
         self.download_attachment_to_cache_impl(entry_id).await
     }
 
-    pub async fn mark_seen(&self, entry_id: String) -> Result<(), ObscuraError> {
+    pub async fn mark_seen(&self, entry_id: i64) -> Result<(), ObscuraError> {
         self.mark_seen_impl(entry_id).await
     }
 
@@ -468,8 +474,8 @@ impl ObscuraClient {
                 }
                 queue_notice(EntryNotice::Received(model));
             }
-            PostCommitEffect::EntryDelivered(model) => {
-                queue_notice(EntryNotice::Delivered(model));
+            PostCommitEffect::DeliveryChanged(model) => {
+                queue_notice(EntryNotice::DeliveryChanged(model));
             }
             PostCommitEffect::DeliveryOwed => delivery_for_eff.wake(),
         });
@@ -595,6 +601,7 @@ impl ObscuraClient {
             clock: Arc::clone(&clock),
             debug_log: Arc::clone(&debug_log),
             delivery: Arc::clone(&delivery),
+            prekey_sync: Interruptible::default(),
             jobs: Mutex::default(),
             prekey_sync_tx,
             prekey_check_interval_ms: AtomicI64::new(prekeys::CHECK_INTERVAL_MS as i64),
@@ -622,8 +629,8 @@ impl ObscuraClient {
                     Some(EntryNotice::Received(model)) => {
                         listener_for_disp.on_message_received(model);
                     }
-                    Some(EntryNotice::Delivered(model)) => {
-                        listener_for_disp.on_entry_delivered(model);
+                    Some(EntryNotice::DeliveryChanged(model)) => {
+                        listener_for_disp.on_delivery_changed(model);
                     }
                     None => notify_for_disp.notified().await,
                 }
@@ -708,7 +715,7 @@ impl ObscuraClient {
     }
 }
 
-pub(super) fn generate_entry_id(prefix: &str, now_ms: i64) -> String {
+pub(super) fn generate_wire_id(prefix: &str, now_ms: i64) -> String {
     let mut val: u64 = rand::rng().random();
     const BASE36: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut chars = ['0'; 8];

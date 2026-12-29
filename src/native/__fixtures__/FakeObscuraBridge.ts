@@ -135,7 +135,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
         authorUserId: this.userId,
         sentAt,
         viewedAt: null,
-        sending: this.unreachable.has(peerUserId),
+        delivery: this.unreachable.has(peerUserId) ? 'sending' : 'sent',
         content,
       });
       return id;
@@ -155,7 +155,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
           authorUserId: this.userId,
           sentAt,
           viewedAt: null,
-          sending: this.unreachable.has(peerUserId),
+          delivery: this.unreachable.has(peerUserId) ? 'sending' : 'sent',
           attachment,
           caption: capture.caption,
           captionMeta: capture.captionMeta,
@@ -171,7 +171,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
           content: capture.caption,
           attachment,
           captionMeta: capture.captionMeta,
-          sending: this.storyOwed(),
+          delivery: this.storyOwed() ? 'sending' : 'sent',
         });
       }
     });
@@ -529,17 +529,17 @@ export class FakeObscuraBridge implements ObscuraBridge {
   /** Delivers what is owed to anyone now reachable, like the core's outbox after a reconnect. */
   __deliverOwed(): void {
     for (const item of this.messages) {
-      if (!item.sending || this.unreachable.has(item.peerUserId)) continue;
-      item.sending = false;
+      if (item.delivery !== 'sending' || this.unreachable.has(item.peerUserId)) continue;
+      item.delivery = 'sent';
       this.__emit({
-        type: 'entryDelivered',
+        type: 'deliveryChanged',
         model: item.kind === 'pix' ? 'pix' : 'directMessage',
       });
     }
     for (const story of this.stories) {
-      if (!story.sending || this.storyOwed()) continue;
-      story.sending = false;
-      this.__emit({ type: 'entryDelivered', model: 'story' });
+      if (story.delivery !== 'sending' || this.storyOwed()) continue;
+      story.delivery = 'sent';
+      this.__emit({ type: 'deliveryChanged', model: 'story' });
     }
   }
   __setSweepResult(models: EntryModel[]): void {
@@ -556,7 +556,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       authorUserId,
       sentAt,
       viewedAt: input.viewedAt ?? null,
-      sending: false,
+      delivery: null,
       content: input.content ?? 'hello',
     };
     this.messages.push(item);
@@ -586,7 +586,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
       authorUserId,
       sentAt,
       viewedAt: input.viewedAt ?? null,
-      sending: false,
+      delivery: null,
       attachment: input.attachment ?? { id: 'att_1', mediaType: 'photo' },
       caption: input.caption ?? null,
       captionMeta:
@@ -631,7 +631,7 @@ export class FakeObscuraBridge implements ObscuraBridge {
         typeof input.captionMeta === 'object' && input.captionMeta !== null
           ? serializeCaptionMeta(input.captionMeta)
           : (input.captionMeta ?? null),
-      sending: false,
+      delivery: null,
     };
     this.stories.push(story);
     this.__emit({ type: 'messageReceived', model: 'story' });

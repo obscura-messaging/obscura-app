@@ -330,7 +330,14 @@ impl ObscuraClient {
     }
 
     async fn upload_history_snapshot(&self) -> Result<Option<HistorySnapshot>, ObscuraError> {
-        let Some(snapshot) = self.db.read(history_sync::export_snapshot).await? else {
+        let Some(snapshot) = self
+            .db
+            .read({
+                let now = (self.clock)();
+                move |conn| history_sync::export_snapshot(conn, now)
+            })
+            .await?
+        else {
             return Ok(None);
         };
         let uploaded = self
@@ -356,8 +363,9 @@ impl ObscuraClient {
             .await?;
         let snapshot = EntrySnapshot::decode(&plaintext[..])
             .map_err(|_| ObscuraError::protocol("Invalid history snapshot"))?;
+        let now = (self.clock)();
         self.db
-            .write_tx(move |ctx| history_sync::import_snapshot(ctx.conn, &snapshot))
+            .write_tx(move |ctx| history_sync::import_snapshot(ctx.conn, snapshot, now))
             .await
     }
 }

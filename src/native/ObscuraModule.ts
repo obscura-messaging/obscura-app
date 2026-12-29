@@ -1,6 +1,6 @@
 import { NativeEventEmitter, TurboModuleRegistry, type TurboModule } from 'react-native';
 import { parseCaptionMeta, type CaptionMeta } from '../domain/caption';
-import type { ConversationItem, DirectMessageItem, PixItem } from '../domain/chats';
+import type { ConversationItem, DeliveryStatus, DirectMessageItem, PixItem } from '../domain/chats';
 import type { DeviceInfo } from '../domain/devices';
 import type { Friend, FriendIdentity, IdentityVerification, ProfileItem } from '../domain/friends';
 import type { MediaAttachment, MediaType, StoryItem } from '../domain/viewer';
@@ -54,7 +54,7 @@ export interface RawDirectMessageItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
-  sending: boolean;
+  delivery: DeliveryStatus | null;
   content: string;
 }
 
@@ -65,7 +65,7 @@ export interface RawPixItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
-  sending: boolean;
+  delivery: DeliveryStatus | null;
   attachment: RawAttachment;
   caption: string | null;
   captionMeta: string | null;
@@ -81,7 +81,7 @@ export interface RawStoryItem {
   content: string;
   attachment?: RawAttachment | null;
   captionMeta: string | null;
-  sending: boolean;
+  delivery: DeliveryStatus | null;
 }
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'reconnecting' | 'connected';
@@ -210,7 +210,7 @@ function toConversationItem(raw: RawConversationItem): ConversationItem {
       authorUserId: raw.authorUserId,
       sentAt: raw.sentAt,
       viewedAt: raw.viewedAt,
-      sending: raw.sending,
+      delivery: raw.delivery,
       content: raw.content,
     };
   }
@@ -221,7 +221,7 @@ function toConversationItem(raw: RawConversationItem): ConversationItem {
     authorUserId: raw.authorUserId,
     sentAt: raw.sentAt,
     viewedAt: raw.viewedAt,
-    sending: raw.sending,
+    delivery: raw.delivery,
     attachment: normalizeAttachment(raw.attachment),
     caption: raw.caption,
     captionMeta: parseCaptionMeta(raw.captionMeta),
@@ -237,7 +237,7 @@ function toStoryItem(raw: RawStoryItem): StoryItem {
     content: raw.content,
     attachment: raw.attachment ? normalizeAttachment(raw.attachment) : null,
     captionMeta: parseCaptionMeta(raw.captionMeta),
-    sending: raw.sending,
+    delivery: raw.delivery,
   };
 }
 
@@ -271,8 +271,8 @@ export type ObscuraEvent =
   /** A user's identity key changed; content-free, so re-read friends. */
   | { type: 'identityChanged' }
   | { type: 'messageReceived'; model: EntryModel }
-  /** An own entry of this model stopped `sending`. */
-  | { type: 'entryDelivered'; model: EntryModel }
+  /** The `delivery` of an own entry of this model changed. */
+  | { type: 'deliveryChanged'; model: EntryModel }
   | { type: 'typingChanged'; peerUserId: string; typing: boolean }
   | { type: 'pushTokenReceived'; token: string };
 

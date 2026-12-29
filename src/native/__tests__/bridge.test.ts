@@ -40,7 +40,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_bob',
         sentAt: 100,
         viewedAt: null,
-        sending: false,
+        delivery: null,
         content: 'hello',
       },
       {
@@ -50,7 +50,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_bob',
         sentAt: 200,
         viewedAt: 250,
-        sending: false,
+        delivery: null,
         attachment: { id: 'att_1', mediaType: 'video' },
         caption: 'clip',
         captionMeta: JSON.stringify(boldMeta),
@@ -63,7 +63,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_self',
         sentAt: 300,
         viewedAt: null,
-        sending: true,
+        delivery: 'sending',
         attachment: { id: 'att_2', mediaType: 'photo' },
         caption: null,
         captionMeta: 'invalid-json',
@@ -81,7 +81,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_bob',
         sentAt: 100,
         viewedAt: null,
-        sending: false,
+        delivery: null,
         content: 'hello',
       },
       {
@@ -91,7 +91,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_bob',
         sentAt: 200,
         viewedAt: 250,
-        sending: false,
+        delivery: null,
         attachment: { id: 'att_1', mediaType: 'video' },
         caption: 'clip',
         captionMeta: boldMeta,
@@ -104,7 +104,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_self',
         sentAt: 300,
         viewedAt: null,
-        sending: true,
+        delivery: 'sending',
         attachment: { id: 'att_2', mediaType: 'photo' },
         caption: null,
         captionMeta: null,
@@ -122,7 +122,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_self',
         sentAt: 300,
         viewedAt: null,
-        sending: false,
+        delivery: null,
         attachment: { id: 'att_2', mediaType: 'image/jpeg' },
         caption: null,
         captionMeta: null,
@@ -146,7 +146,7 @@ describe('Obscura.getStories', () => {
         content: 'sunset',
         attachment: { id: 'att_1', mediaType: 'photo' },
         captionMeta: JSON.stringify(barMeta),
-        sending: false,
+        delivery: null,
       },
       {
         id: 's_video',
@@ -155,7 +155,7 @@ describe('Obscura.getStories', () => {
         content: 'movie',
         attachment: { id: 'att_2', mediaType: 'video' },
         captionMeta: null,
-        sending: true,
+        delivery: 'sending',
       },
       {
         id: 's_null_att',
@@ -164,7 +164,7 @@ describe('Obscura.getStories', () => {
         content: 'text only',
         attachment: null,
         captionMeta: null,
-        sending: false,
+        delivery: null,
       },
       {
         id: 's_omitted_att',
@@ -172,7 +172,7 @@ describe('Obscura.getStories', () => {
         sentAt: 400,
         content: 'also text only',
         captionMeta: null,
-        sending: false,
+        delivery: null,
       },
     ];
 
@@ -186,7 +186,7 @@ describe('Obscura.getStories', () => {
         content: 'sunset',
         attachment: { id: 'att_1', mediaType: 'photo' },
         captionMeta: barMeta,
-        sending: false,
+        delivery: null,
       },
       {
         id: 's_video',
@@ -195,7 +195,7 @@ describe('Obscura.getStories', () => {
         content: 'movie',
         attachment: { id: 'att_2', mediaType: 'video' },
         captionMeta: null,
-        sending: true,
+        delivery: 'sending',
       },
       {
         id: 's_null_att',
@@ -204,7 +204,7 @@ describe('Obscura.getStories', () => {
         content: 'text only',
         attachment: null,
         captionMeta: null,
-        sending: false,
+        delivery: null,
       },
       {
         id: 's_omitted_att',
@@ -213,7 +213,7 @@ describe('Obscura.getStories', () => {
         content: 'also text only',
         attachment: null,
         captionMeta: null,
-        sending: false,
+        delivery: null,
       },
     ]);
   });

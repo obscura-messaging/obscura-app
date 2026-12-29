@@ -446,7 +446,7 @@ describe('slide projections & viewer groups', () => {
       content: 'hello story',
       attachment: { id: 'att_s', mediaType: 'photo' },
       captionMeta: { style: 'bar', y: 0.5 },
-      sending: false,
+      delivery: null,
     };
     const storyNewer: StoryItem = {
       id: 's2',
@@ -455,7 +455,7 @@ describe('slide projections & viewer groups', () => {
       content: 'second story',
       attachment: null,
       captionMeta: null,
-      sending: false,
+      delivery: null,
     };
     const carolStory: StoryItem = {
       id: 's3',
@@ -464,7 +464,7 @@ describe('slide projections & viewer groups', () => {
       content: 'carol story',
       attachment: null,
       captionMeta: null,
-      sending: false,
+      delivery: null,
     };
 
     const grouped = storyGroups([storyNewer, storyOlder, carolStory], identity);
@@ -478,7 +478,7 @@ describe('slide projections & viewer groups', () => {
       authorUserId: BOB.userId,
       sentAt: 100,
       viewedAt: null,
-      sending: false,
+      delivery: null,
       attachment: { id: 'att_p', mediaType: 'video' },
       caption: 'watch this',
       captionMeta: null,
@@ -502,7 +502,7 @@ describe('slide projections & viewer groups', () => {
       authorUserId: BOB.userId,
       sentAt: 50,
       viewedAt: null,
-      sending: false,
+      delivery: null,
       content: 'not a pix',
     };
 
@@ -547,7 +547,8 @@ describe('slide projections & viewer groups', () => {
       ownStoryLabel(storyGroups(stories, identity).mine);
     expect(labelFor()).toBe('My story');
     expect(labelFor(ownStory)).toBe('My story');
-    expect(labelFor(ownStory, { ...ownStory, id: 's_own2', sending: true })).toBe('Sending…');
+    expect(labelFor(ownStory, { ...ownStory, id: 's_own2', delivery: 'sending' })).toBe('Sending…');
+    expect(labelFor({ ...ownStory, delivery: 'failed' })).toBe('Not delivered');
 
     expect(
       pixViewerGroups(

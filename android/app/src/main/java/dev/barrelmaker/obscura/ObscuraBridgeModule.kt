@@ -14,6 +14,7 @@ import uniffi.obscura_core.ConnectionState
 import uniffi.obscura_core.ConversationContent
 import uniffi.obscura_core.ConversationItem
 import uniffi.obscura_core.DeviceInfo
+import uniffi.obscura_core.DeliveryStatus
 import uniffi.obscura_core.EntryModel
 import uniffi.obscura_core.Friend
 import uniffi.obscura_core.FriendStatus
@@ -40,7 +41,7 @@ private enum class BridgeEvent(val type: String) {
     FRIENDS_CHANGED("friendsChanged"),
     IDENTITY_CHANGED("identityChanged"),
     MESSAGE_RECEIVED("messageReceived"),
-    ENTRY_DELIVERED("entryDelivered"),
+    DELIVERY_CHANGED("deliveryChanged"),
     TYPING_CHANGED("typingChanged"),
     PUSH_TOKEN_RECEIVED("pushTokenReceived"),
 }
@@ -55,6 +56,12 @@ private fun ConnectionState.toJsString(): String = when (this) {
     ConnectionState.CONNECTING -> "connecting"
     ConnectionState.RECONNECTING -> "reconnecting"
     ConnectionState.CONNECTED -> "connected"
+}
+
+private fun DeliveryStatus.toJsString(): String = when (this) {
+    DeliveryStatus.SENDING -> "sending"
+    DeliveryStatus.SENT -> "sent"
+    DeliveryStatus.FAILED -> "failed"
 }
 
 private fun EntryModel.toJsString(): String = when (this) {
@@ -169,8 +176,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         override fun onIdentityChanged() = emit(BridgeEvent.IDENTITY_CHANGED)
         override fun onMessageReceived(model: EntryModel) =
             emit(BridgeEvent.MESSAGE_RECEIVED) { putString("model", model.toJsString()) }
-        override fun onEntryDelivered(model: EntryModel) =
-            emit(BridgeEvent.ENTRY_DELIVERED) { putString("model", model.toJsString()) }
+        override fun onDeliveryChanged(model: EntryModel) =
+            emit(BridgeEvent.DELIVERY_CHANGED) { putString("model", model.toJsString()) }
         override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) =
             emit(BridgeEvent.TYPING_CHANGED) {
                 putString("peerUserId", peerUserId)
@@ -598,7 +605,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun downloadAttachment(entryId: String, promise: Promise) {
         promise.settle("DOWNLOAD_ERROR") {
-            requireClient().downloadAttachmentToCache(entryId)
+            requireClient().downloadAttachmentToCache(entryId.toLong())
         }
     }
 
@@ -879,14 +886,14 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun sendMessage(peerUserId: String, content: String, promise: Promise) {
         promise.settle("SEND_MESSAGE_ERROR") {
-            requireClient().sendMessage(peerUserId, content)
+            requireClient().sendMessage(peerUserId, content).toString()
         }
     }
 
     @ReactMethod
     fun markSeen(entryId: String, promise: Promise) {
         promise.settle("MARK_SEEN_ERROR") {
-            requireClient().markSeen(entryId)
+            requireClient().markSeen(entryId.toLong())
             null
         }
     }
@@ -934,13 +941,13 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
 
     private fun messageToMap(m: ConversationItem): WritableMap =
         Arguments.createMap().apply {
-            putString("id", m.id)
+            putString("id", m.id.toString())
             putString("peerUserId", m.peerUserId)
             putString("authorUserId", m.authorUserId)
             putDouble("sentAt", m.sentAt.toDouble())
             val viewedAt = m.viewedAt
             if (viewedAt != null) putDouble("viewedAt", viewedAt.toDouble()) else putNull("viewedAt")
-            putBoolean("sending", m.sending)
+            putString("delivery", m.delivery?.toJsString())
             when (val c = m.content) {
                 is ConversationContent.Message -> {
                     putString("kind", "message")
@@ -958,12 +965,12 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
 
     private fun storyToMap(s: StoryItem): WritableMap =
         Arguments.createMap().apply {
-            putString("id", s.id)
+            putString("id", s.id.toString())
             putString("authorUserId", s.authorUserId)
             putDouble("sentAt", s.sentAt.toDouble())
             putString("content", s.content)
             putString("captionMeta", s.captionMeta)
-            putBoolean("sending", s.sending)
+            putString("delivery", s.delivery?.toJsString())
             val att = s.attachment
             if (att != null) putMap("attachment", attachmentToMap(att)) else putNull("attachment")
         }

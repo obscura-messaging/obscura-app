@@ -61,15 +61,6 @@ pub fn address_for(device_uuid: &str) -> ProtocolAddress {
     )
 }
 
-pub fn address_key_for_device(device_id: &str) -> String {
-    address_key(&address_for(device_id))
-}
-
-fn address_key(address: &ProtocolAddress) -> String {
-    let dev: u32 = address.device_id().into();
-    format!("{}.{dev}", address.name())
-}
-
 #[derive(Clone)]
 pub struct SignalStore<'a> {
     pub conn: &'a Connection,
@@ -316,10 +307,9 @@ impl<'a> SignalStore<'a> {
     }
 
     pub fn contains_session(conn: &Connection, device_id: &str) -> Result<bool, ObscuraError> {
-        let key = address_key_for_device(device_id);
         conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM signal_sessions WHERE address = ?1)",
-            params![key],
+            "SELECT EXISTS(SELECT 1 FROM signal_sessions WHERE device_id = ?1)",
+            params![device_id],
             |r| r.get(0),
         )
         .map_err(ObscuraError::from)
@@ -419,8 +409,8 @@ impl IdentityKeyStore for SignalStore<'_> {
         if existing.is_some() {
             self.conn
                 .execute(
-                    "DELETE FROM signal_sessions WHERE address IN (
-                         SELECT device_id || '.1' FROM devices WHERE user_id = ?1
+                    "DELETE FROM signal_sessions WHERE device_id IN (
+                         SELECT device_id FROM devices WHERE user_id = ?1
                      )",
                     params![user_id],
                 )
@@ -625,8 +615,8 @@ impl SessionStore for SignalStore<'_> {
         let raw: Option<Vec<u8>> = self
             .conn
             .query_row(
-                "SELECT record FROM signal_sessions WHERE address = ?1",
-                params![address_key(address)],
+                "SELECT record FROM signal_sessions WHERE device_id = ?1",
+                params![address.name()],
                 |r| r.get(0),
             )
             .optional()
@@ -641,8 +631,8 @@ impl SessionStore for SignalStore<'_> {
     ) -> SignalResult<()> {
         self.conn
             .execute(
-                "INSERT OR REPLACE INTO signal_sessions (address, record) VALUES (?1, ?2)",
-                params![address_key(address), record.serialize()?],
+                "INSERT OR REPLACE INTO signal_sessions (device_id, record) VALUES (?1, ?2)",
+                params![address.name(), record.serialize()?],
             )
             .map_err(cb_err("store_session"))?;
         Ok(())

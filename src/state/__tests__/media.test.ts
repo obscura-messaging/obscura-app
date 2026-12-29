@@ -77,11 +77,11 @@ describe('sendCapture', () => {
     await sendCapture(CAPTURE, [BOB, CAROL], true);
 
     const { messages, stories } = useStore.getState();
-    expect(messages.map(m => [m.peerUserId, m.sending])).toEqual([
-      [BOB.userId, false],
-      [CAROL.userId, true],
+    expect(messages.map(m => [m.peerUserId, m.delivery])).toEqual([
+      [BOB.userId, 'sent'],
+      [CAROL.userId, 'sending'],
     ]);
-    expect(stories.map(s => s.sending)).toEqual([true]);
+    expect(stories.map(s => s.delivery)).toEqual(['sending']);
     expect(bridge.deletedFiles).toContain(CAPTURE.path);
   });
 

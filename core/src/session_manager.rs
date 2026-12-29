@@ -587,7 +587,7 @@ mod tests {
         fn on_identity_changed(&self) {}
         fn on_friend_request_received(&self) {}
         fn on_message_received(&self, _: EntryModel) {}
-        fn on_entry_delivered(&self, _: EntryModel) {}
+        fn on_delivery_changed(&self, _: EntryModel) {}
         fn on_peer_typing_changed(&self, _: String, _: bool) {}
     }
 

@@ -27,6 +27,16 @@ private extension AuthState {
     }
 }
 
+private extension DeliveryStatus {
+    var jsValue: String {
+        switch self {
+        case .sending: return "sending"
+        case .sent: return "sent"
+        case .failed: return "failed"
+        }
+    }
+}
+
 private extension EntryModel {
     var jsValue: String {
         switch self {
@@ -111,8 +121,8 @@ final class ObscuraBridge: RCTEventEmitter {
         ObscuraSession.shared.onMessageReceivedCallback = { [weak self] model in
             self?.emit(.messageReceived, ["model": model.jsValue])
         }
-        ObscuraSession.shared.onEntryDeliveredCallback = { [weak self] model in
-            self?.emit(.entryDelivered, ["model": model.jsValue])
+        ObscuraSession.shared.onDeliveryChangedCallback = { [weak self] model in
+            self?.emit(.deliveryChanged, ["model": model.jsValue])
         }
         ObscuraSession.shared.onPeerTypingChangedCallback = { [weak self] peerUserId, isTyping in
             self?.emit(.typingChanged, ["peerUserId": peerUserId, "typing": isTyping])
@@ -158,7 +168,7 @@ final class ObscuraBridge: RCTEventEmitter {
     /// Matches the event union in `src/native/ObscuraModule.ts`.
     private enum BridgeEvent: String {
         case connectionChanged, authStateChanged, appStateChanged
-        case launchedFrom, friendsChanged, identityChanged, messageReceived, entryDelivered
+        case launchedFrom, friendsChanged, identityChanged, messageReceived, deliveryChanged
         case typingChanged, pushTokenReceived
     }
 
@@ -638,13 +648,13 @@ extension ObscuraBridge {
         switch item.content {
         case let .pix(attachment, caption, captionMeta, displayDuration):
             return [
-                "id": item.id,
+                "id": String(item.id),
                 "peerUserId": item.peerUserId,
                 "kind": "pix",
                 "authorUserId": item.authorUserId,
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
-                "sending": item.sending,
+                "delivery": item.delivery?.jsValue as Any,
                 "content": "",
                 "attachment": attachmentDict(attachment),
                 "caption": caption as Any,
@@ -653,13 +663,13 @@ extension ObscuraBridge {
             ]
         case let .message(text):
             return [
-                "id": item.id,
+                "id": String(item.id),
                 "peerUserId": item.peerUserId,
                 "kind": "message",
                 "authorUserId": item.authorUserId,
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
-                "sending": item.sending,
+                "delivery": item.delivery?.jsValue as Any,
                 "content": text,
             ]
         }
@@ -667,13 +677,13 @@ extension ObscuraBridge {
 
     static func storyItemDict(_ item: StoryItem) -> [String: Any] {
         [
-            "id": item.id,
+            "id": String(item.id),
             "authorUserId": item.authorUserId,
             "sentAt": Double(item.sentAt),
             "content": item.content,
             "attachment": item.attachment.map(attachmentDict) as Any,
             "captionMeta": item.captionMeta as Any,
-            "sending": item.sending,
+            "delivery": item.delivery?.jsValue as Any,
         ]
     }
 

@@ -66,7 +66,7 @@ private class RecordingListener : ClientEventListener {
     override fun onIdentityChanged() {}
     override fun onFriendRequestReceived() {}
     override fun onMessageReceived(model: EntryModel) { models += model }
-    override fun onEntryDelivered(model: EntryModel) {}
+    override fun onDeliveryChanged(model: EntryModel) {}
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
 }
 

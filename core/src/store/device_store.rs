@@ -1,7 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::ObscuraError;
-use crate::store::signal_store::address_key_for_device;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalDevice {
@@ -69,7 +68,7 @@ pub fn add(conn: &Connection, user_id: &str, device_id: &str) -> Result<(), Obsc
         ));
     }
     conn.execute(
-        "INSERT OR REPLACE INTO devices (user_id, device_id) VALUES (?1, ?2)",
+        "INSERT INTO devices (user_id, device_id) VALUES (?1, ?2) ON CONFLICT (device_id) DO NOTHING",
         params![user_id, device_id],
     )?;
     Ok(())
@@ -86,27 +85,18 @@ pub fn add_many(
     Ok(())
 }
 
+/// Forgets devices along with the sessions held with them.
 pub fn remove(conn: &Connection, user_id: &str, device_ids: &[String]) -> Result<(), ObscuraError> {
     for device_id in device_ids {
-        let deleted = conn.execute(
+        conn.execute(
             "DELETE FROM devices WHERE user_id = ?1 AND device_id = ?2",
             params![user_id, device_id],
         )?;
-        if deleted > 0 {
-            conn.execute(
-                "DELETE FROM signal_sessions WHERE address = ?1",
-                params![address_key_for_device(device_id)],
-            )?;
-        }
     }
     Ok(())
 }
 
 pub fn remove_by_user(conn: &Connection, user_id: &str) -> Result<(), ObscuraError> {
-    conn.execute(
-        "DELETE FROM signal_sessions WHERE address IN (SELECT device_id || '.1' FROM devices WHERE user_id = ?1)",
-        params![user_id],
-    )?;
     conn.execute("DELETE FROM devices WHERE user_id = ?1", params![user_id])?;
     Ok(())
 }
