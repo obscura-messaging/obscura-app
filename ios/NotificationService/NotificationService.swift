@@ -2,17 +2,6 @@ import Foundation
 import ObscuraCore
 import UserNotifications
 
-private final class NseLogger: ObscuraLogger, @unchecked Sendable {
-    func log(message: String) { NSLog("[ObscuraNSE] %@", message) }
-    func decryptFailed(reason: String) { log(message: "decrypt failed: \(reason)") }
-    func ackFailed(reason: String) { log(message: "ack failed: \(reason)") }
-    func tokenRefreshFailed(attempt: Int32, reason: String) { log(message: "token refresh failed (\(attempt)): \(reason)") }
-    func preKeySyncFailed(reason: String) { log(message: "prekey sync failed: \(reason)") }
-    func identityChanged() { log(message: "identity changed for a peer") }
-    func sessionEstablishFailed(reason: String) { log(message: "session establish failed: \(reason)") }
-    func databaseError(store: String, operation: String, reason: String) { log(message: "db error \(store).\(operation): \(reason)") }
-}
-
 private final class NseEventListener: ClientEventListener, @unchecked Sendable {
     func onConnectionStateChanged(state: ConnectionState) {}
     func onAuthStateChanged(state: AuthState) {}
@@ -23,52 +12,6 @@ private final class NseEventListener: ClientEventListener, @unchecked Sendable {
     func onDeliveryChanged(kind: ContentKind) {}
     func onContentErased(kind: ContentKind) {}
     func onPeerTypingChanged(peerUserId: String, isTyping: Bool) {}
-}
-
-private final class NseAccountStorageHost: AccountStorageHost, @unchecked Sendable {
-    private static let protection = [
-        FileAttributeKey.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
-    ]
-
-    private static var baseDir: URL {
-        let root = SharedContainer.containerURL
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return root.appendingPathComponent("ObscuraData")
-    }
-
-    func databasePath(account: String) throws -> String {
-        let dataDirectory = Self.baseDir.appendingPathComponent(account).path
-        do {
-            try FileManager.default.createDirectory(
-                atPath: dataDirectory,
-                withIntermediateDirectories: true,
-                attributes: Self.protection
-            )
-        } catch {
-            throw ObscuraError.StorageFailed(reason: error.localizedDescription)
-        }
-        return (dataDirectory as NSString).appendingPathComponent("obscura.sqlite")
-    }
-
-    func databaseKey(account: String) throws -> Data {
-        try DatabaseSecret.getOrCreate(
-            userId: account,
-            accessGroup: SharedContainer.keychainAccessGroup
-        )
-    }
-
-    func discardAccountStorage(account: String) {
-        let userDir = Self.baseDir.appendingPathComponent(account)
-        try? FileManager.default.removeItem(at: userDir)
-        DatabaseSecret.delete(userId: account, accessGroup: SharedContainer.keychainAccessGroup)
-    }
-
-    /// Only the app sweeps signed-out accounts; it has the attachment cache.
-    func storedAccounts() -> [String] { [] }
-
-    func onDatabaseOpened(path: String) {
-        try? FileManager.default.setAttributes(Self.protection, ofItemAtPath: path)
-    }
 }
 
 final class NotificationService: UNNotificationServiceExtension {
@@ -106,7 +49,6 @@ final class NotificationService: UNNotificationServiceExtension {
         self.bestAttemptContent = bestAttempt
         self.drainTask = Task { [weak self] in
             defer { SharedContainer.ForegroundLock.release() }
-            let logger = NseLogger()
             let manager = SessionManager(
                 config: SessionManagerConfig(
                     apiUrl: apiURL,
@@ -114,10 +56,10 @@ final class NotificationService: UNNotificationServiceExtension {
                     attachmentCacheDir: nil,
                     pushPlatform: .apns
                 ),
-                storageHost: NseAccountStorageHost(),
+                storageHost: AccountStorage(sweepsStoredAccounts: false),
                 sessionStorage: KeychainSession(),
                 transport: UrlSessionTransport(),
-                logger: logger,
+                logger: CoreLogger(tag: "ObscuraNSE"),
                 eventListener: NseEventListener(),
                 managerListener: nil,
                 initialForeground: false

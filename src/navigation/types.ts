@@ -1,6 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { NavigatorScreenParams } from '@react-navigation/native';
-import type { MediaType } from '../domain/viewer';
+import type { MediaType } from '../domain/media';
 import type { Capture } from '../state/media';
 
 export type MainTabParamList = {

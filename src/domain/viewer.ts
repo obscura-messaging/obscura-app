@@ -6,8 +6,7 @@
 import type { CaptionMeta } from './caption';
 import type { ConversationItem, DeliveryStatus, PixItem } from './chats';
 import { displayNameFor, type Friend, type Identity } from './friends';
-
-export type MediaType = 'photo' | 'video';
+import type { MediaType } from './media';
 
 export interface StoryItem {
   id: string;

@@ -29,6 +29,12 @@
 		D2A8B4011E7C400000000013 /* KeychainSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B389CC240177117C3ED0446C /* KeychainSession.swift */; };
 		D2A8B4011E7C400000000014 /* UrlSessionTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E91C7014D8A2109A51B0004 /* UrlSessionTransport.swift */; };
 		D2A8B4011E7C400000000015 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D2A8B4011E7C400000000002 /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7C5D20E94B1F8A3600E40002 /* AccountStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5D20E94B1F8A3600E40001 /* AccountStorage.swift */; };
+		7C5D20E94B1F8A3600E40003 /* AccountStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5D20E94B1F8A3600E40001 /* AccountStorage.swift */; };
+		7C5D20E94B1F8A3600E40005 /* CoreLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5D20E94B1F8A3600E40004 /* CoreLogger.swift */; };
+		7C5D20E94B1F8A3600E40006 /* CoreLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5D20E94B1F8A3600E40004 /* CoreLogger.swift */; };
+		7C5D20E94B1F8A3600E40008 /* AppFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5D20E94B1F8A3600E40007 /* AppFiles.swift */; };
+		7C5D20E94B1F8A3600E4000A /* ImageProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5D20E94B1F8A3600E40009 /* ImageProcessor.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -82,6 +88,10 @@
 		D2A8B4011E7C400000000003 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService/NotificationService.swift; sourceTree = "<group>"; };
 		D2A8B4011E7C400000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = NotificationService/Info.plist; sourceTree = "<group>"; };
 		D2A8B4011E7C400000000005 /* NotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NotificationService/NotificationService.entitlements; sourceTree = "<group>"; };
+		7C5D20E94B1F8A3600E40001 /* AccountStorage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Obscura/AccountStorage.swift; sourceTree = "<group>"; };
+		7C5D20E94B1F8A3600E40004 /* CoreLogger.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Obscura/CoreLogger.swift; sourceTree = "<group>"; };
+		7C5D20E94B1F8A3600E40007 /* AppFiles.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Obscura/AppFiles.swift; sourceTree = "<group>"; };
+		7C5D20E94B1F8A3600E40009 /* ImageProcessor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Obscura/ImageProcessor.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -118,6 +128,10 @@
 				B389CC240177117C3ED0446C /* KeychainSession.swift */,
 				3E91C7014D8A2109A51B0004 /* UrlSessionTransport.swift */,
 				C1A7F30D5E4B8A9612340002 /* SharedContainer.swift */,
+				7C5D20E94B1F8A3600E40001 /* AccountStorage.swift */,
+				7C5D20E94B1F8A3600E40004 /* CoreLogger.swift */,
+				7C5D20E94B1F8A3600E40007 /* AppFiles.swift */,
+				7C5D20E94B1F8A3600E40009 /* ImageProcessor.swift */,
 				C1A7F30D5E4B8A9612340003 /* Obscura.entitlements */,
 				04DA4A9CC1A1B5B2D06BCF3F /* ObscuraSession.swift */,
 				0A5FB779AE63B4324AD7E05E /* ObscuraBridge.swift */,
@@ -390,6 +404,10 @@
 				2A25B6BA6346E5B2E025975A /* KeychainSession.swift in Sources */,
 				3E91C7014D8A2109A51B0003 /* UrlSessionTransport.swift in Sources */,
 				C1A7F30D5E4B8A9612340001 /* SharedContainer.swift in Sources */,
+				7C5D20E94B1F8A3600E40002 /* AccountStorage.swift in Sources */,
+				7C5D20E94B1F8A3600E40005 /* CoreLogger.swift in Sources */,
+				7C5D20E94B1F8A3600E40008 /* AppFiles.swift in Sources */,
+				7C5D20E94B1F8A3600E4000A /* ImageProcessor.swift in Sources */,
 				A34FF72BABD2AA3D3C7298B7 /* ObscuraSession.swift in Sources */,
 				9996910D1B340E197C5E445A /* ObscuraBridge.swift in Sources */,
 				0DA5BA8067FF704BB82078F8 /* ObscuraBridge.m in Sources */,
@@ -403,6 +421,8 @@
 			files = (
 				D2A8B4011E7C400000000010 /* NotificationService.swift in Sources */,
 				D2A8B4011E7C400000000011 /* SharedContainer.swift in Sources */,
+				7C5D20E94B1F8A3600E40003 /* AccountStorage.swift in Sources */,
+				7C5D20E94B1F8A3600E40006 /* CoreLogger.swift in Sources */,
 				D2A8B4011E7C400000000012 /* DatabaseSecret.swift in Sources */,
 				D2A8B4011E7C400000000013 /* KeychainSession.swift in Sources */,
 				D2A8B4011E7C400000000014 /* UrlSessionTransport.swift in Sources */,

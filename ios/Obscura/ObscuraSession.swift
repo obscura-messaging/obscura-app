@@ -2,69 +2,6 @@ import Foundation
 import UIKit
 import ObscuraCore
 
-final class BridgeLogger: ObscuraLogger, @unchecked Sendable {
-    func log(_ message: String) { NSLog("[ObscuraCore] %@", message) }
-    func log(message: String) { log(message) }
-    func decryptFailed(reason: String) { log("decrypt failed: \(reason)") }
-    func ackFailed(reason: String) { log("ack failed: \(reason)") }
-    func tokenRefreshFailed(attempt: Int32, reason: String) { log("token refresh failed (\(attempt)): \(reason)") }
-    func preKeySyncFailed(reason: String) { log("prekey sync failed: \(reason)") }
-    func identityChanged() { log("identity changed for a peer") }
-    func sessionEstablishFailed(reason: String) { log("session establish failed: \(reason)") }
-    func databaseError(store: String, operation: String, reason: String) { log("db error \(store).\(operation): \(reason)") }
-}
-
-private final class IosAccountStorageHost: AccountStorageHost, @unchecked Sendable {
-    private static let protection = [
-        FileAttributeKey.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
-    ]
-
-    private static var baseDir: URL {
-        let root = SharedContainer.containerURL
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return root.appendingPathComponent("ObscuraData")
-    }
-
-    func databasePath(account: String) throws -> String {
-        let dataDirectory = Self.baseDir.appendingPathComponent(account).path
-        do {
-            try FileManager.default.createDirectory(
-                atPath: dataDirectory,
-                withIntermediateDirectories: true,
-                attributes: Self.protection
-            )
-        } catch {
-            throw ObscuraError.StorageFailed(reason: error.localizedDescription)
-        }
-        return (dataDirectory as NSString).appendingPathComponent("obscura.sqlite")
-    }
-
-    func databaseKey(account: String) throws -> Data {
-        try DatabaseSecret.getOrCreate(
-            userId: account,
-            accessGroup: SharedContainer.keychainAccessGroup
-        )
-    }
-
-    func discardAccountStorage(account: String) {
-        let userDir = Self.baseDir.appendingPathComponent(account)
-        try? FileManager.default.removeItem(at: userDir)
-        DatabaseSecret.delete(userId: account, accessGroup: SharedContainer.keychainAccessGroup)
-    }
-
-    func storedAccounts() -> [String] {
-        let accounts = (try? FileManager.default.contentsOfDirectory(atPath: Self.baseDir.path)) ?? []
-        return accounts.filter {
-            let database = Self.baseDir.appendingPathComponent($0).appendingPathComponent("obscura.sqlite")
-            return FileManager.default.fileExists(atPath: database.path)
-        }
-    }
-
-    func onDatabaseOpened(path: String) {
-        try? FileManager.default.setAttributes(Self.protection, ofItemAtPath: path)
-    }
-}
-
 private final class BackgroundTaskToken: @unchecked Sendable {
     private let lock = NSLock()
     private var id: UIBackgroundTaskIdentifier = .invalid
@@ -111,7 +48,6 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
 
     var client: ObscuraClient? { manager.currentClient() }
     private(set) var appInForeground = true
-    let logger = BridgeLogger()
     /// This device's name on the account, shown in device lists and on the primary when linking.
     let deviceName = UIDevice.current.model
     private let storage = KeychainSession()
@@ -144,10 +80,10 @@ final class ObscuraSession: ClientEventListener, SessionManagerListener {
                 attachmentCacheDir: Self.attachmentCacheDir?.path,
                 pushPlatform: .apns
             ),
-            storageHost: IosAccountStorageHost(),
+            storageHost: AccountStorage(sweepsStoredAccounts: true),
             sessionStorage: storage,
             transport: transport,
-            logger: logger,
+            logger: CoreLogger(tag: "ObscuraCore"),
             eventListener: self,
             managerListener: self,
             initialForeground: appInForeground

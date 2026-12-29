@@ -198,7 +198,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
         return client ?: fallback
     }
 
-    suspend fun destroyClient(@Suppress("UNUSED_PARAMETER") notifySink: Boolean = true) {
+    suspend fun destroyClient() {
         manager.discardClient()
     }
 

@@ -19,7 +19,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { MediaType } from '../domain/viewer';
+import type { MediaType } from '../domain/media';
 import { useCameraActive } from '../navigation/CameraActiveContext';
 import { prewarmAudio } from '../state/media';
 import { clamp, touchDist } from '../utils/gesture';
