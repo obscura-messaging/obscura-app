@@ -1,6 +1,7 @@
+use std::mem;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -67,9 +68,23 @@ struct LiveClient {
     client: Arc<ObscuraClient>,
 }
 
+enum ClientState {
+    Closed,
+    /// An authenticated client was shut down for iOS suspension; the UI still shows it signed in.
+    Suspended,
+    Live(LiveClient),
+}
+
 struct RestoreHandle {
     cancel: CancellationToken,
     done_rx: watch::Receiver<bool>,
+}
+
+impl RestoreHandle {
+    async fn cancel_and_wait(mut self) {
+        self.cancel.cancel();
+        let _ = self.done_rx.wait_for(|&done| done).await;
+    }
 }
 
 struct RestoreDoneGuard(watch::Sender<bool>);
@@ -90,40 +105,48 @@ struct SessionManagerInner {
     manager_listener: Option<Arc<dyn SessionManagerListener>>,
     clock: Clock,
     lifecycle_mutex: AsyncMutex<()>,
-    live: Mutex<Option<LiveClient>>,
+    /// Replaced only while `lifecycle_mutex` is held.
+    state: Mutex<ClientState>,
+    /// Written only under the `state` lock, so that a client being installed cannot miss a change.
     app_in_foreground: AtomicBool,
-    suspended_authenticated: AtomicBool,
     restore_handle: Mutex<Option<RestoreHandle>>,
 }
 
 impl SessionManagerInner {
-    fn current_client(&self) -> Option<Arc<ObscuraClient>> {
-        self.live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|entry| Arc::clone(&entry.client))
+    fn state(&self) -> MutexGuard<'_, ClientState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn live_entry(&self) -> Option<LiveClient> {
-        self.live.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        match &*self.state() {
+            ClientState::Live(entry) => Some(entry.clone()),
+            ClientState::Closed | ClientState::Suspended => None,
+        }
     }
 
-    fn take_live(&self) -> Option<LiveClient> {
-        self.live.lock().unwrap_or_else(|p| p.into_inner()).take()
+    fn current_client(&self) -> Option<Arc<ObscuraClient>> {
+        self.live_entry().map(|entry| entry.client)
     }
 
-    fn install_live(&self, username: String, client: Arc<ObscuraClient>) {
-        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-        let foreground = self.app_in_foreground.load(Ordering::SeqCst);
-        forward_presence(&client, foreground);
-        *live = Some(LiveClient { username, client });
+    /// Returns the previous state.
+    fn replace_state(&self, next: ClientState) -> ClientState {
+        mem::replace(&mut *self.state(), next)
+    }
+
+    /// Returns the previous state.
+    fn install_live(&self, username: String, client: Arc<ObscuraClient>) -> ClientState {
+        let mut state = self.state();
+        forward_presence(&client, self.app_in_foreground.load(Ordering::SeqCst));
+        mem::replace(
+            &mut *state,
+            ClientState::Live(LiveClient { username, client }),
+        )
     }
 
     fn set_foreground(&self, foreground: bool) {
-        let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        let state = self.state();
         self.app_in_foreground.store(foreground, Ordering::SeqCst);
-        if let Some(ref entry) = *live {
+        if let ClientState::Live(entry) = &*state {
             forward_presence(&entry.client, foreground);
         }
     }
@@ -131,12 +154,6 @@ impl SessionManagerInner {
     fn notify_client_replaced(&self, client: Option<Arc<ObscuraClient>>) {
         if let Some(ref listener) = self.manager_listener {
             listener.on_client_replaced(client);
-        }
-    }
-
-    fn notify_if_suspended_restore_failed(&self) {
-        if self.suspended_authenticated.swap(false, Ordering::SeqCst) {
-            self.notify_client_replaced(None);
         }
     }
 
@@ -197,10 +214,9 @@ impl SessionManagerInner {
         &self,
         username: &str,
     ) -> Result<Arc<ObscuraClient>, ObscuraError> {
-        let previous = self.take_live();
-        let had_previous = previous.is_some();
-        let was_suspended = self.suspended_authenticated.swap(false, Ordering::SeqCst);
-        if let Some(prev) = previous {
+        let previous = self.replace_state(ClientState::Closed);
+        let ui_has_client = !matches!(previous, ClientState::Closed);
+        if let ClientState::Live(prev) = previous {
             let logout_res = prev.client.logout().await;
             prev.client.shutdown().await;
             if let Err(e) = logout_res {
@@ -212,7 +228,7 @@ impl SessionManagerInner {
         let next = match self.open_account_client(&storage_name) {
             Ok(client) => client,
             Err(e) => {
-                if had_previous || was_suspended {
+                if ui_has_client {
                     self.notify_client_replaced(None);
                 }
                 return Err(e);
@@ -223,73 +239,55 @@ impl SessionManagerInner {
         Ok(next)
     }
 
-    async fn restore_locked(
-        &self,
-        cancel: Option<&CancellationToken>,
-    ) -> Option<Arc<ObscuraClient>> {
-        if cancel.is_some_and(CancellationToken::is_cancelled) {
+    /// Opens the client of the persisted session, or logs why there is none to restore.
+    fn open_saved_client(&self) -> Option<(String, Arc<ObscuraClient>)> {
+        let opened = self.session_storage.load().and_then(|saved| {
+            let Some(saved) = saved else { return Ok(None) };
+            validate_username(&saved.username)?;
+            let storage_name = saved.username.to_lowercase();
+            let client = self.open_account_client(&storage_name)?;
+            Ok(Some((storage_name, client)))
+        });
+        opened.unwrap_or_else(|e| {
+            self.logger.log(format!("Session restore failed: {e}"));
+            None
+        })
+    }
+
+    async fn restore_locked(&self, cancel: &CancellationToken) -> Option<Arc<ObscuraClient>> {
+        if cancel.is_cancelled() {
             return None;
         }
         if let Some(existing) = self.current_client() {
-            self.suspended_authenticated.store(false, Ordering::SeqCst);
             return Some(existing);
         }
-        let saved = match self.session_storage.load() {
-            Ok(Some(saved)) => saved,
-            Ok(None) => {
-                self.notify_if_suspended_restore_failed();
-                return None;
+        let Some((storage_name, opened)) = self.open_saved_client() else {
+            if let ClientState::Suspended = self.replace_state(ClientState::Closed) {
+                self.notify_client_replaced(None);
             }
-            Err(e) => {
-                self.logger.log(format!("Session restore failed: {e}"));
-                self.notify_if_suspended_restore_failed();
-                return None;
-            }
-        };
-        if let Err(e) = validate_username(&saved.username) {
-            self.logger
-                .log(format!("Session restore failed: invalid username: {e}"));
-            self.notify_if_suspended_restore_failed();
             return None;
-        }
-        let storage_name = saved.username.to_lowercase();
-        let opened = match self.open_account_client(&storage_name) {
-            Ok(client) => client,
-            Err(e) => {
-                self.logger.log(format!("Session restore failed: {e}"));
-                self.notify_if_suspended_restore_failed();
-                return None;
-            }
         };
-        if cancel.is_some_and(CancellationToken::is_cancelled) {
+        if cancel.is_cancelled() {
             opened.shutdown().await;
             return None;
         }
-        self.install_live(storage_name, Arc::clone(&opened));
-
-        let restored = if let Some(token) = cancel {
-            tokio::select! {
-                biased;
-                _ = token.cancelled() => {
-                    self.take_live();
-                    opened.shutdown().await;
-                    return None;
-                }
-                res = opened.restore_persisted_session() => res,
+        let before = self.install_live(storage_name, Arc::clone(&opened));
+        let restored = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            restored = opened.restore_persisted_session() => {
+                (!cancel.is_cancelled()).then_some(restored)
             }
-        } else {
-            opened.restore_persisted_session().await
         };
-
-        if cancel.is_some_and(CancellationToken::is_cancelled) {
-            self.take_live();
+        let Some(restored) = restored else {
+            // The UI was told nothing, so a suspended client still counts as suspended.
+            self.replace_state(before);
             opened.shutdown().await;
             return None;
-        }
+        };
         if !restored {
             self.logger.log("No usable stored session".to_owned());
         }
-        self.suspended_authenticated.store(false, Ordering::SeqCst);
         self.notify_client_replaced(Some(Arc::clone(&opened)));
         Some(opened)
     }
@@ -326,9 +324,8 @@ impl SessionManagerInner {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
-        if let Some(mut handle) = handle {
-            handle.cancel.cancel();
-            let _ = handle.done_rx.wait_for(|&done| done).await;
+        if let Some(handle) = handle {
+            handle.cancel_and_wait().await;
         }
     }
 }
@@ -400,7 +397,7 @@ impl SessionManager {
         crate::runtime::spawn(async move {
             let done = RestoreDoneGuard(done_tx);
             let _guard = inner.lifecycle_mutex.lock().await;
-            let _ = inner.restore_locked(Some(&cancel)).await;
+            let _ = inner.restore_locked(&cancel).await;
             drop(done);
             inner.sweep_closed_accounts_locked(&cancel).await;
         });
@@ -466,10 +463,7 @@ impl SessionManager {
     pub async fn discard_client(&self) {
         self.inner.cancel_and_wait_restore().await;
         let _guard = self.inner.lifecycle_mutex.lock().await;
-        self.inner
-            .suspended_authenticated
-            .store(false, Ordering::SeqCst);
-        if let Some(prev) = self.inner.take_live() {
+        if let ClientState::Live(prev) = self.inner.replace_state(ClientState::Closed) {
             prev.client.shutdown().await;
         }
         self.inner.notify_client_replaced(None);
@@ -495,9 +489,8 @@ impl SessionManager {
             }
             slot.take()
         };
-        if let Some(mut handle) = handle {
-            handle.cancel.cancel();
-            let _ = handle.done_rx.wait_for(|&done| done).await;
+        if let Some(handle) = handle {
+            handle.cancel_and_wait().await;
         }
         if let Some(client) = self.inner.current_client() {
             client.wait_for_delivery(SUSPEND_DELIVERY_GRACE).await;
@@ -506,20 +499,18 @@ impl SessionManager {
         if self.inner.app_in_foreground.load(Ordering::Acquire) {
             return;
         }
-        if let Some(prev) = self.inner.take_live() {
-            let auth_state = prev.client.auth_state();
-            prev.client.sweep_expired().await;
-            prev.client.shutdown().await;
-            match auth_state {
-                AuthState::Authenticated => {
-                    self.inner
-                        .suspended_authenticated
-                        .store(true, Ordering::SeqCst);
-                }
-                AuthState::LoggedOut => {
-                    self.inner.notify_client_replaced(None);
-                }
+        let Some(prev) = self.inner.live_entry() else {
+            return;
+        };
+        self.inner.replace_state(ClientState::Closed);
+        let auth_state = prev.client.auth_state();
+        prev.client.sweep_expired().await;
+        prev.client.shutdown().await;
+        match auth_state {
+            AuthState::Authenticated => {
+                self.inner.replace_state(ClientState::Suspended);
             }
+            AuthState::LoggedOut => self.inner.notify_client_replaced(None),
         }
     }
 
@@ -529,11 +520,7 @@ impl SessionManager {
         self.wait_for_restore().await;
         let client = {
             let _guard = self.inner.lifecycle_mutex.lock().await;
-            if let Some(existing) = self.inner.current_client() {
-                Some(existing)
-            } else {
-                self.inner.restore_locked(None).await
-            }
+            self.inner.restore_locked(&CancellationToken::new()).await
         }?;
         Some(client.drain_for_push(budget_ms).await)
     }
@@ -573,9 +560,8 @@ impl SessionManager {
                 manager_listener,
                 clock,
                 lifecycle_mutex: AsyncMutex::new(()),
-                live: Mutex::new(None),
+                state: Mutex::new(ClientState::Closed),
                 app_in_foreground: AtomicBool::new(initial_foreground),
-                suspended_authenticated: AtomicBool::new(false),
                 restore_handle: Mutex::new(None),
             }),
         })
@@ -633,6 +619,7 @@ mod tests {
     struct MemorySessionStorage {
         session: Mutex<Option<PersistedSession>>,
         clear_count: AtomicUsize,
+        fail_clear: AtomicBool,
     }
 
     impl MemorySessionStorage {
@@ -640,6 +627,7 @@ mod tests {
             Arc::new(Self {
                 session: Mutex::new(initial),
                 clear_count: AtomicUsize::new(0),
+                fail_clear: AtomicBool::new(false),
             })
         }
     }
@@ -656,6 +644,9 @@ mod tests {
 
         fn clear(&self) -> Result<(), ObscuraError> {
             self.clear_count.fetch_add(1, Ordering::SeqCst);
+            if self.fail_clear.load(Ordering::SeqCst) {
+                return Err(ObscuraError::storage("simulated storage error"));
+            }
             *self.session.lock().unwrap() = None;
             Ok(())
         }
@@ -1572,5 +1563,164 @@ mod tests {
         assert_eq!(fg_client.connection_state(), ConnectionState::Connected);
         assert!(fg_transport.ws_opens.load(Ordering::SeqCst) >= 1);
         fg_mgr.discard_client().await;
+    }
+
+    const NOW_MS: i64 = 1_000_000_000;
+    const SIGNED_IN: Option<AuthState> = Some(AuthState::Authenticated);
+
+    /// A backgrounded manager for alice, whose persisted session is valid.
+    struct Alice {
+        _dir: TempDir,
+        host: Arc<TestStorageHost>,
+        storage: Arc<MemorySessionStorage>,
+        listener: Arc<RecordingListener>,
+        mgr: Arc<SessionManager>,
+    }
+
+    impl Alice {
+        async fn new(transport: Arc<dyn Transport>) -> Self {
+            let dir = TempDir::new().unwrap();
+            let host = TestStorageHost::new(dir.path().to_path_buf());
+            let key = vec![0x42; 32];
+            host.set_key("alice", key.clone());
+            let session = sample_session("alice", NOW_MS / 1000 + 3_600);
+            seed_local_device(
+                &host.db_path_for("alice"),
+                &key,
+                &session.user_id,
+                &session.device_id,
+            )
+            .await;
+            let storage = MemorySessionStorage::new(Some(session));
+            let listener = RecordingListener::new();
+            let mgr = make_manager(
+                &dir,
+                Arc::clone(&host),
+                Arc::clone(&storage),
+                transport,
+                Arc::clone(&listener),
+                NOW_MS,
+            );
+            Self {
+                _dir: dir,
+                host,
+                storage,
+                listener,
+                mgr,
+            }
+        }
+
+        async fn suspended(transport: Arc<dyn Transport>) -> Self {
+            let alice = Self::new(transport).await;
+            alice.restore().await;
+            alice.mgr.suspend_client().await;
+            assert!(alice.mgr.current_client().is_none());
+            assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN]);
+            alice
+        }
+
+        async fn restore(&self) {
+            self.mgr.start_restore();
+            self.mgr.wait_for_restore().await;
+        }
+
+        /// Needs a blocking transport, as the restore then waits for a token refresh.
+        async fn start_stuck_restore(&self) {
+            self.storage
+                .save(sample_session("alice", NOW_MS / 1000 - 60))
+                .unwrap();
+            self.mgr.start_restore();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while self.mgr.current_client().is_none() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("restore should open the client");
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_restore_leaves_no_client_and_does_not_forget_a_suspend() {
+        let alice = Alice::new(MockTransport::blocking().0).await;
+        alice.start_stuck_restore().await;
+        alice.mgr.suspend_client().await;
+        assert!(alice.mgr.current_client().is_none());
+        alice.storage.clear().unwrap();
+        alice.restore().await;
+        assert_eq!(alice.listener.snapshot(), vec![]);
+
+        let alice = Alice::suspended(MockTransport::blocking().0).await;
+        alice.start_stuck_restore().await;
+        alice.mgr.suspend_client().await;
+        assert!(alice.mgr.current_client().is_none());
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN]);
+        alice.storage.clear().unwrap();
+        alice.restore().await;
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN, None]);
+    }
+
+    #[tokio::test]
+    async fn discard_during_a_restore_notifies_none_once() {
+        let alice = Alice::suspended(MockTransport::blocking().0).await;
+        alice.start_stuck_restore().await;
+        alice.mgr.discard_client().await;
+        assert!(alice.mgr.current_client().is_none());
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN, None]);
+
+        alice.storage.clear().unwrap();
+        alice.restore().await;
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN, None]);
+    }
+
+    #[tokio::test]
+    async fn restore_that_cannot_reopen_a_suspended_client_notifies_none_once() {
+        let alice = Alice::suspended(MockTransport::new()).await;
+        // Suspending again changes nothing.
+        alice.mgr.suspend_client().await;
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN]);
+
+        alice
+            .host
+            .fail_key_storage_error
+            .store(true, Ordering::SeqCst);
+        alice.restore().await;
+        assert!(alice.mgr.current_client().is_none());
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN, None]);
+        alice.restore().await;
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN, None]);
+    }
+
+    #[tokio::test]
+    async fn push_after_a_suspend_notifies_none_when_the_session_is_gone() {
+        let alice = Alice::suspended(MockTransport::new()).await;
+        alice.storage.clear().unwrap();
+        assert_eq!(alice.mgr.drain_for_push(50).await, None);
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN, None]);
+    }
+
+    #[tokio::test]
+    async fn failed_replace_notifies_none_only_if_there_was_a_client() {
+        let alice = Alice::new(MockTransport::new()).await;
+        alice.restore().await;
+        alice
+            .host
+            .fail_key_storage_error
+            .store(true, Ordering::SeqCst);
+        for _ in 0..2 {
+            assert!(alice.mgr.replace_client("bob".to_owned()).await.is_err());
+            assert!(alice.mgr.current_client().is_none());
+            assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN, None]);
+        }
+    }
+
+    #[tokio::test]
+    async fn replace_whose_logout_fails_closes_the_client_and_notifies_none() {
+        let alice = Alice::new(MockTransport::new()).await;
+        alice.restore().await;
+        alice.storage.fail_clear.store(true, Ordering::SeqCst);
+        assert!(alice.mgr.replace_client("bob".to_owned()).await.is_err());
+        assert!(alice.mgr.current_client().is_none());
+        assert_eq!(alice.listener.snapshot(), vec![SIGNED_IN, None]);
     }
 }
