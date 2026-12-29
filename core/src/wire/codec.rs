@@ -1,28 +1,5 @@
 use crate::proto::client::client_message::Payload;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PayloadDisposition {
-    Content,
-    Friendship,
-    Ephemeral,
-}
-
-pub fn payload_disposition(payload: Option<&Payload>) -> PayloadDisposition {
-    match payload {
-        Some(
-            Payload::DirectMessage(_)
-            | Payload::Pix(_)
-            | Payload::SeenReceipt(_)
-            | Payload::Story(_)
-            | Payload::Profile(_),
-        ) => PayloadDisposition::Content,
-        Some(Payload::FriendRequest(_) | Payload::FriendAccept(_) | Payload::FriendListSync(_)) => {
-            PayloadDisposition::Friendship
-        }
-        Some(Payload::TypingSignal(_)) | None => PayloadDisposition::Ephemeral,
-    }
-}
-
 /// Whether a message raises a push on the recipient's devices. The rest arrive over the socket or
 /// wait for the next connection.
 pub fn alerts(payload: Option<&Payload>) -> bool {
