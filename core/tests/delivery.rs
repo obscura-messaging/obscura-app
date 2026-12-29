@@ -55,42 +55,33 @@ struct Cast {
     bob: ClientHarness,
 }
 
-async fn run(op: Op, alice: &ClientHarness, bob_uid: String, bob_code: String, photo: String) {
+async fn run(
+    op: Op,
+    alice: &ClientHarness,
+    bob_uid: String,
+    bob_code: String,
+) -> Result<(), ObscuraError> {
     let client = &alice.client;
-    let capture = async |peers: Vec<String>, to_story: bool| {
-        client
-            .send_capture(
-                photo.clone(),
-                MediaType::Photo,
-                String::new(),
-                None,
-                5,
-                peers,
-                to_story,
-            )
-            .await
-            .map(|_| ())
-    };
-    let _ = match op {
+    match op {
         Op::Message => client
             .send_message(bob_uid, "hi".to_owned())
             .await
             .map(|_| ()),
-        Op::Pix => capture(vec![bob_uid], false).await,
-        Op::Story => capture(vec![], true).await,
+        Op::Pix => capture(alice, vec![bob_uid], false).await,
+        Op::Story => capture(alice, vec![], true).await,
         Op::Profile => {
             client
                 .update_profile("Alice".to_owned(), "bio".to_owned())
                 .await
         }
         Op::Seen => {
-            let id = client.get_messages().await.unwrap()[0].id.clone();
+            let id = client.get_messages().await?[0].id.clone();
             client.mark_seen(id).await
         }
         Op::Request => client.add_friend_by_code(bob_code).await,
         Op::Accept => client.accept_friend(bob_uid).await,
         Op::Remove => client.remove_friend(bob_uid).await,
-    };
+    }
 }
 
 async fn agrees(op: Op, cast: &Cast, alice_uid: &str, bob_uid: &str) -> bool {
@@ -151,8 +142,6 @@ async fn converges(op: Op, fault: Fault) -> bool {
     let server = FakeServerTransport::default();
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
-    let photo = path("photo.jpg");
-    std::fs::write(&photo, JPEG).unwrap();
 
     let storage = Arc::new(MemorySessionStorage::default());
     let open_alice = || {
@@ -202,11 +191,11 @@ async fn converges(op: Op, fault: Fault) -> bool {
 
     alice.net.set_fault(fault);
     let bob_code = bob.client.friend_code().unwrap();
-    let interrupted = async {
-        run(op, &alice, bob_uid.clone(), bob_code, photo).await;
-        eventually(async || alice.net.submissions() > 0).await
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(1), interrupted).await;
+    run(op, &alice, bob_uid.clone(), bob_code).await.unwrap();
+    assert!(
+        eventually(async || alice.net.fault_hits() > 0).await,
+        "{fault:?} never hit {op:?}"
+    );
     alice.client.shutdown().await;
     drop(alice);
 

@@ -215,6 +215,7 @@ pub enum Fault {
 #[derive(Default)]
 pub struct Link {
     fault: Mutex<Fault>,
+    fault_hits: AtomicUsize,
     requests: AtomicUsize,
     submissions: AtomicUsize,
 }
@@ -262,7 +263,17 @@ impl FakeServerTransport {
 
     pub fn set_fault(&self, fault: Fault) {
         *self.link.fault.lock().unwrap() = fault;
+        self.link.fault_hits.store(0, Ordering::SeqCst);
         self.link.submissions.store(0, Ordering::SeqCst);
+    }
+
+    /// How often the current fault has taken effect.
+    pub fn fault_hits(&self) -> usize {
+        self.link.fault_hits.load(Ordering::SeqCst)
+    }
+
+    fn hit(&self) {
+        self.link.fault_hits.fetch_add(1, Ordering::SeqCst);
     }
 
     fn fault(&self) -> Fault {
@@ -270,6 +281,9 @@ impl FakeServerTransport {
     }
 
     async fn hang_while(&self, fault: Fault) {
+        if self.fault() == fault {
+            self.hit();
+        }
         while self.fault() == fault {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -372,6 +386,7 @@ impl Transport for FakeServerTransport {
         }
         let fault = self.fault();
         if fault == Fault::Offline && path != "/v1/attachments" {
+            self.hit();
             return Err(ObscuraError::connection("offline"));
         }
         if is_submission {
@@ -769,6 +784,7 @@ impl Transport for FakeServerTransport {
                         let refused = fault == Fault::RefuseOwnDevices && rec_uid == sender_user_id;
                         if targeted != current_devs || refused {
                             if refused {
+                                self.hit();
                                 targeted.clear();
                             }
                             let mut missing: Vec<Vec<u8>> = current_devs
@@ -875,6 +891,7 @@ impl Transport for FakeServerTransport {
             self.hang_while(Fault::HangAfterServer).await;
         }
         if is_submission && fault == Fault::LoseResponse {
+            self.hit();
             return Err(ObscuraError::connection("response lost"));
         }
         Ok(response)

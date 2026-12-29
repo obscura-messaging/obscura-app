@@ -8,6 +8,7 @@ use libsignal_protocol::{
 };
 use obscura_core::crypto::{attachment, prekeys};
 use obscura_core::error::ObscuraError;
+use obscura_core::proto::client::{ClientMessage, client_message::Payload};
 use obscura_core::store::signal_store::{
     ARCHIVE_AGE_MS, MIN_ONE_TIME_KEPT, STALE_ONE_TIME_AGE_MS, SignalStore, address_for,
 };
@@ -15,6 +16,7 @@ use obscura_core::store::{
     DbHandle, PostCommitEffect, content_store, device_store,
     friend_store::{self, FriendList},
     history_sync, identity_store,
+    outbox::{self, Owed},
 };
 use obscura_core::types::{
     ConversationItem, EntryModel, Friend, FriendIdentity, FriendStatus, IdentityVerification,
@@ -620,4 +622,150 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
     .unwrap();
 
     db.shutdown().await;
+}
+
+fn direct_message(id: &str) -> ClientMessage {
+    ConversationItem::message(
+        id.to_owned(),
+        "bob".to_owned(),
+        "alice".to_owned(),
+        1_000,
+        "hi".to_owned(),
+        None,
+    )
+    .to_client_message(None)
+}
+
+fn profile(display_name: &str) -> ClientMessage {
+    ProfileItem {
+        user_id: "alice".to_owned(),
+        author_device_id: "phone".to_owned(),
+        updated_at: 1_000,
+        display_name: display_name.to_owned(),
+        bio: String::new(),
+    }
+    .to_client_message()
+}
+
+async fn owe(db: &DbHandle, recipients: &[&str], message: &ClientMessage, expires_at: i64) {
+    let recipients: Vec<String> = recipients.iter().map(|r| (*r).to_owned()).collect();
+    let message = message.clone();
+    db.write_tx(move |ctx| outbox::enqueue(ctx, &recipients, &message, expires_at))
+        .await
+        .unwrap();
+}
+
+async fn owed(db: &DbHandle, now: i64) -> Vec<Owed> {
+    db.read(move |conn| {
+        let (mut all, mut cursor) = (Vec::new(), 0);
+        while let Some(owed) = outbox::next(conn, cursor, now)? {
+            cursor = owed.recipients.last().unwrap().0;
+            all.push(owed);
+        }
+        Ok(all)
+    })
+    .await
+    .unwrap()
+}
+
+fn recipients(owed: &Owed) -> Vec<&str> {
+    owed.recipients.iter().map(|(_, r)| r.as_str()).collect()
+}
+
+#[tokio::test]
+async fn outbox_groups_recipients_and_drops_what_expired() {
+    let db = DbHandle::open(None, &[], None).unwrap();
+    owe(&db, &["bob", "alice"], &direct_message("dm_1"), 100).await;
+    owe(&db, &["bob", "carol"], &profile("Alice"), 200).await;
+
+    let all = owed(&db, 0).await;
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].message, direct_message("dm_1"));
+    assert_eq!(recipients(&all[0]), ["bob", "alice"]);
+    assert_eq!(recipients(&all[1]), ["bob", "carol"]);
+
+    assert_eq!(owed(&db, 100).await, all[1..]);
+    let removed = db
+        .write_tx(|ctx| outbox::remove_expired(ctx.conn, 100))
+        .await
+        .unwrap();
+    assert_eq!(removed, 2);
+    assert_eq!(owed(&db, 0).await, all[1..]);
+}
+
+#[tokio::test]
+async fn outbox_settles_the_row_sent_and_not_the_one_that_replaced_it() {
+    let db = DbHandle::open(None, &[], None).unwrap();
+    owe(&db, &["bob"], &profile("Old"), 100).await;
+    let sent = owed(&db, 0).await[0].recipients[0].0;
+    owe(&db, &["bob"], &profile("New"), 100).await;
+
+    db.write_tx(move |ctx| outbox::settle(ctx, &[sent]))
+        .await
+        .unwrap();
+
+    let left = owed(&db, 0).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].message, profile("New"));
+}
+
+#[tokio::test]
+async fn outbox_reports_an_entry_delivered_once_its_last_recipient_settles() {
+    let effects: Arc<Mutex<Vec<PostCommitEffect>>> = Arc::default();
+    let sink = Arc::clone(&effects);
+    let db = DbHandle::open(
+        None,
+        &[],
+        Some(Arc::new(move |effect| sink.lock().unwrap().push(effect))),
+    )
+    .unwrap();
+    let delivered = || {
+        let seen = effects.lock().unwrap();
+        seen.iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    PostCommitEffect::EntryDelivered(EntryModel::DirectMessage)
+                )
+            })
+            .count()
+    };
+    owe(&db, &["bob", "carol"], &direct_message("dm_1"), 100).await;
+    let rows = owed(&db, 0).await[0].recipients.clone();
+
+    let bob = rows[0].0;
+    db.write_tx(move |ctx| outbox::settle(ctx, &[bob]))
+        .await
+        .unwrap();
+    assert_eq!(delivered(), 0);
+
+    db.write_tx(|ctx| outbox::remove_recipient(ctx, "carol"))
+        .await
+        .unwrap();
+    assert_eq!(delivered(), 1);
+    assert!(owed(&db, 0).await.is_empty());
+}
+
+#[tokio::test]
+async fn outbox_keys_cannot_collide_and_typing_is_never_queued() {
+    let db = DbHandle::open(None, &[], None).unwrap();
+    owe(&db, &["bob"], &profile("Alice"), 100).await;
+    owe(&db, &["bob"], &direct_message("profile"), 100).await;
+    assert_eq!(owed(&db, 0).await.len(), 2);
+
+    db.write_tx(|ctx| outbox::remove_entry(ctx.conn, "profile"))
+        .await
+        .unwrap();
+    let left = owed(&db, 0).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].message, profile("Alice"));
+
+    let typing = ClientMessage {
+        timestamp: 0,
+        payload: Some(Payload::TypingSignal(Default::default())),
+    };
+    let refused = db
+        .write_tx(move |ctx| outbox::enqueue(ctx, [&"bob".to_owned()], &typing, 100))
+        .await;
+    assert!(matches!(refused, Err(ObscuraError::InvalidArgument { .. })));
 }
