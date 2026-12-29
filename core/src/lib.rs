@@ -20,6 +20,7 @@ pub mod client;
 pub mod crypto;
 pub mod entry;
 pub mod error;
+mod expiry;
 pub mod lifecycle;
 pub mod media;
 pub mod messaging;

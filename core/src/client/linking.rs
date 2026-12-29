@@ -276,7 +276,8 @@ impl ObscuraClient {
             friends,
         };
 
-        let keys = prekeys::generate_provisioning_keys(identity, (self.clock)()).await?;
+        let now = (self.clock)();
+        let keys = prekeys::generate_provisioning_keys(identity, now).await?;
         self.auth
             .provision_linked(
                 &request.user_id,
@@ -285,7 +286,7 @@ impl ObscuraClient {
                 &request.device_name,
                 keys,
                 &request.session_id,
-                move |ctx| friend_store::replace(ctx, &friend_list),
+                move |ctx| friend_store::replace(ctx, &friend_list, now),
             )
             .await?;
 

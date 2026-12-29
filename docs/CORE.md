@@ -115,13 +115,20 @@ via UniFFI avoids maintaining two parallel protocol, storage, and protobuf stack
   of on a timer, and never holds up other recipients or messages. The user sees
   it as not delivered meanwhile.
 - **Removing a friend is silent:** The other side is not told, as that would
-  announce the removal. Entries still owed to them are marked undelivered.
+  announce the removal. The conversation is erased, because the app offers no way
+  to reach a chat with someone who is not a friend. Sessions with their devices
+  are kept: without one, whatever they still send could be neither read nor
+  acknowledged, and would be redelivered until the server drops it.
 - **Persist before ack:** Acknowledging an envelope deletes the server's copy,
   and decrypting spends the ratchet message key, so a redelivery cannot be read
   again. The decrypt transaction therefore also records the envelope and
   everything it causes, including a reply to a friend request. Effects are
   dispatched before anyone can read the commit, so none is lost if the caller
   is cancelled.
+- **Expiry belongs to the core:** Nothing can be erased while the app is not
+  running, so the core sweeps whenever it is: when a database is opened, on a
+  timer, after a push, before iOS suspends it and at logout. Accounts nobody is
+  signed in to are swept when the app starts, as nothing else would open them.
 - **Retry-safe expiry and WAL truncation:** Keeping an unused attachment's row
   until its cached file is deleted (with `PRAGMA secure_delete = ON`) and
   truncating the WAL last guarantees that an interrupted sweep still purges

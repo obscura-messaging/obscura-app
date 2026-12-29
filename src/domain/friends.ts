@@ -98,7 +98,7 @@ export function removeFriendPrompt(friend: Pick<Friend, 'username' | 'status'>):
     case 'accepted':
       return {
         title: `Remove ${friend.username}?`,
-        body: 'You will no longer be friends with this user.',
+        body: 'This also deletes your chat on your devices.',
         actionLabel: 'Remove',
       };
   }

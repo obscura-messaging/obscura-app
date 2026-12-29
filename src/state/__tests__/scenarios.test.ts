@@ -1,7 +1,6 @@
 import {
   useStore,
   loadSession,
-  sweepAndRefresh,
   applyObscuraEvent,
   addFriend,
   acceptFriend,
@@ -80,8 +79,8 @@ describe('Scenario 1: device relink + friend handshake', () => {
   });
 });
 
-describe('Scenario 2: offline capture -> delivery -> peer seen receipt -> expiry sweep refresh', () => {
-  it('shows an offline capture as sending until delivered, deletes temp files, updates activity on seen receipt, and refreshes slices touched by sweepExpired', async () => {
+describe('Scenario 2: offline capture -> delivery -> peer seen receipt -> expiry', () => {
+  it('shows an offline capture as sending until delivered, deletes temp files, updates activity on seen receipt, and drops what the core erased', async () => {
     bridge.__setFriends([BOB]);
     await loadSession();
 
@@ -152,10 +151,9 @@ describe('Scenario 2: offline capture -> delivery -> peer seen receipt -> expiry
     );
     expect(activityPreview(bobActivity, ALICE)).toEqual({ text: 'Pix opened', highlight: false });
 
-    // 4. Native sweep erases the expired pix and reports 'pix' as touched; sweepAndRefresh reloads the slice.
+    // 4. The core erases the expired pix.
     bridge.messages = [];
-    bridge.__setSweepResult(['pix']);
-    await sweepAndRefresh();
+    await applyObscuraEvent({ type: 'contentErased', kind: 'pix' });
 
     expect(useStore.getState().messages).toEqual([]);
   });

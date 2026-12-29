@@ -10,6 +10,7 @@ use rusqlite::{Connection, ErrorCode, Row};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::ObscuraError;
+use crate::lifecycle::GenericNotice;
 use crate::store::outbox::Lane;
 use crate::types::{ContentKind, EXPIRE_AFTER_VIEW_MS, MAX_EPHEMERAL_AGE_MS, STORY_MAX_AGE_MS};
 
@@ -89,7 +90,10 @@ pub enum PostCommitEffect {
     ContentReceived(ContentKind),
     /// What became of an entry this device sent changed.
     DeliveryChanged(ContentKind),
+    ContentErased(ContentKind),
     DeliveryOwed(Lane),
+    /// Worth telling the user while the app is in the background.
+    Notice(GenericNotice),
 }
 
 /// Runs on the database thread, so it must neither block nor call into the platform.
@@ -281,8 +285,16 @@ impl DbHandle {
             .map_err(|_| ObscuraError::storage("Database actor dropped write response"))?
     }
 
-    pub async fn truncate_wal(&self) -> Result<(), ObscuraError> {
-        self.raw(|conn| truncate_wal_on_conn(conn)).await
+    /// Returns free pages to the file system, and leaves nothing in the WAL.
+    pub async fn compact(&self) -> Result<(), ObscuraError> {
+        self.raw(|conn| {
+            // Frees one page per row.
+            let mut vacuum = conn.prepare("PRAGMA incremental_vacuum")?;
+            let mut pages = vacuum.query([])?;
+            while pages.next()?.is_some() {}
+            truncate_wal_on_conn(conn)
+        })
+        .await
     }
 
     pub async fn wipe_all(&self) -> Result<(), ObscuraError> {
@@ -309,7 +321,7 @@ impl DbHandle {
             Ok(())
         })
         .await?;
-        self.truncate_wal().await
+        self.compact().await
     }
 
     pub fn signal_shutdown(&self) {
@@ -420,8 +432,10 @@ fn init_connection(path: Option<&str>, key: &[u8]) -> Result<Connection, Obscura
                 });
             }
 
+            // auto_vacuum only takes effect ahead of the first write, which journal_mode makes.
             conn.execute_batch(&format!(
-                "PRAGMA journal_mode = WAL;
+                "PRAGMA auto_vacuum = INCREMENTAL;
+                 PRAGMA journal_mode = WAL;
                  PRAGMA synchronous = FULL;
                  PRAGMA secure_delete = ON;
                  PRAGMA foreign_keys = ON;

@@ -102,6 +102,7 @@ impl ObscuraClient {
                 }
             }
         };
+        self.sweep_expired().await;
         PushDrainOutcome {
             processed,
             notice: hold.finish(),
@@ -261,6 +262,7 @@ impl ObscuraClient {
             self.prekey_sync.interrupt().await;
             let _ = self.session_task_mutex.lock().await;
             self.typing.clear();
+            self.sweep_expired().await;
         }
         let previous = end_res?;
         if revoke && let Some(ref prev) = previous {

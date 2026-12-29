@@ -10,7 +10,6 @@ import type {
   CaptureRequest,
   ConnectionState,
   DeviceInfo,
-  ContentKind,
   Friend,
   LaunchIntent,
   LoginScenario,
@@ -61,7 +60,6 @@ export class FakeObscuraBridge implements ObscuraBridge {
   private deferred = new Map<string, Promise<void>>();
   private loginQueue: LoginScenario[] = [];
   private unreachable = new Set<string>();
-  private sweepResult: ContentKind[] = ['directMessage', 'pix', 'story'];
   private linkCode: string | null = null;
   private linkWait: { resolve: () => void; reject: (e: Error) => void } | null = null;
   private seq = 1_700_000_000_000;
@@ -116,10 +114,6 @@ export class FakeObscuraBridge implements ObscuraBridge {
   getProfiles(): Promise<ProfileItem[]> {
     return this.step('getProfiles', () => [...this.profiles]);
   }
-  sweepExpired(): Promise<ContentKind[]> {
-    return this.step('sweepExpired', () => [...this.sweepResult]);
-  }
-
   sendMessage(peerUserId: string, content: string): Promise<string> {
     return this.step('sendMessage', () => {
       if (!this.friends.some(f => f.userId === peerUserId && isAccepted(f))) {
@@ -539,10 +533,6 @@ export class FakeObscuraBridge implements ObscuraBridge {
       this.__emit({ type: 'deliveryChanged', kind: 'story' });
     }
   }
-  __setSweepResult(kinds: ContentKind[]): void {
-    this.sweepResult = kinds;
-  }
-
   __deliverMessage(input: Partial<RawDirectMessageItem> = {}): RawDirectMessageItem {
     const sentAt = input.sentAt ?? ++this.seq;
     const authorUserId = input.authorUserId ?? input.peerUserId ?? 'user_peer';
@@ -724,7 +714,6 @@ export class FakeObscuraBridge implements ObscuraBridge {
     this.deferred.clear();
     this.unreachable.clear();
     this.loginQueue = [];
-    this.sweepResult = ['directMessage', 'pix', 'story'];
     this.debugLog = [];
     this.deletedFiles = [];
     this.pushToken = null;

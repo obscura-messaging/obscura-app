@@ -4,7 +4,7 @@ use crate::crypto::safety_number;
 use crate::error::ObscuraError;
 use crate::store::outbox::{self, Fact};
 use crate::store::signal_store::SignalStore;
-use crate::store::{DbContext, PostCommitEffect, device_store, friend_store, identity_store};
+use crate::store::{DbContext, PostCommitEffect, friend_store, identity_store};
 use crate::types::FriendStatus;
 
 use super::ObscuraClient;
@@ -27,12 +27,12 @@ impl ObscuraClient {
 
     pub(super) async fn remove_friend_impl(&self, user_id: String) -> Result<(), ObscuraError> {
         self.require_primary().await?;
+        let now = (self.clock)();
         self.db
-            .write_tx(move |ctx| {
-                friend_store::remove(ctx, &user_id)?;
-                device_store::remove_by_user(ctx.conn, &user_id)
-            })
-            .await
+            .write_tx(move |ctx| friend_store::remove(ctx, &user_id, now))
+            .await?;
+        self.sweep_expired().await;
+        Ok(())
     }
 
     pub(super) async fn safety_number_impl(&self, user_id: String) -> Result<String, ObscuraError> {

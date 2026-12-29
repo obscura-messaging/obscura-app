@@ -1,12 +1,12 @@
 use std::sync::LazyLock;
 
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use crate::entry::{Entry, EntryBody, EntryKind, StoredEntry};
 use crate::error::ObscuraError;
 use crate::store::outbox::{self, DELIVERY_STATUS};
-use crate::store::parsed;
+use crate::store::{DbContext, PostCommitEffect, parsed};
 use crate::types::{
     ContentKind, ConversationItem, DeliveryStatus, MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem,
     StoredAttachment, StoryItem,
@@ -20,14 +20,6 @@ static SELECT_ENTRY: LazyLock<String> = LazyLock::new(|| {
 });
 
 const UNUSED_ATTACHMENT: &str = "NOT EXISTS (SELECT 1 FROM entries WHERE attachment_id = a.id)";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SweepOutcome {
-    /// No entry uses these any more. Each stays known until its cached file is gone.
-    pub unused_attachments: Vec<String>,
-    pub touched_kinds: Vec<ContentKind>,
-    pub should_checkpoint: bool,
-}
 
 pub fn contains_envelope(conn: &Connection, envelope_id: &str) -> Result<bool, ObscuraError> {
     conn.query_row(
@@ -318,47 +310,76 @@ pub fn get_profiles(conn: &Connection) -> Result<Vec<ProfileItem>, ObscuraError>
         .map_err(ObscuraError::from)
 }
 
-pub fn sweep_expired_in_tx(conn: &Connection, now: i64) -> Result<SweepOutcome, ObscuraError> {
-    conn.execute(
-        "INSERT INTO erased_entries (author_user_id, wire_id, erased_at)
-         SELECT author_user_id, wire_id, ?1 FROM entries WHERE expires_at <= ?1",
-        params![now],
-    )?;
-    let erased: Vec<EntryKind> = conn
-        .prepare("DELETE FROM entries WHERE expires_at <= ?1 RETURNING kind")?
-        .query_map(params![now], |r| parsed(r, "kind", EntryKind::parse))?
-        .collect::<Result<_, _>>()?;
-    let receipts_expired = outbox::remove_expired_receipts(conn, now)?;
+/// Erases what has expired and returns the attachments no entry uses any more. Each stays known
+/// until its cached file is gone.
+pub fn sweep_expired_in_tx(ctx: &DbContext<'_>, now: i64) -> Result<Vec<String>, ObscuraError> {
+    erase_entries(ctx, now, "expires_at <= ?1", params![now])?;
+    outbox::remove_expired_receipts(ctx.conn, now)?;
 
     let retained_since = now - MAX_EPHEMERAL_AGE_MS;
-    let tombstones_dropped = conn.execute(
+    ctx.conn.execute(
         "DELETE FROM erased_entries WHERE erased_at <= ?1",
         params![retained_since],
     )?;
-    conn.execute(
+    ctx.conn.execute(
         "DELETE FROM processed_envelopes WHERE received_at <= ?1",
         params![retained_since],
     )?;
 
-    let unused_attachments: Vec<String> = conn
+    ctx.conn
         .prepare(&format!(
             "SELECT id FROM attachments a WHERE {UNUSED_ATTACHMENT} ORDER BY id"
         ))?
         .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, _>>()
+        .map_err(ObscuraError::from)
+}
 
-    Ok(SweepOutcome {
-        should_checkpoint: !erased.is_empty()
-            || receipts_expired > 0
-            || tombstones_dropped > 0
-            || !unused_attachments.is_empty(),
-        touched_kinds: EntryKind::ALL
-            .into_iter()
-            .filter(|kind| erased.contains(kind))
-            .map(EntryKind::content_kind)
-            .collect(),
-        unused_attachments,
-    })
+/// Erases the conversation with a user, their stories and their profile.
+pub fn erase_user(ctx: &DbContext<'_>, user_id: &str, now: i64) -> Result<(), ObscuraError> {
+    erase_entries(
+        ctx,
+        now,
+        "?1 IN (peer_user_id, author_user_id)",
+        params![user_id],
+    )?;
+    let profiles = ctx
+        .conn
+        .execute("DELETE FROM profiles WHERE user_id = ?1", params![user_id])?;
+    if profiles > 0 {
+        ctx.push_effect(PostCommitEffect::ContentErased(ContentKind::Profile));
+    }
+    Ok(())
+}
+
+/// Erases the entries matching `condition`, leaving tombstones so that no late copy returns.
+fn erase_entries(
+    ctx: &DbContext<'_>,
+    now: i64,
+    condition: &str,
+    params: &[&dyn ToSql],
+) -> Result<(), ObscuraError> {
+    let erased: Vec<(String, String, EntryKind)> = ctx
+        .conn
+        .prepare(&format!(
+            "DELETE FROM entries WHERE {condition} RETURNING author_user_id, wire_id, kind"
+        ))?
+        .query_map(params, |r| {
+            Ok((r.get(0)?, r.get(1)?, parsed(r, "kind", EntryKind::parse)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut tombstone = ctx.conn.prepare_cached(
+        "INSERT INTO erased_entries (author_user_id, wire_id, erased_at) VALUES (?1, ?2, ?3)",
+    )?;
+    for (author_user_id, wire_id, _) in &erased {
+        tombstone.execute(params![author_user_id, wire_id, now])?;
+    }
+    for kind in EntryKind::ALL {
+        if erased.iter().any(|(_, _, k)| *k == kind) {
+            ctx.push_effect(PostCommitEffect::ContentErased(kind.content_kind()));
+        }
+    }
+    Ok(())
 }
 
 pub fn remove_unused_attachment(conn: &Connection, id: &str) -> Result<(), ObscuraError> {

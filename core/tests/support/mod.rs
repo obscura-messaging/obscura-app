@@ -107,6 +107,7 @@ pub struct TestListener {
     pub friend_requests_received: Mutex<u32>,
     pub kinds_received: Mutex<Vec<ContentKind>>,
     pub delivery_changes: Mutex<Vec<ContentKind>>,
+    pub kinds_erased: Mutex<Vec<ContentKind>>,
     pub typing_events: Mutex<Vec<(String, bool)>>,
 }
 
@@ -131,6 +132,9 @@ impl ClientEventListener for TestListener {
     }
     fn on_delivery_changed(&self, kind: ContentKind) {
         self.delivery_changes.lock().unwrap().push(kind);
+    }
+    fn on_content_erased(&self, kind: ContentKind) {
+        self.kinds_erased.lock().unwrap().push(kind);
     }
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool) {
         self.typing_events

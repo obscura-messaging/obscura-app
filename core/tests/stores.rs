@@ -21,7 +21,7 @@ use obscura_core::store::{
     outbox::{self, Fact, Lane, Outcome, Outgoing, Owed},
 };
 use obscura_core::types::{
-    ContentKind, DeliveryStatus, Friend, FriendIdentity, FriendStatus, IdentityVerification,
+    DeliveryStatus, Friend, FriendIdentity, FriendStatus, IdentityVerification,
     MAX_EPHEMERAL_AGE_MS, MediaType, ProfileItem, STORY_MAX_AGE_MS, StoredAttachment,
 };
 
@@ -568,22 +568,12 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
 
     // Sweep expired at a future timestamp
     let sweep_time = 100_000_000_000i64;
-    let outcome = db
-        .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx.conn, sweep_time))
+    let unused = db
+        .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx, sweep_time))
         .await
         .unwrap();
-    assert_eq!(
-        outcome.touched_kinds,
-        vec![
-            ContentKind::DirectMessage,
-            ContentKind::Pix,
-            ContentKind::Story,
-        ]
-    );
-    assert_eq!(outcome.unused_attachments, vec!["att_exp".to_owned()]);
-    assert!(outcome.should_checkpoint);
-    db.truncate_wal().await.unwrap();
-    for id in outcome.unused_attachments {
+    assert_eq!(unused, ["att_exp"]);
+    for id in unused {
         attachment::purge_cached(&cache_dir, &id).unwrap();
         db.write_tx(move |ctx| content_store::remove_unused_attachment(ctx.conn, &id))
             .await
@@ -603,7 +593,7 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
     .unwrap();
 
     // FriendStore & DeviceStore conflict checks
-    db.write_tx(|ctx| {
+    db.write_tx(move |ctx| {
         friend_store::replace(
             ctx,
             &FriendList {
@@ -615,6 +605,7 @@ async fn content_store_profile_merge_expiry_sweep_and_history_sync() {
                     identity: FriendIdentity::default(),
                 }],
             },
+            sweep_time,
         )?;
         assert_eq!(friend_store::version(ctx.conn)?, 7);
         device_store::add(ctx.conn, peer, "shared_dev")?;
@@ -850,7 +841,7 @@ async fn an_entry_is_told_apart_by_its_author_and_takes_its_deliveries_with_it()
     let sweep = async |now| {
         phone
             .db
-            .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx.conn, now))
+            .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx, now))
             .await
             .unwrap()
     };
@@ -860,10 +851,7 @@ async fn an_entry_is_told_apart_by_its_author_and_takes_its_deliveries_with_it()
         .await
         .unwrap()
         .expect("another author may use the same id");
-    assert_eq!(
-        sweep(story_expired).await.touched_kinds,
-        [ContentKind::Story]
-    );
+    sweep(story_expired).await;
     assert_eq!(phone.status(own).await, Some(DeliveryStatus::Sending));
 
     sweep(1_000 + MAX_EPHEMERAL_AGE_MS).await;
@@ -886,13 +874,40 @@ async fn processed_envelopes_are_forgotten_once_they_cannot_come_again() {
             .db
             .write_tx(move |ctx| {
                 content_store::record_envelope(ctx.conn, "env", NOW)?;
-                content_store::sweep_expired_in_tx(ctx.conn, now)?;
+                content_store::sweep_expired_in_tx(ctx, now)?;
                 content_store::contains_envelope(ctx.conn, "env")
             })
             .await
             .unwrap();
         assert_eq!(known, still_known);
     }
+}
+
+#[tokio::test]
+async fn the_file_shrinks_once_its_contents_are_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shrink.db");
+    let db = DbHandle::open(path.to_str(), &[7; 32], None).unwrap();
+    db.compact().await.unwrap();
+    let size = || std::fs::metadata(&path).unwrap().len();
+    let empty = size();
+    db.write_tx(|ctx| {
+        ctx.conn.execute(
+            "INSERT INTO signal_prekeys (id, record) VALUES (1, zeroblob(4000000))",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    db.compact().await.unwrap();
+    assert!(size() > 4_000_000);
+    db.write_tx(|ctx| Ok(ctx.conn.execute("DELETE FROM signal_prekeys", [])?))
+        .await
+        .unwrap();
+    db.compact().await.unwrap();
+    assert!(size() < empty + 50_000);
+    db.shutdown().await;
 }
 
 #[tokio::test]

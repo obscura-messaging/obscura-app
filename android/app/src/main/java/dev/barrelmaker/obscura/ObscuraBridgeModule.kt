@@ -41,6 +41,7 @@ private enum class BridgeEvent(val type: String) {
     IDENTITY_CHANGED("identityChanged"),
     CONTENT_RECEIVED("contentReceived"),
     DELIVERY_CHANGED("deliveryChanged"),
+    CONTENT_ERASED("contentErased"),
     TYPING_CHANGED("typingChanged"),
     PUSH_TOKEN_RECEIVED("pushTokenReceived"),
 }
@@ -177,6 +178,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             emit(BridgeEvent.CONTENT_RECEIVED) { putString("kind", kind.toJsString()) }
         override fun onDeliveryChanged(kind: ContentKind) =
             emit(BridgeEvent.DELIVERY_CHANGED) { putString("kind", kind.toJsString()) }
+        override fun onContentErased(kind: ContentKind) =
+            emit(BridgeEvent.CONTENT_ERASED) { putString("kind", kind.toJsString()) }
         override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) =
             emit(BridgeEvent.TYPING_CHANGED) {
                 putString("peerUserId", peerUserId)
@@ -921,15 +924,6 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         promise.settle("UPDATE_PROFILE_ERROR") {
             requireClient().updateProfile(displayName, bio)
             null
-        }
-    }
-
-    @ReactMethod
-    fun sweepExpired(promise: Promise) {
-        promise.settle("SWEEP_EXPIRED_ERROR") {
-            Arguments.createArray().apply {
-                for (kind in requireClient().sweepExpired()) pushString(kind.toJsString())
-            }
         }
     }
 

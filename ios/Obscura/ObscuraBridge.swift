@@ -124,6 +124,9 @@ final class ObscuraBridge: RCTEventEmitter {
         ObscuraSession.shared.onDeliveryChangedCallback = { [weak self] kind in
             self?.emit(.deliveryChanged, ["kind": kind.jsValue])
         }
+        ObscuraSession.shared.onContentErasedCallback = { [weak self] kind in
+            self?.emit(.contentErased, ["kind": kind.jsValue])
+        }
         ObscuraSession.shared.onPeerTypingChangedCallback = { [weak self] peerUserId, isTyping in
             self?.emit(.typingChanged, ["peerUserId": peerUserId, "typing": isTyping])
         }
@@ -170,7 +173,7 @@ final class ObscuraBridge: RCTEventEmitter {
     private enum BridgeEvent: String {
         case connectionChanged, authStateChanged, appStateChanged
         case launchedFrom, friendsChanged, identityChanged, contentReceived, deliveryChanged
-        case typingChanged, pushTokenReceived
+        case contentErased, typingChanged, pushTokenReceived
     }
 
     /// Emit one `ObscuraEvent`. Folds `type` into the payload, matching Android's
@@ -626,15 +629,6 @@ extension ObscuraBridge {
         settle(resolve, reject, fallbackCode: "UPDATE_PROFILE_ERROR") {
             try await self.client.updateProfile(displayName: displayName, bio: bio)
             return nil
-        }
-    }
-
-    @objc(sweepExpired:rejecter:)
-    func sweepExpired(_ resolve: @escaping RCTPromiseResolveBlock,
-                      rejecter reject: @escaping RCTPromiseRejectBlock) {
-        settle(resolve, reject, fallbackCode: "SWEEP_EXPIRED_ERROR") {
-            let touched = try await self.client.sweepExpired()
-            return touched.map(\.jsValue)
         }
     }
 

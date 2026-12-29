@@ -163,6 +163,7 @@ private class LiveListener : ClientEventListener {
     override fun onFriendRequestReceived() { friendRequests.incrementAndGet() }
     override fun onContentReceived(kind: ContentKind) { kinds += kind }
     override fun onDeliveryChanged(kind: ContentKind) {}
+    override fun onContentErased(kind: ContentKind) {}
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
 }
 

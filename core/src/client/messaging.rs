@@ -4,11 +4,12 @@ use uuid::Uuid;
 use crate::crypto::attachment;
 use crate::entry::{Entry, EntryBody, non_empty};
 use crate::error::ObscuraError;
+use crate::expiry;
 use crate::media;
 use crate::proto::client::{ClientMessage, TypingSignal, client_message::Payload};
 use crate::store::outbox::{self, Fact};
 use crate::store::{DbContext, content_store, friend_store};
-use crate::types::{ContentKind, MediaType, ProfileItem, StoredAttachment, TypingState};
+use crate::types::{MediaType, ProfileItem, StoredAttachment, TypingState};
 
 use super::{ObscuraClient, generate_wire_id};
 
@@ -136,27 +137,17 @@ impl ObscuraClient {
             .await
     }
 
-    pub async fn sweep_expired_at(&self, now: i64) -> Result<Vec<ContentKind>, ObscuraError> {
-        let outcome = self
-            .db
-            .write_tx(move |ctx| content_store::sweep_expired_in_tx(ctx.conn, now))
-            .await?;
-        for id in outcome.unused_attachments {
-            if let Some(ref dir) = self.attachment_cache_dir
-                && let Err(e) = attachment::purge_cached(dir, &id)
-            {
-                self.log(format!("SWEEP failed to purge cached attachment {id}: {e}"));
-                continue;
-            }
-            self.db
-                .write_tx(move |ctx| content_store::remove_unused_attachment(ctx.conn, &id))
-                .await?;
+    pub async fn sweep_expired(&self) {
+        if let Err(e) = self.sweep_expired_at((self.clock)()).await {
+            self.log(format!("SWEEP failed: {e}"));
         }
-        // Last, so that what was deleted, attachment keys included, does not linger in the WAL.
-        if outcome.should_checkpoint {
-            self.db.truncate_wal().await?;
-        }
-        Ok(outcome.touched_kinds)
+    }
+
+    pub async fn sweep_expired_at(&self, now: i64) -> Result<(), ObscuraError> {
+        expiry::sweep(&self.db, self.attachment_cache_dir.as_deref(), now, |m| {
+            self.log(m)
+        })
+        .await
     }
 
     pub async fn send_typing_in_context(
