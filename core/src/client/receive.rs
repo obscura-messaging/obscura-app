@@ -9,7 +9,7 @@ use crate::proto::client::{
     self, ClientMessage, EncryptedMessage, client_message::Payload, encrypted_message,
 };
 use crate::proto::server::Envelope;
-use crate::store::content_store::{self, FriendReplyAction, PendingFriendReply};
+use crate::store::content_store;
 use crate::store::device_store::{self, LocalDevice};
 use crate::store::friend_store::{self, FriendList};
 use crate::store::{DbContext, PostCommitEffect};
@@ -20,16 +20,11 @@ use crate::types::{
 use crate::wire::codec::{self, PayloadDisposition, payload_disposition};
 use crate::wire::uuid_codec::uuid_string;
 
-use super::ObscuraClient;
+use super::{ObscuraClient, friends};
 
-enum ReceiveFollowUp {
-    None,
-    Typing {
-        context_id: String,
-        state: Option<TypingState>,
-    },
-    SyncFriendList,
-    FriendReply(PendingFriendReply),
+struct Typing {
+    context_id: String,
+    state: Option<TypingState>,
 }
 
 impl ObscuraClient {
@@ -64,22 +59,16 @@ impl ObscuraClient {
         };
 
         let env_id_check = envelope_id.clone();
-        let pre_check: Result<(bool, Option<PendingFriendReply>), ObscuraError> = self
+        match self
             .db
-            .read(move |conn| {
-                Ok((
-                    content_store::contains_envelope(conn, &env_id_check)?,
-                    content_store::get_pending_friend_reply(conn, &env_id_check)?,
-                ))
-            })
-            .await;
-
-        let pending_reply = match pre_check {
-            Ok((true, _)) => {
+            .read(move |conn| content_store::contains_envelope(conn, &env_id_check))
+            .await
+        {
+            Ok(true) => {
                 self.acknowledge(envelope.id, ack);
                 return;
             }
-            Ok((false, pending)) => pending,
+            Ok(false) => {}
             Err(e) => {
                 self.log(format!("RECV duplicate lookup failed: {e}"));
                 self.logger.database_error(
@@ -89,20 +78,6 @@ impl ObscuraClient {
                 );
                 return;
             }
-        };
-
-        if let Some(reply) = pending_reply {
-            if let Err(e) = self.execute_pending_friend_reply(&reply).await {
-                self.log(format!("RECV FRIEND_REQUEST not stored: {e}"));
-                self.logger.database_error(
-                    "receive".to_owned(),
-                    "FRIEND_REQUEST".to_owned(),
-                    e.to_string(),
-                );
-                return;
-            }
-            self.acknowledge(envelope.id, ack);
-            return;
         }
 
         let encrypted = match EncryptedMessage::decode(&envelope.message[..]) {
@@ -149,12 +124,12 @@ impl ObscuraClient {
             )
             .await;
 
-        let follow_up = match decrypt_res {
-            Ok(Some((follow_up, logs))) => {
+        let typing = match decrypt_res {
+            Ok(Some((typing, logs))) => {
                 for l in logs {
                     self.log(l);
                 }
-                Some(follow_up)
+                typing
             }
             Ok(None) => {
                 self.log("RECV invalid client message: failed to decode protobuf; dropped");
@@ -182,24 +157,9 @@ impl ObscuraClient {
             return;
         }
 
-        if let Some(follow_up) = follow_up
-            && let Err(e) = self
-                .follow_up(follow_up, &sender_user_id, &sender_device_id)
-                .await
-        {
-            self.log(format!("RECV FRIEND_REQUEST not stored: {e}"));
-            self.logger.database_error(
-                "receive".to_owned(),
-                "FRIEND_REQUEST".to_owned(),
-                e.to_string(),
-            );
-            return;
+        if let Some(typing) = typing {
+            self.observe_typing(typing, &sender_user_id, &sender_device_id);
         }
-
-        if self.auth.generation() != session_gen {
-            return;
-        }
-
         if is_prekey_msg {
             self.request_prekey_sync();
         }
@@ -218,7 +178,7 @@ impl ObscuraClient {
         let env_id = envelope_id.to_owned();
         let self_uid = self.auth.credentials().map(|c| c.user_id);
         let now_ms = (self.clock)();
-        let (follow_up, logs) = self
+        let (typing, logs) = self
             .db
             .write_tx(move |ctx| {
                 store_decrypted_in_tx(
@@ -235,61 +195,22 @@ impl ObscuraClient {
         for l in logs {
             self.log(l);
         }
-        self.follow_up(follow_up, sender_user_id, sender_device_id)
-            .await
+        if let Some(typing) = typing {
+            self.observe_typing(typing, sender_user_id, sender_device_id);
+        }
+        Ok(())
     }
 
-    async fn follow_up(
-        &self,
-        follow_up: ReceiveFollowUp,
-        sender_user_id: &str,
-        sender_device_id: &str,
-    ) -> Result<(), ObscuraError> {
-        match follow_up {
-            ReceiveFollowUp::None => Ok(()),
-            ReceiveFollowUp::Typing { context_id, state } => {
-                match state {
-                    Some(TypingState::Started) => {
-                        self.typing
-                            .started(&context_id, sender_user_id, sender_device_id);
-                    }
-                    Some(TypingState::Stopped) => {
-                        self.typing.stopped(&context_id, sender_device_id);
-                    }
-                    None => {
-                        self.log("TYPING with unspecified state; ignored");
-                    }
-                }
-                Ok(())
+    fn observe_typing(&self, typing: Typing, sender_user_id: &str, sender_device_id: &str) {
+        let Typing { context_id, state } = typing;
+        match state {
+            Some(TypingState::Started) => {
+                self.typing
+                    .started(&context_id, sender_user_id, sender_device_id);
             }
-            ReceiveFollowUp::SyncFriendList => {
-                self.sync_friend_list().await;
-                Ok(())
-            }
-            ReceiveFollowUp::FriendReply(reply) => self.execute_pending_friend_reply(&reply).await,
+            Some(TypingState::Stopped) => self.typing.stopped(&context_id, sender_device_id),
+            None => self.log("TYPING with unspecified state; ignored"),
         }
-    }
-
-    async fn execute_pending_friend_reply(
-        &self,
-        reply: &PendingFriendReply,
-    ) -> Result<(), ObscuraError> {
-        match reply.action {
-            FriendReplyAction::Accept => {
-                self.accept_friend(reply.peer_user_id.clone()).await?;
-            }
-            FriendReplyAction::ReplyAccept => {
-                self.require_fresh_token().await?;
-                self.send_friend_accept(&reply.peer_user_id).await?;
-                self.log(
-                    "FRIEND_REQUEST from a known peer (accepted); unchanged, acceptance replied",
-                );
-            }
-        }
-        let env_id = reply.envelope_id.clone();
-        self.db
-            .write_tx(move |ctx| content_store::complete_pending_friend_reply(ctx.conn, &env_id))
-            .await
     }
 
     fn acknowledge<F>(&self, id_bytes: Vec<u8>, ack: F)
@@ -356,14 +277,14 @@ fn store_decrypted_in_tx(
     envelope_id: &str,
     self_user_id: Option<&str>,
     now_ms: i64,
-) -> Result<(ReceiveFollowUp, Vec<String>), ObscuraError> {
+) -> Result<(Option<Typing>, Vec<String>), ObscuraError> {
     let mut logs = Vec::new();
+    if !content_store::record_envelope(ctx.conn, envelope_id)? {
+        logs.push("RECV duplicate envelope".to_owned());
+        return Ok((None, logs));
+    }
     match payload_disposition(message.payload.as_ref()) {
         PayloadDisposition::Content => {
-            if !content_store::record_envelope(ctx.conn, envelope_id)? {
-                logs.push("RECV duplicate envelope".to_owned());
-                return Ok((ReceiveFollowUp::None, logs));
-            }
             let sent_at = clamp_future_timestamp(message.timestamp, now_ms);
             match message.payload {
                 Some(Payload::DirectMessage(dm)) => {
@@ -373,7 +294,7 @@ fn store_decrypted_in_tx(
                         logs.push(
                             "RECV DIRECT_MESSAGE with blank id or invalid peer; ignored".to_owned(),
                         );
-                        return Ok((ReceiveFollowUp::None, logs));
+                        return Ok((None, logs));
                     };
                     if dm.id.trim().is_empty() {
                         logs.push(
@@ -401,7 +322,7 @@ fn store_decrypted_in_tx(
                         .and_then(StoredAttachment::from_proto);
                     let (Some(peer), Some(att)) = (peer, att) else {
                         logs.push("RECV PIX with invalid fields; ignored".to_owned());
-                        return Ok((ReceiveFollowUp::None, logs));
+                        return Ok((None, logs));
                     };
                     if pix.id.trim().is_empty() {
                         logs.push("RECV PIX with invalid fields; ignored".to_owned());
@@ -477,42 +398,39 @@ fn store_decrypted_in_tx(
                 }
                 _ => {}
             }
-            Ok((ReceiveFollowUp::None, logs))
+            Ok((None, logs))
         }
         PayloadDisposition::KitInternal => {
-            let follow_up = apply_friend_message_in_tx(
+            apply_friend_message_in_tx(
                 ctx,
                 message,
                 sender_user_id,
                 sender_device_id,
-                envelope_id,
                 self_user_id,
+                now_ms,
                 &mut logs,
             )?;
-            Ok((follow_up, logs))
+            Ok((None, logs))
         }
-        PayloadDisposition::Droppable => {
-            let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
-            match message.payload {
-                Some(Payload::TypingSignal(signal)) => {
-                    if signal.context_id.trim().is_empty() {
-                        Ok((ReceiveFollowUp::None, logs))
-                    } else {
-                        Ok((
-                            ReceiveFollowUp::Typing {
-                                context_id: signal.context_id,
-                                state: TypingState::from_proto(signal.state),
-                            },
-                            logs,
-                        ))
-                    }
-                }
-                _ => {
-                    logs.push("RECV unknown client message arm; ignored".to_owned());
-                    Ok((ReceiveFollowUp::None, logs))
+        PayloadDisposition::Droppable => match message.payload {
+            Some(Payload::TypingSignal(signal)) => {
+                if signal.context_id.trim().is_empty() {
+                    Ok((None, logs))
+                } else {
+                    Ok((
+                        Some(Typing {
+                            context_id: signal.context_id,
+                            state: TypingState::from_proto(signal.state),
+                        }),
+                        logs,
+                    ))
                 }
             }
-        }
+            _ => {
+                logs.push("RECV unknown client message arm; ignored".to_owned());
+                Ok((None, logs))
+            }
+        },
     }
 }
 
@@ -521,13 +439,13 @@ fn apply_friend_message_in_tx(
     message: ClientMessage,
     sender_user_id: &str,
     sender_device_id: &str,
-    envelope_id: &str,
     self_user_id: Option<&str>,
+    now_ms: i64,
     logs: &mut Vec<String>,
-) -> Result<ReceiveFollowUp, ObscuraError> {
+) -> Result<(), ObscuraError> {
     let local = device_store::get_local(ctx.conn)?;
     if let Some(Payload::FriendListSync(ref sync)) = message.payload {
-        apply_friend_list_sync_in_tx(
+        return apply_friend_list_sync_in_tx(
             ctx,
             sync,
             local.as_ref(),
@@ -535,84 +453,43 @@ fn apply_friend_message_in_tx(
             sender_device_id,
             self_user_id,
             logs,
-        )?;
-        let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
-        return Ok(ReceiveFollowUp::None);
+        );
     }
 
     if !local.as_ref().is_some_and(LocalDevice::is_primary) {
         let arm = codec::kind(message.payload.as_ref());
         logs.push(format!("{arm} on a linked device; unchanged"));
-        let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
-        return Ok(ReceiveFollowUp::None);
+        return Ok(());
     }
 
-    let existing = friend_store::get(ctx.conn, sender_user_id)?;
-    match message.payload {
-        Some(Payload::FriendRequest(req)) => match existing.as_ref().map(|f| f.status) {
-            None => {
-                friend_store::add(
-                    ctx,
-                    sender_user_id,
-                    &req.username,
-                    FriendStatus::PendingReceived,
-                )?;
-                ctx.push_effect(PostCommitEffect::FriendRequestReceived);
-                let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
-                Ok(ReceiveFollowUp::SyncFriendList)
-            }
-            Some(FriendStatus::PendingSent) => {
-                let reply = PendingFriendReply {
-                    envelope_id: envelope_id.to_owned(),
-                    peer_user_id: sender_user_id.to_owned(),
-                    action: FriendReplyAction::Accept,
-                };
-                content_store::put_pending_friend_reply(
-                    ctx.conn,
-                    &reply.envelope_id,
-                    &reply.peer_user_id,
-                    reply.action.clone(),
-                )?;
-                Ok(ReceiveFollowUp::FriendReply(reply))
-            }
-            Some(FriendStatus::Accepted) => {
-                let reply = PendingFriendReply {
-                    envelope_id: envelope_id.to_owned(),
-                    peer_user_id: sender_user_id.to_owned(),
-                    action: FriendReplyAction::ReplyAccept,
-                };
-                content_store::put_pending_friend_reply(
-                    ctx.conn,
-                    &reply.envelope_id,
-                    &reply.peer_user_id,
-                    reply.action.clone(),
-                )?;
-                Ok(ReceiveFollowUp::FriendReply(reply))
-            }
-            Some(FriendStatus::PendingReceived) => {
-                logs.push(
-                    "FRIEND_REQUEST from a known peer (pending_received); unchanged".to_owned(),
-                );
-                let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
-                Ok(ReceiveFollowUp::None)
-            }
-        },
-        Some(Payload::FriendAccept(_)) => {
-            if existing.as_ref().map(|f| f.status) == Some(FriendStatus::PendingSent) {
-                friend_store::update_status(ctx, sender_user_id, FriendStatus::Accepted)?;
-                let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
-                Ok(ReceiveFollowUp::SyncFriendList)
-            } else {
-                logs.push("FRIEND_ACCEPT without a pending request; ignored".to_owned());
-                let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
-                Ok(ReceiveFollowUp::None)
-            }
+    let status = friend_store::get(ctx.conn, sender_user_id)?.map(|f| f.status);
+    match (message.payload, status) {
+        (Some(Payload::FriendRequest(req)), None) => {
+            friend_store::add(
+                ctx,
+                sender_user_id,
+                &req.username,
+                FriendStatus::PendingReceived,
+                now_ms,
+            )?;
+            ctx.push_effect(PostCommitEffect::FriendRequestReceived);
         }
-        _ => {
-            let _ = content_store::record_envelope(ctx.conn, envelope_id)?;
-            Ok(ReceiveFollowUp::None)
+        (
+            Some(Payload::FriendRequest(_)),
+            Some(FriendStatus::PendingSent | FriendStatus::Accepted),
+        ) => friends::accept_in_tx(ctx, sender_user_id, now_ms)?,
+        (Some(Payload::FriendRequest(_)), Some(FriendStatus::PendingReceived)) => {
+            logs.push("FRIEND_REQUEST from a known peer (pending_received); unchanged".to_owned());
         }
+        (Some(Payload::FriendAccept(_)), Some(FriendStatus::PendingSent)) => {
+            friend_store::accept(ctx, sender_user_id, now_ms)?;
+        }
+        (Some(Payload::FriendAccept(_)), _) => {
+            logs.push("FRIEND_ACCEPT without a pending request; ignored".to_owned());
+        }
+        _ => {}
     }
+    Ok(())
 }
 
 fn apply_friend_list_sync_in_tx(

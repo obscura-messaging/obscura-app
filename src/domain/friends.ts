@@ -74,7 +74,7 @@ export function friendProfileEntries<P extends { userId: string }>(
 }
 
 export function pendingFriendSubtitle(friend: Pick<Friend, 'status'>, role: DeviceRole): string {
-  if (friend.status !== 'pending_received') return 'Request sent';
+  if (friend.status !== 'pending_received') return 'Requested';
   return role === 'linked' ? 'Wants to be friends · accept on your primary' : 'Wants to be friends';
 }
 
@@ -105,17 +105,11 @@ export function removeFriendPrompt(friend: Pick<Friend, 'username' | 'status'>):
   }
 }
 
-export function sendOutcomeToast(
-  recipientCount: number,
-  includeStory: boolean,
-  undelivered: readonly string[],
-): { kind: 'success' | 'error'; message: string } {
-  if (undelivered.length > 0) {
-    return { kind: 'error', message: `Not delivered to ${undelivered.join(', ')}` };
-  }
+/** Confirms a send that is queued but may not have reached anyone yet. */
+export function sendingMessage(recipientCount: number, includeStory: boolean): string {
+  if (recipientCount === 0) return 'Sending to your story';
   const suffix = recipientCount === 1 ? '' : 's';
-  const storyPart = includeStory ? ' + story' : '';
-  return { kind: 'success', message: `Sent to ${recipientCount} friend${suffix}${storyPart}` };
+  return `Sending to ${recipientCount} friend${suffix}${includeStory ? ' + story' : ''}`;
 }
 
 export function sendButtonLabel(

@@ -11,7 +11,7 @@ export function ScanFriendScreen() {
     (code: string) =>
       addFriend(code)
         .then(() => {
-          toast.success('Friend request sent');
+          toast.success('Friend requested');
           nav.goBack();
           return true;
         })

@@ -18,7 +18,6 @@ use crate::proto::client::{ClientMessage, EncryptedMessage, encrypted_message};
 use crate::proto::server::{SendMessageRequest, SendMessageResponse, send_message_request};
 use crate::store::signal_store::{SignalStore, address_for, map_signal_error};
 use crate::store::{DbContext, DbHandle, device_store};
-use crate::types::{SubmissionResult, SubmissionStatus};
 use crate::wire::uuid_codec::{is_uuid, uuid_string, uuid_to_bytes};
 
 #[derive(Debug, Clone)]
@@ -173,41 +172,11 @@ pub struct UserSubmission {
     pub submission: send_message_request::Submission,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeviceSubmissionStatus {
-    Accepted,
-    InvalidDevice,
-    Rejected(String),
-    Unknown(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceSubmissionOutcome {
-    pub user_id: String,
-    pub device_id: String,
-    pub status: DeviceSubmissionStatus,
-}
-
-impl DeviceSubmissionOutcome {
-    pub fn into_submission_result(self) -> Option<SubmissionResult> {
-        let (status, error) = match self.status {
-            DeviceSubmissionStatus::InvalidDevice => return None,
-            DeviceSubmissionStatus::Accepted => (SubmissionStatus::Accepted, None),
-            DeviceSubmissionStatus::Rejected(err) => (SubmissionStatus::Rejected, Some(err)),
-            DeviceSubmissionStatus::Unknown(err) => (SubmissionStatus::Unknown, Some(err)),
-        };
-        Some(SubmissionResult {
-            user_id: self.user_id,
-            device_id: Some(self.device_id),
-            status,
-            error,
-        })
-    }
-}
-
+/// What the server did with a request. Recipients in `mismatches` got nothing and must be sent
+/// again with their missing devices covered; the rest are settled.
 #[derive(Debug, Clone, Default)]
 pub struct SubmitOutcome {
-    pub submitted: Vec<DeviceSubmissionOutcome>,
+    pub invalid_device_ids: HashSet<String>,
     pub mismatches: HashMap<String, Vec<String>>,
 }
 
@@ -219,14 +188,14 @@ pub fn decode_submission_results(
     let targeted_devices: HashSet<&str> =
         submissions.iter().map(|s| s.device_id.as_str()).collect();
 
-    let mut invalid_devices = HashSet::new();
+    let mut invalid_device_ids = HashSet::new();
     for bytes in &response.invalid_device_ids {
         let Some(id) = uuid_string(bytes) else {
             return Err(ObscuraError::protocol(
                 "Response contains unknown or duplicate invalid device IDs",
             ));
         };
-        if !targeted_devices.contains(id.as_str()) || !invalid_devices.insert(id) {
+        if !targeted_devices.contains(id.as_str()) || !invalid_device_ids.insert(id) {
             return Err(ObscuraError::protocol(
                 "Response contains unknown or duplicate invalid device IDs",
             ));
@@ -257,26 +226,8 @@ pub fn decode_submission_results(
         mismatches.insert(user, missing);
     }
 
-    let submitted = submissions
-        .iter()
-        .map(|sub| {
-            let status = if invalid_devices.contains(&sub.device_id) {
-                DeviceSubmissionStatus::InvalidDevice
-            } else if let Some(missing) = mismatches.get(&sub.user_id) {
-                DeviceSubmissionStatus::Rejected(format!("{} devices not covered", missing.len()))
-            } else {
-                DeviceSubmissionStatus::Accepted
-            };
-            DeviceSubmissionOutcome {
-                user_id: sub.user_id.clone(),
-                device_id: sub.device_id.clone(),
-                status,
-            }
-        })
-        .collect();
-
     Ok(SubmitOutcome {
-        submitted,
+        invalid_device_ids,
         mismatches,
     })
 }
@@ -408,63 +359,28 @@ impl Messenger {
         user_ids: &[String],
         submissions: &[UserSubmission],
         silent: bool,
-    ) -> SubmitOutcome {
-        let res: Result<SubmitOutcome, ObscuraError> = async {
-            let mut by_user: HashMap<&str, Vec<send_message_request::Submission>> = HashMap::new();
-            for sub in submissions {
-                by_user
-                    .entry(sub.user_id.as_str())
-                    .or_default()
-                    .push(sub.submission.clone());
-            }
-            let mut seen_users = HashSet::new();
-            let recipients = user_ids
-                .iter()
-                .filter(|uid| seen_users.insert(uid.as_str()))
-                .map(|uid| {
-                    Ok(send_message_request::Recipient {
-                        user_id: uuid_to_bytes(uid)?,
-                        submissions: by_user.remove(uid.as_str()).unwrap_or_default(),
-                    })
+    ) -> Result<SubmitOutcome, ObscuraError> {
+        let mut by_user: HashMap<&str, Vec<send_message_request::Submission>> = HashMap::new();
+        for sub in submissions {
+            by_user
+                .entry(sub.user_id.as_str())
+                .or_default()
+                .push(sub.submission.clone());
+        }
+        let recipients = user_ids
+            .iter()
+            .map(|uid| {
+                Ok(send_message_request::Recipient {
+                    user_id: uuid_to_bytes(uid)?,
+                    submissions: by_user.remove(uid.as_str()).unwrap_or_default(),
                 })
-                .collect::<Result<Vec<_>, ObscuraError>>()?;
-            let req = SendMessageRequest { recipients, silent };
-            let resp_bytes = self.api.send_message(req.encode_to_vec()).await?;
-            let resp = SendMessageResponse::decode(&resp_bytes[..])
-                .map_err(|e| ObscuraError::protocol(format!("Invalid SendMessageResponse: {e}")))?;
-            decode_submission_results(user_ids, submissions, &resp)
-        }
-        .await;
-
-        match res {
-            Ok(outcome) => outcome,
-            Err(e) => {
-                let definitive = matches!(
-                    e,
-                    ObscuraError::Http {
-                        status: 400 | 413,
-                        ..
-                    }
-                );
-                let err_str = e.to_string();
-                let submitted = submissions
-                    .iter()
-                    .map(|sub| DeviceSubmissionOutcome {
-                        user_id: sub.user_id.clone(),
-                        device_id: sub.device_id.clone(),
-                        status: if definitive {
-                            DeviceSubmissionStatus::Rejected(err_str.clone())
-                        } else {
-                            DeviceSubmissionStatus::Unknown(err_str.clone())
-                        },
-                    })
-                    .collect();
-                SubmitOutcome {
-                    submitted,
-                    mismatches: HashMap::new(),
-                }
-            }
-        }
+            })
+            .collect::<Result<Vec<_>, ObscuraError>>()?;
+        let req = SendMessageRequest { recipients, silent };
+        let resp_bytes = self.api.send_message(req.encode_to_vec()).await?;
+        let resp = SendMessageResponse::decode(&resp_bytes[..])
+            .map_err(|e| ObscuraError::protocol(format!("Invalid SendMessageResponse: {e}")))?;
+        decode_submission_results(user_ids, submissions, &resp)
     }
 
     pub async fn decrypt_and_commit<T, F>(

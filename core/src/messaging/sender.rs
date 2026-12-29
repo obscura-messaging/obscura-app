@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Mutex as AsyncMutex;
@@ -6,17 +6,17 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::auth::AuthManager;
 use crate::error::ObscuraError;
 use crate::messaging::messenger::{
-    DeviceSubmissionOutcome, DeviceSubmissionStatus, Messenger, PeerBundle, UserSubmission,
-    parse_peer_bundles, require_consistent,
+    Messenger, PeerBundle, UserSubmission, parse_peer_bundles, require_consistent,
 };
 use crate::network::api::APIClient;
 use crate::network::transport::ObscuraLogger;
 use crate::proto::client::{ClientMessage, client_message::Payload};
 use crate::store::{DbHandle, device_store};
-use crate::types::{SubmissionResult, SubmissionStatus};
 use crate::wire::uuid_codec::is_uuid;
 
 pub const MAX_ROUNDS: usize = 3;
+/// The server's limit on both recipients and submissions in one request.
+pub const MAX_BATCH: usize = 100;
 
 /// Single source of truth for whether a `ClientMessage` should skip server-side
 /// push wakeups (`SendMessageRequest.silent = true`). Only direct messages, pix,
@@ -29,25 +29,21 @@ pub fn is_silent(msg: &ClientMessage) -> bool {
     )
 }
 
-#[derive(Debug, Clone)]
-pub struct SendReport {
-    pub recipients: Vec<SubmissionResult>,
-    pub self_sync: Vec<SubmissionResult>,
+/// Each recipient's outcome: `Ok` once all their devices have the message.
+pub type SendResults = Vec<(String, Result<(), ObscuraError>)>;
+
+/// Recipients prepared for one request.
+#[derive(Default)]
+struct Batch {
+    user_ids: Vec<String>,
+    submissions: Vec<UserSubmission>,
 }
 
-impl SendReport {
-    pub fn any_accepted(&self) -> bool {
-        self.recipients
-            .iter()
-            .any(|r| r.status == SubmissionStatus::Accepted)
-    }
-}
-
-impl SubmissionResult {
-    pub fn failure_reason(&self) -> String {
-        self.error
-            .clone()
-            .unwrap_or_else(|| format!("{:?}", self.status).to_ascii_lowercase())
+impl Batch {
+    fn fits(&self, submissions: usize) -> bool {
+        self.user_ids.is_empty()
+            || (self.user_ids.len() < MAX_BATCH
+                && self.submissions.len() + submissions <= MAX_BATCH)
     }
 }
 
@@ -79,63 +75,19 @@ impl MessageSender {
         }
     }
 
-    pub async fn send_one(&self, user_id: &str, message: &ClientMessage) -> Vec<SubmissionResult> {
-        self.send(&[user_id.to_owned()], message).await
-    }
-
-    pub async fn send_or_throw(
-        &self,
-        user_id: &str,
-        message: &ClientMessage,
-    ) -> Result<(), ObscuraError> {
-        let results = self.send_one(user_id, message).await;
-        if results
-            .iter()
-            .any(|r| r.status == SubmissionStatus::Accepted)
-        {
-            Ok(())
-        } else {
-            let reason = results
-                .iter()
-                .map(SubmissionResult::failure_reason)
-                .collect::<Vec<_>>()
-                .join(", ");
-            Err(ObscuraError::send_failed(reason))
-        }
-    }
-
+    /// Sends `message` to every device of each user, except this one.
     pub async fn send(
         &self,
         user_ids: &[String],
         message: &ClientMessage,
-    ) -> Vec<SubmissionResult> {
-        self.send_with_silent(user_ids, message, is_silent(message))
-            .await
-    }
-
-    pub async fn send_silent(
-        &self,
-        user_ids: &[String],
-        message: &ClientMessage,
-    ) -> Vec<SubmissionResult> {
-        self.send_with_silent(user_ids, message, true).await
-    }
-
-    async fn send_with_silent(
-        &self,
-        user_ids: &[String],
-        message: &ClientMessage,
         silent: bool,
-    ) -> Vec<SubmissionResult> {
+    ) -> SendResults {
         let mut seen = HashSet::new();
         let users: Vec<String> = user_ids
             .iter()
             .filter(|u| seen.insert(u.as_str()))
             .cloned()
             .collect();
-        if users.is_empty() {
-            return Vec::new();
-        }
 
         // Acquire per-user locks in sorted order to prevent deadlocks across overlapping batches.
         let mut sorted_users = users.clone();
@@ -160,162 +112,138 @@ impl MessageSender {
             guards.push(arc.lock().await);
         }
 
-        let mut settled: HashMap<String, Vec<SubmissionResult>> = HashMap::new();
-        let mut mismatched: HashMap<String, (Vec<SubmissionResult>, Vec<String>)> = HashMap::new();
-        let mut pending = users.clone();
-
+        let mut results = SendResults::new();
+        let mut pending = users;
         for _ in 0..MAX_ROUNDS {
+            let mut unsettled = Vec::new();
+            let mut batch = Batch::default();
+            for user_id in std::mem::take(&mut pending) {
+                match self.prepare(&user_id, message).await {
+                    Ok(Some(submissions)) => {
+                        if !batch.fits(submissions.len()) {
+                            self.submit(
+                                std::mem::take(&mut batch),
+                                silent,
+                                &mut results,
+                                &mut unsettled,
+                            )
+                            .await;
+                        }
+                        batch.user_ids.push(user_id);
+                        batch.submissions.extend(submissions);
+                    }
+                    Ok(None) => unsettled.push(user_id),
+                    Err(e) => {
+                        self.logger.session_establish_failed(e.to_string());
+                        results.push((user_id, Err(e)));
+                    }
+                }
+            }
+            if !batch.user_ids.is_empty() {
+                self.submit(batch, silent, &mut results, &mut unsettled)
+                    .await;
+            }
+            pending = unsettled;
             if pending.is_empty() {
                 break;
             }
-            let mut next_pending = Vec::new();
-            let mut target_users: Vec<(String, bool)> = Vec::new();
-            let mut batch_submissions: Vec<UserSubmission> = Vec::new();
+        }
+        results.extend(pending.into_iter().map(|user_id| {
+            let reason = format!("Devices still not covered after {MAX_ROUNDS} rounds");
+            (user_id, Err(ObscuraError::send_failed(reason)))
+        }));
+        results
+    }
 
-            for user_id in &pending {
-                if !is_uuid(user_id) {
-                    settled.insert(user_id.clone(), vec![rejected(user_id, "Invalid user ID")]);
+    /// Encrypts for each of the user's devices; `None` if a session is still missing.
+    async fn prepare(
+        &self,
+        user_id: &str,
+        message: &ClientMessage,
+    ) -> Result<Option<Vec<UserSubmission>>, ObscuraError> {
+        if !is_uuid(user_id) {
+            return Err(ObscuraError::invalid_arg("Invalid user ID"));
+        }
+        let Some((targets, is_self)) = self.session_targets(user_id).await? else {
+            return Ok(None);
+        };
+        if targets.is_empty() && !is_self {
+            return Err(no_devices());
+        }
+        let mut submissions = Vec::with_capacity(targets.len());
+        for device_id in targets {
+            let submission = self
+                .messenger
+                .prepare_submission(&device_id, message)
+                .await?;
+            submissions.push(UserSubmission {
+                user_id: user_id.to_owned(),
+                device_id,
+                submission,
+            });
+        }
+        Ok(Some(submissions))
+    }
+
+    /// Sends one request, recording settled recipients and returning the rest to `unsettled`.
+    async fn submit(
+        &self,
+        batch: Batch,
+        silent: bool,
+        results: &mut SendResults,
+        unsettled: &mut Vec<String>,
+    ) {
+        let outcome = match self
+            .messenger
+            .submit(&batch.user_ids, &batch.submissions, silent)
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                let failed = batch.user_ids.into_iter().map(|u| (u, Err(e.clone())));
+                results.extend(failed);
+                return;
+            }
+        };
+
+        for user_id in batch.user_ids {
+            let (invalid, valid): (Vec<String>, Vec<String>) = batch
+                .submissions
+                .iter()
+                .filter(|s| s.user_id == user_id)
+                .map(|s| s.device_id.clone())
+                .partition(|d| outcome.invalid_device_ids.contains(d));
+            let missing = outcome.mismatches.get(&user_id).cloned();
+            let lost_all_devices = valid.is_empty() && !invalid.is_empty();
+            let mismatched = missing.is_some();
+            if mismatched || !invalid.is_empty() {
+                let uid = user_id.clone();
+                let updated = self
+                    .db
+                    .write_tx(move |ctx| {
+                        device_store::remove(ctx.conn, &uid, &invalid)?;
+                        device_store::add_many(ctx.conn, &uid, &missing.unwrap_or_default())
+                    })
+                    .await;
+                if let Err(e) = updated {
+                    results.push((user_id, Err(e)));
                     continue;
                 }
-                match self.session_targets(user_id).await {
-                    Ok(None) => {
-                        next_pending.push(user_id.clone());
-                        continue;
-                    }
-                    Ok(Some((targets, is_self))) => {
-                        if targets.is_empty() && !is_self {
-                            settled.insert(
-                                user_id.clone(),
-                                vec![rejected(user_id, "No devices found")],
-                            );
-                            continue;
-                        }
-                        let mut subs = Vec::with_capacity(targets.len());
-                        let mut prep_err = None;
-                        for dev in targets {
-                            match self.messenger.prepare_submission(&dev, message).await {
-                                Ok(sub) => subs.push(UserSubmission {
-                                    user_id: user_id.clone(),
-                                    device_id: dev,
-                                    submission: sub,
-                                }),
-                                Err(e) => {
-                                    prep_err = Some(e);
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some(e) = prep_err {
-                            self.logger.session_establish_failed(e.to_string());
-                            settled.insert(user_id.clone(), vec![rejected(user_id, e.to_string())]);
-                            continue;
-                        }
-                        target_users.push((user_id.clone(), is_self));
-                        batch_submissions.extend(subs);
-                    }
-                    Err(e) => {
-                        self.logger.session_establish_failed(e.to_string());
-                        settled.insert(user_id.clone(), vec![rejected(user_id, e.to_string())]);
-                    }
-                }
             }
-
-            if !target_users.is_empty() {
-                let target_user_ids: Vec<String> =
-                    target_users.iter().map(|(u, _)| u.clone()).collect();
-                let outcome = self
-                    .messenger
-                    .submit(&target_user_ids, &batch_submissions, silent)
-                    .await;
-
-                let mut invalid_by_user: BTreeMap<String, Vec<String>> = BTreeMap::new();
-                for sub in &outcome.submitted {
-                    if sub.status == DeviceSubmissionStatus::InvalidDevice {
-                        invalid_by_user
-                            .entry(sub.user_id.clone())
-                            .or_default()
-                            .push(sub.device_id.clone());
-                    }
-                }
-                for (u, invalid_devs) in invalid_by_user {
-                    let _ = self
-                        .db
-                        .write_tx(move |ctx| device_store::remove(ctx.conn, &u, &invalid_devs))
-                        .await;
-                }
-
-                for (user_id, is_self) in target_users {
-                    let kept: Vec<SubmissionResult> = outcome
-                        .submitted
-                        .iter()
-                        .filter(|s| s.user_id == user_id)
-                        .cloned()
-                        .filter_map(DeviceSubmissionOutcome::into_submission_result)
-                        .collect();
-
-                    if let Some(missing) = outcome.mismatches.get(&user_id).cloned() {
-                        let uid_clone = user_id.clone();
-                        let missing_clone = missing.clone();
-                        let _ = self
-                            .db
-                            .write_tx(move |ctx| {
-                                device_store::add_many(ctx.conn, &uid_clone, &missing_clone)
-                            })
-                            .await;
-                        mismatched.insert(user_id.clone(), (kept, missing));
-                        next_pending.push(user_id);
-                    } else if kept.is_empty() {
-                        if is_self {
-                            settled.insert(user_id, Vec::new());
-                        } else {
-                            settled.insert(
-                                user_id.clone(),
-                                vec![rejected(&user_id, "No devices found")],
-                            );
-                        }
-                    } else {
-                        settled.insert(user_id, kept);
-                    }
-                }
-            }
-
-            pending = next_pending;
-        }
-
-        for user_id in pending {
-            if let Some((kept, missing)) = mismatched.remove(&user_id) {
-                let err_msg = format!(
-                    "Device mismatch after {MAX_ROUNDS} rounds; missing [{}]",
-                    missing.join(", ")
-                );
-                if kept.is_empty() {
-                    settled.insert(user_id.clone(), vec![rejected(&user_id, err_msg)]);
-                } else {
-                    settled.insert(
-                        user_id,
-                        kept.into_iter()
-                            .map(|mut r| {
-                                r.error = Some(err_msg.clone());
-                                r
-                            })
-                            .collect(),
-                    );
-                }
+            if mismatched {
+                unsettled.push(user_id);
+            } else if lost_all_devices && !self.is_self(&user_id) {
+                results.push((user_id, Err(no_devices())));
             } else {
-                settled.insert(
-                    user_id.clone(),
-                    vec![rejected(&user_id, "Sessions could not be established")],
-                );
+                results.push((user_id, Ok(())));
             }
         }
+    }
 
-        drop(guards);
-
-        users
-            .iter()
-            .filter_map(|u| settled.remove(u))
-            .flatten()
-            .collect()
+    fn is_self(&self, user_id: &str) -> bool {
+        self.auth
+            .credentials()
+            .is_some_and(|c| c.user_id == user_id)
     }
 
     async fn targets_of(&self, user_id: &str) -> Result<(Vec<String>, bool), ObscuraError> {
@@ -419,13 +347,8 @@ impl MessageSender {
     }
 }
 
-fn rejected(user_id: &str, error: impl Into<String>) -> SubmissionResult {
-    SubmissionResult {
-        user_id: user_id.to_owned(),
-        device_id: None,
-        status: SubmissionStatus::Rejected,
-        error: Some(error.into()),
-    }
+fn no_devices() -> ObscuraError {
+    ObscuraError::protocol("No devices found")
 }
 
 #[cfg(test)]

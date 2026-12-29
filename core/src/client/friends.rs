@@ -1,56 +1,42 @@
+use rusqlite::Connection;
+
 use crate::crypto::safety_number;
 use crate::error::ObscuraError;
-use crate::proto::client::{
-    ClientMessage, FriendAccept, FriendListSync, FriendRequest, client_message::Payload,
-};
-use crate::store::device_store;
-use crate::store::friend_store;
+use crate::proto::client::{ClientMessage, FriendAccept, FriendRequest, client_message::Payload};
 use crate::store::signal_store::SignalStore;
-use crate::store::{PostCommitEffect, identity_store};
-use crate::types::{Friend, FriendStatus, SubmissionStatus};
+use crate::store::{
+    DbContext, PostCommitEffect, device_store, friend_store, identity_store, outbox,
+};
+use crate::types::{FriendStatus, MAX_EPHEMERAL_AGE_MS};
 
 use super::ObscuraClient;
 
 impl ObscuraClient {
     pub(super) async fn accept_friend_impl(&self, user_id: String) -> Result<(), ObscuraError> {
         self.require_primary().await?;
-        let uid = user_id.clone();
-        let exists = self
-            .db
-            .read(move |conn| friend_store::get(conn, &uid))
-            .await?;
-        if exists.is_none() {
-            return Err(ObscuraError::invalid_arg(
-                "No friend request from this user",
-            ));
-        }
-        self.send_friend_accept(&user_id).await?;
-        let uid = user_id.clone();
-        let updated = self
-            .db
-            .write_tx(move |ctx| friend_store::update_status(ctx, &uid, FriendStatus::Accepted))
-            .await?;
-        if updated {
-            self.sync_friend_list().await;
-        }
-        Ok(())
+        let now = (self.clock)();
+        self.db
+            .write_tx(
+                move |ctx| match friend_store::get(ctx.conn, &user_id)?.map(|f| f.status) {
+                    Some(FriendStatus::PendingReceived) => accept_in_tx(ctx, &user_id, now),
+                    Some(FriendStatus::Accepted) => Ok(()),
+                    Some(FriendStatus::PendingSent) | None => Err(ObscuraError::invalid_arg(
+                        "No friend request from this user",
+                    )),
+                },
+            )
+            .await
     }
 
     pub(super) async fn remove_friend_impl(&self, user_id: String) -> Result<(), ObscuraError> {
         self.require_primary().await?;
-        let uid = user_id.clone();
-        let removed = self
-            .db
+        let now = (self.clock)();
+        self.db
             .write_tx(move |ctx| {
-                let rem = friend_store::remove(ctx, &uid)?;
-                device_store::remove_by_user(ctx.conn, &uid)?;
-                Ok(rem)
+                friend_store::remove(ctx, &user_id, now)?;
+                device_store::remove_by_user(ctx.conn, &user_id)
             })
-            .await?;
-        if removed {
-            self.sync_friend_list().await;
-        }
-        Ok(())
+            .await
     }
 
     pub(super) async fn safety_number_impl(&self, user_id: String) -> Result<String, ObscuraError> {
@@ -84,78 +70,36 @@ impl ObscuraClient {
         if target_user_id == self_creds.user_id {
             return Err(ObscuraError::invalid_arg("Cannot befriend yourself"));
         }
-        let uid = target_user_id.to_owned();
-        let uname = target_username.to_owned();
-        let existing = self
-            .db
-            .write_tx(move |ctx| friend_store::prepare_request(ctx, &uid, &uname))
-            .await?;
-
-        match existing.as_ref().map(|f| f.status) {
-            Some(FriendStatus::Accepted) => return Ok(()),
-            Some(FriendStatus::PendingReceived) => {
-                return self.accept_friend(target_user_id.to_owned()).await;
-            }
-            Some(FriendStatus::PendingSent) | None => {}
-        }
-
-        let req_msg = ClientMessage {
-            timestamp: (self.clock)().max(0) as u64,
+        let user_id = target_user_id.to_owned();
+        let username = target_username.to_owned();
+        let now = (self.clock)();
+        let request = ClientMessage {
+            timestamp: now.max(0) as u64,
             payload: Some(Payload::FriendRequest(FriendRequest {
                 username: self_creds.username,
             })),
         };
-        if let Err(e) = self.sender.send_or_throw(target_user_id, &req_msg).await {
-            if existing.is_none() {
-                let uid = target_user_id.to_owned();
-                let _ = self
-                    .db
-                    .write_tx(move |ctx| friend_store::remove_pending_request(ctx, &uid))
-                    .await;
-            }
-            return Err(e);
-        }
-        if existing.is_none() {
-            self.sync_friend_list().await;
-        }
-        Ok(())
-    }
-
-    pub(super) async fn send_friend_accept(&self, user_id: &str) -> Result<(), ObscuraError> {
-        let msg = ClientMessage {
-            timestamp: (self.clock)().max(0) as u64,
-            payload: Some(Payload::FriendAccept(FriendAccept {})),
-        };
-        self.sender.send_or_throw(user_id, &msg).await
-    }
-
-    pub(super) async fn sync_friend_list(&self) {
-        let res: Result<(), ObscuraError> = async {
-            let self_creds = self.require_fresh_token().await?;
-            let list = self.db.read(friend_store::list).await?;
-            let msg = ClientMessage {
-                timestamp: (self.clock)().max(0) as u64,
-                payload: Some(Payload::FriendListSync(FriendListSync {
-                    version: list.version,
-                    friends: list.friends.iter().map(Friend::to_proto).collect(),
-                })),
-            };
-            let results = self.sender.send_one(&self_creds.user_id, &msg).await;
-            for r in results {
-                if r.status != SubmissionStatus::Accepted {
-                    self.log(format!(
-                        "FRIEND_LIST_SYNC v{} not accepted by an own device: {}",
-                        list.version,
-                        r.failure_reason()
-                    ));
+        self.db
+            .write_tx(move |ctx| {
+                match friend_store::get(ctx.conn, &user_id)?.map(|f| f.status) {
+                    Some(FriendStatus::Accepted) => return Ok(()),
+                    Some(FriendStatus::PendingReceived) => {
+                        return accept_in_tx(ctx, &user_id, now);
+                    }
+                    Some(FriendStatus::PendingSent) => {}
+                    None => {
+                        friend_store::add(
+                            ctx,
+                            &user_id,
+                            &username,
+                            FriendStatus::PendingSent,
+                            now,
+                        )?;
+                    }
                 }
-            }
-            Ok(())
-        }
-        .await;
-        if let Err(e) = res {
-            self.log(format!("FRIEND_LIST_SYNC not sent: {e}"));
-        }
+                outbox::enqueue(ctx, [&user_id], &request, now + MAX_EPHEMERAL_AGE_MS)
+            })
+            .await
     }
 
     /// Applies a local trust change to friend `user_id`. Trust lives only on this device, so
@@ -163,7 +107,7 @@ impl ObscuraClient {
     pub(super) async fn update_identity(
         &self,
         user_id: String,
-        update: fn(&rusqlite::Connection, &str) -> Result<bool, ObscuraError>,
+        update: fn(&Connection, &str) -> Result<bool, ObscuraError>,
     ) -> Result<(), ObscuraError> {
         self.db
             .write_tx(move |ctx| {
@@ -177,7 +121,27 @@ impl ObscuraClient {
     }
 }
 
-fn require_friend(conn: &rusqlite::Connection, user_id: &str) -> Result<(), ObscuraError> {
+/// Accepts a known friend and owes them the acceptance, which also answers a request repeated
+/// by someone already accepted.
+pub(super) fn accept_in_tx(
+    ctx: &DbContext<'_>,
+    user_id: &str,
+    now_ms: i64,
+) -> Result<(), ObscuraError> {
+    let acceptance = ClientMessage {
+        timestamp: now_ms.max(0) as u64,
+        payload: Some(Payload::FriendAccept(FriendAccept {})),
+    };
+    outbox::enqueue(
+        ctx,
+        [&user_id.to_owned()],
+        &acceptance,
+        now_ms + MAX_EPHEMERAL_AGE_MS,
+    )?;
+    friend_store::accept(ctx, user_id, now_ms)
+}
+
+fn require_friend(conn: &Connection, user_id: &str) -> Result<(), ObscuraError> {
     match friend_store::get(conn, user_id)? {
         Some(_) => Ok(()),
         None => Err(ObscuraError::invalid_arg("Not a friend")),

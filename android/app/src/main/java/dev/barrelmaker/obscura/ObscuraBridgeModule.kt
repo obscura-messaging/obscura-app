@@ -40,6 +40,7 @@ private enum class BridgeEvent(val type: String) {
     FRIENDS_CHANGED("friendsChanged"),
     IDENTITY_CHANGED("identityChanged"),
     MESSAGE_RECEIVED("messageReceived"),
+    ENTRY_DELIVERED("entryDelivered"),
     TYPING_CHANGED("typingChanged"),
     PUSH_TOKEN_RECEIVED("pushTokenReceived"),
 }
@@ -168,6 +169,8 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
         override fun onIdentityChanged() = emit(BridgeEvent.IDENTITY_CHANGED)
         override fun onMessageReceived(model: EntryModel) =
             emit(BridgeEvent.MESSAGE_RECEIVED) { putString("model", model.toJsString()) }
+        override fun onEntryDelivered(model: EntryModel) =
+            emit(BridgeEvent.ENTRY_DELIVERED) { putString("model", model.toJsString()) }
         override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) =
             emit(BridgeEvent.TYPING_CHANGED) {
                 putString("peerUserId", peerUserId)
@@ -579,7 +582,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             val recipients = if (capture.hasKey("recipientUserIds")) {
                 capture.getArray("recipientUserIds")?.toArrayList()?.map { it as String }.orEmpty()
             } else emptyList()
-            val result = requireClient().sendCapture(
+            requireClient().sendCapture(
                 filePath = safePath,
                 mediaType = mediaTypeFromWire(string("mediaType")),
                 caption = string("caption") ?: "",
@@ -588,10 +591,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
                 peerUserIds = recipients,
                 toStory = capture.hasKey("toStory") && capture.getBoolean("toStory"),
             )
-            Arguments.createMap().apply {
-                putArray("undeliveredUserIds", Arguments.fromList(result.undeliveredPeerUserIds))
-                putBoolean("storyUndelivered", result.storyUndelivered)
-            }
+            null
         }
     }
 
@@ -918,13 +918,6 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun flushOutbox(promise: Promise) {
-        promise.settle("FLUSH_OUTBOX_ERROR") {
-            requireClient().flushOutbox()
-        }
-    }
-
-    @ReactMethod
     fun sweepExpired(promise: Promise) {
         promise.settle("SWEEP_EXPIRED_ERROR") {
             Arguments.createArray().apply {
@@ -947,6 +940,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             putDouble("sentAt", m.sentAt.toDouble())
             val viewedAt = m.viewedAt
             if (viewedAt != null) putDouble("viewedAt", viewedAt.toDouble()) else putNull("viewedAt")
+            putBoolean("sending", m.sending)
             when (val c = m.content) {
                 is ConversationContent.Message -> {
                     putString("kind", "message")
@@ -969,6 +963,7 @@ class ObscuraBridgeModule(reactContext: ReactApplicationContext) :
             putDouble("sentAt", s.sentAt.toDouble())
             putString("content", s.content)
             putString("captionMeta", s.captionMeta)
+            putBoolean("sending", s.sending)
             val att = s.attachment
             if (att != null) putMap("attachment", attachmentToMap(att)) else putNull("attachment")
         }

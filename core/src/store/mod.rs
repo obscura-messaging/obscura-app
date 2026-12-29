@@ -17,6 +17,7 @@ pub mod device_store;
 pub mod friend_store;
 pub mod history_sync;
 pub mod identity_store;
+pub mod outbox;
 pub mod signal_store;
 
 /// `SCHEMA` runs on every open, so a new table needs no bump: an existing database gains it.
@@ -85,6 +86,9 @@ pub enum PostCommitEffect {
     FriendsChanged,
     FriendRequestReceived,
     EntryInboxed(EntryModel),
+    /// An entry stopped sending.
+    EntryDelivered(EntryModel),
+    DeliveryOwed,
 }
 
 pub type EffectDispatcher = Arc<dyn Fn(PostCommitEffect) + Send + Sync>;
@@ -309,7 +313,7 @@ impl DbHandle {
                  DELETE FROM signal_prekey_state;
                  DELETE FROM signal_sessions;
                  DELETE FROM processed_envelopes;
-                 DELETE FROM pending_friend_replies;
+                 DELETE FROM outbox;
                  DELETE FROM conversation_entries;
                  DELETE FROM story_entries;
                  DELETE FROM profile_entries;
@@ -552,10 +556,13 @@ CREATE TABLE IF NOT EXISTS processed_envelopes (
     envelope_id TEXT NOT NULL PRIMARY KEY
 );
 
-CREATE TABLE IF NOT EXISTS pending_friend_replies (
-    envelope_id TEXT NOT NULL PRIMARY KEY,
-    peer_user_id TEXT NOT NULL,
-    action TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS outbox (
+    seq INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL,
+    recipient_user_id TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    expires_at INTEGER NOT NULL,
+    UNIQUE (key, recipient_user_id)
 );
 
 CREATE TABLE IF NOT EXISTS conversation_entries (
@@ -573,8 +580,7 @@ CREATE TABLE IF NOT EXISTS conversation_entries (
     media_type TEXT,
     caption TEXT,
     caption_meta TEXT,
-    display_duration INTEGER NOT NULL,
-    undelivered INTEGER NOT NULL DEFAULT 0
+    display_duration INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS conversation_entries_expires_at ON conversation_entries(expires_at);
@@ -589,8 +595,7 @@ CREATE TABLE IF NOT EXISTS story_entries (
     content_key BLOB,
     nonce BLOB,
     media_type TEXT,
-    caption_meta TEXT,
-    undelivered INTEGER NOT NULL DEFAULT 0
+    caption_meta TEXT
 );
 
 CREATE INDEX IF NOT EXISTS story_entries_expires_at ON story_entries(expires_at);
@@ -600,8 +605,7 @@ CREATE TABLE IF NOT EXISTS profile_entries (
     author_device_id TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     display_name TEXT NOT NULL,
-    bio TEXT NOT NULL,
-    undelivered INTEGER NOT NULL DEFAULT 0
+    bio TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS erased_entries (

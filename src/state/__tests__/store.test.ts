@@ -12,7 +12,6 @@ import {
   refreshFriends,
   resetSession,
   logout,
-  flushOutboxFromStore,
   sweepAndRefresh,
   subscribeToLaunchScreen,
   loadDebugLog,
@@ -137,6 +136,7 @@ describe('logout & sessionEpoch race protection', () => {
           authorUserId: BOB,
           sentAt: 1,
           viewedAt: null,
+          sending: false,
           content: 'hi',
         },
       ],
@@ -293,7 +293,7 @@ describe('slice refresh & coalescing', () => {
     expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_race']);
   });
 
-  it('coalesces concurrent refreshStories, refreshProfiles, flushOutboxFromStore, and sweepAndRefresh calls into at most one in-flight + one trailing pass', async () => {
+  it('coalesces concurrent refreshStories, refreshProfiles, and sweepAndRefresh calls into at most one in-flight + one trailing pass', async () => {
     bridge.__setSweepResult(['story']);
     bridge.__calls.length = 0;
 
@@ -305,30 +305,19 @@ describe('slice refresh & coalescing', () => {
     expect(bridge.__calls.filter(c => c === 'getProfiles')).toHaveLength(2);
 
     bridge.__calls.length = 0;
-    await Promise.all([flushOutboxFromStore(), flushOutboxFromStore(), flushOutboxFromStore()]);
-    expect(bridge.__calls.filter(c => c === 'flushOutbox')).toHaveLength(2);
-
-    bridge.__calls.length = 0;
     await Promise.all([sweepAndRefresh(), sweepAndRefresh(), sweepAndRefresh()]);
     expect(bridge.__calls.filter(c => c === 'sweepExpired')).toHaveLength(2);
   });
 
-  it('swallows refresh, flushOutbox, sweepExpired, event handler, and bootstrap failures rather than rejecting', async () => {
+  it('swallows refresh, sweepExpired, event handler, and bootstrap failures rather than rejecting', async () => {
     session();
     bridge.__failNext('getMessages', 'STORAGE_ERROR');
     bridge.__failNext('getStories', 'STORAGE_ERROR');
     bridge.__failNext('getProfiles', 'STORAGE_ERROR');
-    bridge.__failNext('flushOutbox', 'STORAGE_ERROR');
     bridge.__failNext('sweepExpired', 'STORAGE_ERROR');
 
     await expect(
-      Promise.all([
-        refreshMessages(),
-        refreshStories(),
-        refreshProfiles(),
-        flushOutboxFromStore(),
-        sweepAndRefresh(),
-      ]),
+      Promise.all([refreshMessages(), refreshStories(), refreshProfiles(), sweepAndRefresh()]),
     ).resolves.toBeDefined();
 
     bridge.__failNext('getFriends', 'STORAGE_ERROR');
@@ -350,7 +339,7 @@ describe('slice refresh & coalescing', () => {
 });
 
 describe('event and lifecycle sync triggers', () => {
-  it('refreshes all slices, flushes outbox, and sweeps expired on reconnect', async () => {
+  it('refreshes all slices and sweeps expired on reconnect', async () => {
     session();
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
 
@@ -358,7 +347,6 @@ describe('event and lifecycle sync triggers', () => {
 
     expect(useStore.getState().connState).toBe('connected');
     expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_1']);
-    expect(bridge.__calls).toContain('flushOutbox');
     expect(bridge.__calls).toContain('sweepExpired');
   });
 
@@ -375,7 +363,7 @@ describe('event and lifecycle sync triggers', () => {
     },
   );
 
-  it('refreshes and sweeps on foreground, flushing outbox only while connected', async () => {
+  it('refreshes and sweeps on foreground, connected or not', async () => {
     session();
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
 
@@ -383,13 +371,6 @@ describe('event and lifecycle sync triggers', () => {
     bridge.__calls.length = 0;
     await applyObscuraEvent({ type: 'appStateChanged', state: 'active' });
     expect(useStore.getState().messages.map(m => m.id)).toEqual(['dm_1']);
-    expect(bridge.__calls).toContain('sweepExpired');
-    expect(bridge.__calls).not.toContain('flushOutbox');
-
-    useStore.setState({ connState: 'connected' });
-    bridge.__calls.length = 0;
-    await applyObscuraEvent({ type: 'appStateChanged', state: 'active' });
-    expect(bridge.__calls).toContain('flushOutbox');
     expect(bridge.__calls).toContain('sweepExpired');
   });
 
@@ -408,16 +389,17 @@ describe('event and lifecycle sync triggers', () => {
     ['seen', 'getMessages'],
     ['story', 'getStories'],
     ['profile', 'getProfiles'],
-  ])('refreshes only the affected slice on messageReceived (%s)', async (model, expectedCall) => {
+  ])('refreshes only the affected slice for a changed %s', async (model, expectedCall) => {
     session();
     bridge.__deliverMessage({ id: 'dm_1', peerUserId: BOB, authorUserId: BOB, content: 'hello' });
     bridge.__deliverStory({ id: 's_1', authorUserId: BOB, content: 'story' });
     bridge.__deliverProfile({ userId: BOB, displayName: 'Bobby' });
-    bridge.__calls.length = 0;
 
-    await applyObscuraEvent({ type: 'messageReceived', model });
-
-    expect(bridge.__calls).toEqual([expectedCall]);
+    for (const type of ['messageReceived', 'entryDelivered'] as const) {
+      bridge.__calls.length = 0;
+      await applyObscuraEvent({ type, model });
+      expect(bridge.__calls).toEqual([expectedCall]);
+    }
     expect(useStore.getState().messages.map(m => m.id)).toEqual(
       expectedCall === 'getMessages' ? ['dm_1'] : [],
     );

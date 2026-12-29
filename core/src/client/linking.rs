@@ -289,16 +289,14 @@ impl ObscuraClient {
             )
             .await?;
 
-        let post_provision_res: Result<(), ObscuraError> = async {
-            if let Some(ref history) = bundle.history {
-                self.restore_history_snapshot(history).await?;
-            }
-            self.connect().await
-        }
-        .await;
-
+        let restored = match bundle.history {
+            Some(ref history) => self.restore_history_snapshot(history).await,
+            None => Ok(()),
+        };
+        // The device is installed whatever became of its history, so it must come online.
+        let connected = self.connect().await;
         self.auth.publish_authenticated();
-        post_provision_res
+        restored.and(connected)
     }
 
     async fn await_approval(

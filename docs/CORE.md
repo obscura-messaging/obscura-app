@@ -76,13 +76,28 @@ via UniFFI avoids maintaining two parallel protocol, storage, and protobuf stack
   device sets with `device_mismatches` while settling complete recipients in the
   first round, so the sender discovers newly linked peer or own devices without
   polling.
-- **Persist-before-ack and `pending_friend_replies`:** Acknowledging an envelope
-  deletes the server's copy, and committing `message_decrypt` spends the ratchet
-  message key so a redelivery returns `DuplicatedMessage` without plaintext.
-  Recording `pending_friend_replies` inside the decrypt transaction for crossed
-  or re-added friend requests ensures that if the post-transaction network reply
-  fails before acknowledgement, redelivery completes the reply before
-  acknowledging.
+- **One transactional outbox:** Committing a change locally and then trying the
+  network once leaves devices disagreeing for good whenever the app dies or the
+  request fails in between. Everything owed to another device is therefore a
+  row written in the transaction that makes it owed, and one worker sends it
+  until every device of that recipient has it. Delivery is at least once, which
+  is safe because receivers ignore an entry, version or status they already
+  have. Operations return once committed, so being offline is not an error,
+  and the user's own devices are a recipient like any other. Typing signals
+  are worthless late and are never queued.
+- **Outbox rows die with what they carry:** A row holds the plaintext and media
+  keys of its entry, so erasing the entry deletes its rows in the same
+  transaction. The seen receipt is owed separately, because the message it
+  names is erased minutes after viewing. Rows are cleared by sequence number
+  rather than key, so a profile or friend list replaced while its predecessor
+  is being sent stays owed.
+- **Refusals wait, failures retry:** A request the server refuses fails the
+  same way every time, so it is tried again only with the next delivery instead
+  of on a timer, and never holds up other recipients or messages.
+- **Persist before ack:** Acknowledging an envelope deletes the server's copy,
+  and decrypting spends the ratchet message key, so a redelivery cannot be read
+  again. The decrypt transaction therefore also records the envelope and
+  everything it causes, including a reply to a friend request.
 - **Retry-safe expiry and WAL truncation:** Recording expired attachment IDs in
   `pending_media_purges` inside the `sweepExpired` transaction (with
   `PRAGMA secure_delete = ON`) and truncating the WAL afterwards guarantees that

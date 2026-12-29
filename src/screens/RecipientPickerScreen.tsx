@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, FlatList, StyleSheet } from 'react-native
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { errorMessage } from '../domain/errors';
-import { sendButtonLabel, sendOutcomeToast } from '../domain/friends';
+import { sendButtonLabel, sendingMessage } from '../domain/friends';
 import { toast } from '../components/Toast';
 import { CheckIcon } from '../components/icons';
 import { Avatar } from '../components/Avatar';
@@ -35,12 +35,10 @@ export function RecipientPickerScreen({ route }: RootStackScreenProps<'Recipient
     if (recipients.length === 0 && !includeStory) return;
     setSending(true);
     try {
-      const undelivered = await sendCapture(route.params, recipients, includeStory);
+      await sendCapture(route.params, recipients, includeStory);
       // Off the stack, so the sent capture cannot be navigated back into.
       nav.popToTop();
-      const outcome = sendOutcomeToast(recipients.length, includeStory, undelivered);
-      if (outcome.kind === 'error') toast.error(outcome.message);
-      else toast.success(outcome.message);
+      toast.success(sendingMessage(recipients.length, includeStory));
     } catch (e) {
       toast.error(errorMessage(e));
       setSending(false);

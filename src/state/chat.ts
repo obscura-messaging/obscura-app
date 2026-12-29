@@ -18,12 +18,10 @@ export async function notifyTyping(
 }
 
 export async function sendChatMessage(friendUserId: string, content: string): Promise<void> {
-  await Obscura.stopTyping(friendUserId).catch(e => logError('typing.stop', e));
-  try {
-    await Obscura.sendMessage(friendUserId, content);
-  } finally {
-    await refreshMessages();
-  }
+  // Not awaited: offline, the signal would hold the message back until it times out.
+  Obscura.stopTyping(friendUserId).catch(e => logError('typing.stop', e));
+  await Obscura.sendMessage(friendUserId, content);
+  await refreshMessages();
 }
 
 export function nextPeerTypingState(

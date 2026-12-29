@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio_util::sync::CancellationToken;
@@ -13,6 +14,9 @@ use crate::lifecycle::PushDrainOutcome;
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
 use crate::redact::RedactingLogger;
 use crate::types::{AuthState, ObscuraClientConfig, PushPlatform};
+
+/// How long a suspend waits for deliveries under way, within the host's background task.
+const SUSPEND_DELIVERY_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct SessionManagerConfig {
@@ -459,6 +463,9 @@ impl SessionManager {
             handle.cancel.cancel();
             let _ = handle.done_rx.wait_for(|&done| done).await;
         }
+        if let Some(client) = self.inner.current_client() {
+            client.finish_delivery(SUSPEND_DELIVERY_GRACE).await;
+        }
         let _guard = self.inner.lifecycle_mutex.lock().await;
         if self.inner.app_in_foreground.load(Ordering::Acquire) {
             return;
@@ -580,6 +587,7 @@ mod tests {
         fn on_identity_changed(&self) {}
         fn on_friend_request_received(&self) {}
         fn on_message_received(&self, _: EntryModel) {}
+        fn on_entry_delivered(&self, _: EntryModel) {}
         fn on_peer_typing_changed(&self, _: String, _: bool) {}
     }
 

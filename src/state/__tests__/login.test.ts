@@ -79,7 +79,45 @@ describe('logIn', () => {
   });
 });
 
+describe('offline sign-in', () => {
+  it.each<[string, () => Promise<unknown>]>([
+    ['logIn', () => logIn('alice', 'password-1234')],
+    ['register', () => register('alice', 'password-1234')],
+    ['resetAccount', () => resetAccount('alice', 'password-1234')],
+  ])('%s enters the session when only the first connect failed', async (_name, signIn) => {
+    bridge.__failNext('connect', 'CONNECTION_FAILED');
+
+    await signIn();
+
+    expect(sessionStatus()).toBe('signedIn');
+    expect(bridge.connectionState).toBe('disconnected');
+  });
+
+  it('rejects with the connect error when the server ended the session', async () => {
+    jest.spyOn(bridge, 'connect').mockImplementationOnce(async () => {
+      bridge.__setAuthState('loggedOut');
+      throw Object.assign(new Error('Not authenticated'), { code: 'NOT_AUTHENTICATED' });
+    });
+
+    await expect(logIn('alice', 'password-1234')).rejects.toMatchObject({
+      code: 'NOT_AUTHENTICATED',
+    });
+    expect(sessionStatus()).toBe('signedOut');
+  });
+});
+
 describe('linkThisDevice', () => {
+  it('enters the session when the device was linked but its first connect failed', async () => {
+    jest.spyOn(bridge, 'completeLink').mockImplementationOnce(async () => {
+      bridge.__setAuthState('authenticated');
+      throw Object.assign(new Error('offline'), { code: 'CONNECTION_FAILED' });
+    });
+
+    await linkThisDevice('alice', 'password-1234', () => {});
+
+    expect(sessionStatus()).toBe('signedIn');
+  });
+
   it('shows the code, then signs in once the primary approves', async () => {
     const codes: string[] = [];
     const linking = linkThisDevice('alice', 'password-1234', code => codes.push(code));

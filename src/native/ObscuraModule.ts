@@ -44,13 +44,7 @@ export interface CaptureRequest {
   toStory: boolean;
 }
 
-/** What could not be delivered; the core stored those entries and retries them from the outbox. */
-export interface CaptureResult {
-  undeliveredUserIds: string[];
-  storyUndelivered: boolean;
-}
-
-/** The content models the core reports as changed, by `messageReceived` and `sweepExpired`. */
+/** The content models the core reports as changed, by events and `sweepExpired`. */
 export type EntryModel = 'directMessage' | 'pix' | 'seen' | 'story' | 'profile';
 
 export interface RawDirectMessageItem {
@@ -60,6 +54,7 @@ export interface RawDirectMessageItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
+  sending: boolean;
   content: string;
 }
 
@@ -70,6 +65,7 @@ export interface RawPixItem {
   authorUserId: string;
   sentAt: number;
   viewedAt: number | null;
+  sending: boolean;
   attachment: RawAttachment;
   caption: string | null;
   captionMeta: string | null;
@@ -85,6 +81,7 @@ export interface RawStoryItem {
   content: string;
   attachment?: RawAttachment | null;
   captionMeta: string | null;
+  sending: boolean;
 }
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'reconnecting' | 'connected';
@@ -156,13 +153,12 @@ export interface ObscuraBridge extends TurboModule, EventModule {
 
   getMessages(): Promise<RawConversationItem[]>;
   sendMessage(peerUserId: string, content: string): Promise<string>;
-  /** Rejects only if the upload fails; per-recipient failures are in the result. */
-  sendCapture(capture: CaptureRequest): Promise<CaptureResult>;
+  /** Resolves once uploaded and queued for every recipient; rejects, queueing nothing, if the upload fails. */
+  sendCapture(capture: CaptureRequest): Promise<void>;
   markSeen(entryId: string): Promise<void>;
   getStories(): Promise<RawStoryItem[]>;
   getProfiles(): Promise<ProfileItem[]>;
   updateProfile(displayName: string, bio: string): Promise<void>;
-  flushOutbox(): Promise<number>;
   sweepExpired(): Promise<EntryModel[]>;
 
   sendTyping(peerUserId: string): Promise<void>;
@@ -214,6 +210,7 @@ function toConversationItem(raw: RawConversationItem): ConversationItem {
       authorUserId: raw.authorUserId,
       sentAt: raw.sentAt,
       viewedAt: raw.viewedAt,
+      sending: raw.sending,
       content: raw.content,
     };
   }
@@ -224,6 +221,7 @@ function toConversationItem(raw: RawConversationItem): ConversationItem {
     authorUserId: raw.authorUserId,
     sentAt: raw.sentAt,
     viewedAt: raw.viewedAt,
+    sending: raw.sending,
     attachment: normalizeAttachment(raw.attachment),
     caption: raw.caption,
     captionMeta: parseCaptionMeta(raw.captionMeta),
@@ -239,6 +237,7 @@ function toStoryItem(raw: RawStoryItem): StoryItem {
     content: raw.content,
     attachment: raw.attachment ? normalizeAttachment(raw.attachment) : null,
     captionMeta: parseCaptionMeta(raw.captionMeta),
+    sending: raw.sending,
   };
 }
 
@@ -272,6 +271,8 @@ export type ObscuraEvent =
   /** A user's identity key changed; content-free, so re-read friends. */
   | { type: 'identityChanged' }
   | { type: 'messageReceived'; model: EntryModel }
+  /** An own entry of this model stopped `sending`. */
+  | { type: 'entryDelivered'; model: EntryModel }
   | { type: 'typingChanged'; peerUserId: string; typing: boolean }
   | { type: 'pushTokenReceived'; token: string };
 

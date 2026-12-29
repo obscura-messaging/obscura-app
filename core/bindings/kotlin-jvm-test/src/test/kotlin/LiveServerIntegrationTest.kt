@@ -162,6 +162,7 @@ private class LiveListener : ClientEventListener {
     override fun onIdentityChanged() {}
     override fun onFriendRequestReceived() { friendRequests.incrementAndGet() }
     override fun onMessageReceived(model: EntryModel) { models += model }
+    override fun onEntryDelivered(model: EntryModel) {}
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {}
 }
 
@@ -257,7 +258,7 @@ class LiveServerIntegrationTest {
             // The core only uploads photos that parse as JPEG: SOI, one scan, EOI.
             val jpeg = intArrayOf(0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, 0x34, 0xFF, 0xD9)
             Files.write(sampleImg, ByteArray(jpeg.size) { jpeg[it].toByte() })
-            val captureRes = alice.sendCapture(
+            alice.sendCapture(
                 filePath = sampleImg.toString(),
                 mediaType = MediaType.PHOTO,
                 caption = "live pix",
@@ -266,8 +267,6 @@ class LiveServerIntegrationTest {
                 peerUserIds = listOf(bobId),
                 toStory = true,
             )
-            assertTrue(captureRes.undeliveredPeerUserIds.isEmpty())
-            assertEquals(false, captureRes.storyUndelivered)
 
             waitUntil {
                 bob.getMessages().any { it.content is ConversationContent.Pix } &&

@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,24 +14,24 @@ use crate::crypto::prekeys;
 use crate::error::ObscuraError;
 use crate::lifecycle::{AppLifecycle, GenericNotice, PushDrainOutcome};
 use crate::messaging::messenger::Messenger;
-use crate::messaging::sender::{MessageSender, SendReport};
+use crate::messaging::sender::MessageSender;
 use crate::network::api::APIClient;
 use crate::network::gateway::Gateway;
 use crate::network::transport::{ClientEventListener, ObscuraLogger, SessionStorage, Transport};
-use crate::proto::client::ClientMessage;
 use crate::redact::{RedactingLogger, redact};
 use crate::store::content_store;
 use crate::store::device_store;
 use crate::store::friend_store;
 use crate::store::{DbHandle, EffectDispatcher, PostCommitEffect, identity_store};
 use crate::types::{
-    AuthState, CaptureResult, ConnectionState, ConversationItem, DeviceInfo, EntryModel, Friend,
-    FriendStatus, LinkRequest, LoginScenario, MediaType, ObscuraClientConfig, ProfileItem,
-    PushPlatform, StoryItem, SubmissionResult, TypingState,
+    AuthState, ConnectionState, ConversationItem, DeviceInfo, EntryModel, Friend, LinkRequest,
+    LoginScenario, MediaType, ObscuraClientConfig, ProfileItem, PushPlatform, StoryItem,
+    TypingState,
 };
 use crate::wire::friend_code;
 use crate::wire::typing::{TypingTracker, typing_conv_id};
 
+mod delivery;
 mod friends;
 mod linking;
 mod media;
@@ -42,10 +42,18 @@ mod session;
 pub(crate) use linking::LinkTicket;
 pub use media::AttachmentUpload;
 
+use delivery::Delivery;
 use linking::LinkCoordinator;
 
 const MESSAGE_RECEIVED_CAPACITY: usize = 100;
 const DEBUG_LOG_SIZE: usize = 200;
+
+/// Queued by an effect for the listener, which must not be called from inside the operation
+/// that caused it.
+enum EntryNotice {
+    Received(EntryModel),
+    Delivered(EntryModel),
+}
 
 #[derive(uniffi::Object)]
 pub struct ObscuraClient {
@@ -61,10 +69,9 @@ pub struct ObscuraClient {
     push_platform: PushPlatform,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     debug_log: Arc<Mutex<VecDeque<String>>>,
-    entry_dispatcher_job: Mutex<Option<JoinHandle<()>>>,
-    receive_job: Mutex<Option<JoinHandle<()>>>,
+    delivery: Arc<Delivery>,
+    jobs: Mutex<Vec<JoinHandle<()>>>,
     prekey_sync_tx: mpsc::UnboundedSender<()>,
-    prekey_sync_job: Mutex<Option<JoinHandle<()>>>,
     prekey_check_interval_ms: AtomicI64,
     prekey_sync_spacing_ms: AtomicI64,
     processed_envelopes_tx: watch::Sender<u64>,
@@ -310,7 +317,7 @@ impl ObscuraClient {
         display_duration: i32,
         peer_user_ids: Vec<String>,
         to_story: bool,
-    ) -> Result<CaptureResult, ObscuraError> {
+    ) -> Result<(), ObscuraError> {
         self.send_capture_impl(
             file_path,
             media_type,
@@ -353,10 +360,6 @@ impl ObscuraClient {
         self.update_profile_impl(display_name, bio).await
     }
 
-    pub async fn flush_outbox(&self) -> Result<i32, ObscuraError> {
-        self.flush_outbox_impl().await
-    }
-
     pub async fn sweep_expired(&self) -> Result<Vec<EntryModel>, ObscuraError> {
         self.sweep_expired_at((self.clock)()).await
     }
@@ -397,29 +400,8 @@ impl Drop for ObscuraClient {
         self.gateway.disconnect();
         self.auth.stop_background_tasks();
         self.typing.clear();
-        if let Some(j) = self
-            .receive_job
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            j.abort();
-        }
-        if let Some(j) = self
-            .prekey_sync_job
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            j.abort();
-        }
-        if let Some(j) = self
-            .entry_dispatcher_job
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            j.abort();
+        for job in self.take_jobs() {
+            job.abort();
         }
         self.db.signal_shutdown();
     }
@@ -438,6 +420,7 @@ impl ObscuraClient {
         let logger = RedactingLogger::wrap(logger);
 
         let debug_log = Arc::new(Mutex::new(VecDeque::with_capacity(DEBUG_LOG_SIZE)));
+        let delivery = Arc::new(Delivery::default());
         let entry_queue = Arc::new(Mutex::new(VecDeque::with_capacity(
             MESSAGE_RECEIVED_CAPACITY,
         )));
@@ -451,6 +434,16 @@ impl ObscuraClient {
         let notify_for_eff = Arc::clone(&entry_notify);
         let lifecycle = Arc::new(AppLifecycle::default());
         let lifecycle_for_eff = Arc::clone(&lifecycle);
+        let delivery_for_eff = Arc::clone(&delivery);
+        let queue_notice = move |notice| {
+            let mut q = queue_for_eff.lock().unwrap_or_else(|p| p.into_inner());
+            if q.len() >= MESSAGE_RECEIVED_CAPACITY {
+                q.pop_front();
+            }
+            q.push_back(notice);
+            drop(q);
+            notify_for_eff.notify_one();
+        };
         let dispatcher: EffectDispatcher = Arc::new(move |effect| match effect {
             PostCommitEffect::IdentityChanged(_) => {
                 append_log(
@@ -473,14 +466,12 @@ impl ObscuraClient {
                 if let Some(notice) = GenericNotice::for_entry(model) {
                     lifecycle_for_eff.update(|lc| lc.observe(notice));
                 }
-                let mut q = queue_for_eff.lock().unwrap_or_else(|p| p.into_inner());
-                if q.len() >= MESSAGE_RECEIVED_CAPACITY {
-                    q.pop_front();
-                }
-                q.push_back(model);
-                drop(q);
-                notify_for_eff.notify_one();
+                queue_notice(EntryNotice::Received(model));
             }
+            PostCommitEffect::EntryDelivered(model) => {
+                queue_notice(EntryNotice::Delivered(model));
+            }
+            PostCommitEffect::DeliveryOwed => delivery_for_eff.wake(),
         });
         let db = DbHandle::open(
             config.database_path.as_deref(),
@@ -539,6 +530,7 @@ impl ObscuraClient {
                         })
                     });
                 let listener_for_gw = Arc::clone(&listener);
+                let delivery_for_gw = Arc::clone(&delivery);
                 let debug_for_gw = Arc::clone(&debug_log);
                 let logger_for_gw = Arc::clone(&logger);
                 let clock_for_gw = Arc::clone(&clock);
@@ -546,7 +538,12 @@ impl ObscuraClient {
                     api.clone(),
                     transport,
                     before_connect,
-                    Arc::new(move |st| listener_for_gw.on_connection_state_changed(st)),
+                    Arc::new(move |st| {
+                        if st == ConnectionState::Connected {
+                            delivery_for_gw.wake();
+                        }
+                        listener_for_gw.on_connection_state_changed(st);
+                    }),
                     Arc::new(move |msg| {
                         append_log(&debug_for_gw, &logger_for_gw, (clock_for_gw)(), &msg);
                     }),
@@ -597,10 +594,9 @@ impl ObscuraClient {
             push_platform: config.push_platform,
             clock: Arc::clone(&clock),
             debug_log: Arc::clone(&debug_log),
-            entry_dispatcher_job: Mutex::new(None),
-            receive_job: Mutex::new(None),
+            delivery: Arc::clone(&delivery),
+            jobs: Mutex::default(),
             prekey_sync_tx,
-            prekey_sync_job: Mutex::new(None),
             prekey_check_interval_ms: AtomicI64::new(prekeys::CHECK_INTERVAL_MS as i64),
             prekey_sync_spacing_ms: AtomicI64::new(prekeys::SYNC_SPACING_MS as i64),
             processed_envelopes_tx,
@@ -622,18 +618,17 @@ impl ObscuraClient {
                     let mut q = queue_for_disp.lock().unwrap_or_else(|p| p.into_inner());
                     q.pop_front()
                 };
-                if let Some(model) = next {
-                    listener_for_disp.on_message_received(model);
-                } else {
-                    notify_for_disp.notified().await;
+                match next {
+                    Some(EntryNotice::Received(model)) => {
+                        listener_for_disp.on_message_received(model);
+                    }
+                    Some(EntryNotice::Delivered(model)) => {
+                        listener_for_disp.on_entry_delivered(model);
+                    }
+                    None => notify_for_disp.notified().await,
                 }
             }
         });
-        *client
-            .entry_dispatcher_job
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(disp_job);
-
         let weak_for_recv = Arc::downgrade(&client);
         let gw_for_recv = client.gateway.clone();
         let recv_job = crate::runtime::spawn(async move {
@@ -645,8 +640,6 @@ impl ObscuraClient {
                 c.receive_envelope(env).await;
             }
         });
-        *client.receive_job.lock().unwrap_or_else(|p| p.into_inner()) = Some(recv_job);
-
         let weak_for_pk = Arc::downgrade(&client);
         let weak_for_pk_timer = Arc::downgrade(&client);
         let pk_job = crate::runtime::spawn(async move {
@@ -679,10 +672,9 @@ impl ObscuraClient {
             }
             timer.abort();
         });
-        *client
-            .prekey_sync_job
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(pk_job);
+        let delivery_job = delivery.spawn_worker(Arc::downgrade(&client));
+        *client.jobs.lock().unwrap_or_else(|p| p.into_inner()) =
+            vec![disp_job, recv_job, pk_job, delivery_job];
 
         Ok(client)
     }
@@ -695,53 +687,15 @@ impl ObscuraClient {
     }
 
     pub(super) async fn require_primary(&self) -> Result<Credentials, ObscuraError> {
-        let creds = self.require_fresh_token().await?;
+        let creds = self.auth.require_credentials()?;
         if !self.is_primary().await? {
             return Err(ObscuraError::NotPrimary);
         }
         Ok(creds)
     }
 
-    pub(super) async fn accepted_friend_ids(
-        &self,
-        self_user_id: &str,
-    ) -> Result<HashSet<String>, ObscuraError> {
-        let all = self.db.read(friend_store::get_all).await?;
-        Ok(all
-            .into_iter()
-            .filter(|f| f.status == FriendStatus::Accepted && f.user_id != self_user_id)
-            .map(|f| f.user_id)
-            .collect())
-    }
-
-    pub(super) async fn send_to_peers_and_self(
-        &self,
-        self_user_id: &str,
-        peers: &[String],
-        message: &ClientMessage,
-    ) -> SendReport {
-        let peers = dedup_peers(peers, self_user_id);
-        if crate::messaging::sender::is_silent(message) {
-            let mut targets = peers;
-            targets.push(self_user_id.to_owned());
-            let results = self.sender.send(&targets, message).await;
-            let (self_sync, recipients) =
-                results.into_iter().partition(|r| r.user_id == self_user_id);
-            SendReport {
-                recipients,
-                self_sync,
-            }
-        } else {
-            let recipients = self.sender.send(&peers, message).await;
-            let self_sync = self
-                .sender
-                .send_silent(&[self_user_id.to_owned()], message)
-                .await;
-            SendReport {
-                recipients,
-                self_sync,
-            }
-        }
+    pub(super) fn take_jobs(&self) -> Vec<JoinHandle<()>> {
+        std::mem::take(&mut *self.jobs.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
     pub fn log(&self, message: impl AsRef<str>) {
@@ -751,32 +705,6 @@ impl ObscuraClient {
             (self.clock)(),
             message.as_ref(),
         );
-    }
-}
-
-pub(super) fn dedup_peers(peers: &[String], self_user_id: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    peers
-        .iter()
-        .filter(|p| p.as_str() != self_user_id && seen.insert(p.as_str()))
-        .cloned()
-        .collect()
-}
-
-pub(super) fn send_failed(model: EntryModel, report: &SendReport) -> ObscuraError {
-    let reasons: Vec<String> = report
-        .recipients
-        .iter()
-        .map(SubmissionResult::failure_reason)
-        .collect();
-    if reasons.is_empty() {
-        ObscuraError::send_failed(format!("{} reached none of its recipients", model.as_str()))
-    } else {
-        ObscuraError::send_failed(format!(
-            "{} reached none of its recipients: {}",
-            model.as_str(),
-            reasons.join("; ")
-        ))
     }
 }
 

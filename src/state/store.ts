@@ -205,15 +205,6 @@ export async function refreshAll(): Promise<void> {
   await Promise.all([refreshMessages(), refreshStories(), refreshProfiles()]);
 }
 
-/** Retry entries whose send reached nobody. */
-export const flushOutboxFromStore: () => Promise<void> = coalesce(async () => {
-  try {
-    await Obscura.flushOutbox();
-  } catch (e) {
-    logError('outbox.flush', e);
-  }
-});
-
 export const sweepAndRefresh: () => Promise<void> = coalesce(async () => {
   try {
     const touched = await Obscura.sweepExpired();
@@ -223,9 +214,9 @@ export const sweepAndRefresh: () => Promise<void> = coalesce(async () => {
   }
 });
 
-/** Everything "the network or the app came back" means: receive, retry and expire. */
+/** Everything "the network or the app came back" means: receive and expire. */
 async function syncAll(): Promise<void> {
-  await Promise.all([refreshAll(), flushOutboxFromStore(), sweepAndRefresh()]);
+  await Promise.all([refreshAll(), sweepAndRefresh()]);
 }
 
 const SWEEP_INTERVAL_MS = 30 * 1000;
@@ -234,19 +225,13 @@ const SWEEP_INTERVAL_MS = 30 * 1000;
 
 /** Send a seen receipt for an entry this user received. */
 export async function markSeen(entryId: string): Promise<void> {
-  try {
-    await Obscura.markSeen(entryId);
-  } finally {
-    await refreshMessages();
-  }
+  await Obscura.markSeen(entryId);
+  await refreshMessages();
 }
 
 export async function saveOwnProfile(displayName: string, bio: string): Promise<void> {
-  try {
-    await Obscura.updateProfile(displayName, bio);
-  } finally {
-    await refreshProfiles();
-  }
+  await Obscura.updateProfile(displayName, bio);
+  await refreshProfiles();
 }
 
 // ─── Session & Friends ───────────────────────────────────
@@ -322,16 +307,8 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
       else if (useStore.getState().session.status !== 'signedIn') await loadSession();
       return;
     case 'appStateChanged':
-      // Native code may have stored rows while JS was suspended; only flush the outbox if connected.
-      if (event.state === 'active') {
-        await Promise.all([
-          refreshAll(),
-          useStore.getState().connState === 'connected'
-            ? flushOutboxFromStore()
-            : Promise.resolve(),
-          sweepAndRefresh(),
-        ]);
-      }
+      // Native code may have stored rows while JS was suspended.
+      if (event.state === 'active') await syncAll();
       return;
     case 'pushTokenReceived':
       if (useStore.getState().session.status === 'signedIn') {
@@ -339,6 +316,7 @@ export async function applyObscuraEvent(event: ObscuraEvent): Promise<void> {
       }
       return;
     case 'messageReceived':
+    case 'entryDelivered':
       await refreshSlicesForModels([event.model]);
       return;
   }

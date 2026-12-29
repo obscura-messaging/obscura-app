@@ -311,6 +311,9 @@ pub struct ConversationItem {
     pub sent_at: i64,
     pub viewed_at: Option<i64>,
     pub content: ConversationContent,
+    /// Still owed to a recipient other than the author's own devices. Derived on read from the
+    /// outbox; ignored when an entry is written or encoded.
+    pub sending: bool,
 }
 
 impl ConversationItem {
@@ -329,6 +332,7 @@ impl ConversationItem {
             sent_at,
             viewed_at,
             content: ConversationContent::Message { text },
+            sending: false,
         }
     }
 
@@ -356,6 +360,7 @@ impl ConversationItem {
                 caption_meta,
                 display_duration,
             },
+            sending: false,
         }
     }
 
@@ -450,6 +455,9 @@ pub struct StoryItem {
     pub content: String,
     pub attachment: Option<AttachmentRef>,
     pub caption_meta: Option<String>,
+    /// Still owed to a recipient other than the author's own devices. Derived on read from the
+    /// outbox; ignored when an entry is written or encoded.
+    pub sending: bool,
 }
 
 impl StoryItem {
@@ -468,6 +476,7 @@ impl StoryItem {
             content,
             attachment,
             caption_meta,
+            sending: false,
         }
     }
 
@@ -536,27 +545,6 @@ impl ProfileItem {
             bio: self.bio.clone(),
         }
     }
-}
-
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
-pub struct CaptureResult {
-    pub undelivered_peer_user_ids: Vec<String>,
-    pub story_undelivered: bool,
-}
-
-#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubmissionStatus {
-    Accepted,
-    Rejected,
-    Unknown,
-}
-
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
-pub struct SubmissionResult {
-    pub user_id: String,
-    pub device_id: Option<String>,
-    pub status: SubmissionStatus,
-    pub error: Option<String>,
 }
 
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]

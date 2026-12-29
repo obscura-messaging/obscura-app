@@ -22,6 +22,8 @@ export interface StoryItem {
   content: string;
   attachment: MediaAttachment | null;
   captionMeta: CaptionMeta | null;
+  /** An own story not yet delivered to every friend. */
+  sending: boolean;
 }
 
 export interface ViewerSlide {
@@ -105,6 +107,10 @@ export function storyGroups<E extends StoryItem = StoryItem>(
     mine: groupOf(identity.myUserId, identity.myUsername),
     others: others.sort((a, b) => newest(b) - newest(a)),
   };
+}
+
+export function ownStoryLabel(mine: ViewerGroup): string {
+  return mine.stories.some(s => s.sending) ? 'Sending…' : 'My story';
 }
 
 export function pixViewerGroups(

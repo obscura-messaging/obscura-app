@@ -111,6 +111,9 @@ final class ObscuraBridge: RCTEventEmitter {
         ObscuraSession.shared.onMessageReceivedCallback = { [weak self] model in
             self?.emit(.messageReceived, ["model": model.jsValue])
         }
+        ObscuraSession.shared.onEntryDeliveredCallback = { [weak self] model in
+            self?.emit(.entryDelivered, ["model": model.jsValue])
+        }
         ObscuraSession.shared.onPeerTypingChangedCallback = { [weak self] peerUserId, isTyping in
             self?.emit(.typingChanged, ["peerUserId": peerUserId, "typing": isTyping])
         }
@@ -155,7 +158,7 @@ final class ObscuraBridge: RCTEventEmitter {
     /// Matches the event union in `src/native/ObscuraModule.ts`.
     private enum BridgeEvent: String {
         case connectionChanged, authStateChanged, appStateChanged
-        case launchedFrom, friendsChanged, identityChanged, messageReceived
+        case launchedFrom, friendsChanged, identityChanged, messageReceived, entryDelivered
         case typingChanged, pushTokenReceived
     }
 
@@ -615,14 +618,6 @@ extension ObscuraBridge {
         }
     }
 
-    @objc(flushOutbox:rejecter:)
-    func flushOutbox(_ resolve: @escaping RCTPromiseResolveBlock,
-                     rejecter reject: @escaping RCTPromiseRejectBlock) {
-        settle(resolve, reject, fallbackCode: "FLUSH_OUTBOX_ERROR") {
-            try await self.client.flushOutbox()
-        }
-    }
-
     @objc(sweepExpired:rejecter:)
     func sweepExpired(_ resolve: @escaping RCTPromiseResolveBlock,
                       rejecter reject: @escaping RCTPromiseRejectBlock) {
@@ -649,6 +644,7 @@ extension ObscuraBridge {
                 "authorUserId": item.authorUserId,
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
+                "sending": item.sending,
                 "content": "",
                 "attachment": attachmentDict(attachment),
                 "caption": caption as Any,
@@ -663,6 +659,7 @@ extension ObscuraBridge {
                 "authorUserId": item.authorUserId,
                 "sentAt": Double(item.sentAt),
                 "viewedAt": item.viewedAt.map { Double($0) } as Any,
+                "sending": item.sending,
                 "content": text,
             ]
         }
@@ -676,6 +673,7 @@ extension ObscuraBridge {
             "content": item.content,
             "attachment": item.attachment.map(attachmentDict) as Any,
             "captionMeta": item.captionMeta as Any,
+            "sending": item.sending,
         ]
     }
 
@@ -757,14 +755,11 @@ extension ObscuraBridge {
         let recipients = capture["recipientUserIds"] as? [String] ?? []
         let toStory = (capture["toStory"] as? NSNumber)?.boolValue ?? false
         settle(resolve, reject, fallbackCode: "SEND_CAPTURE_ERROR") {
-            let result = try await self.client.sendCapture(
+            try await self.client.sendCapture(
                 filePath: fileURL.path, mediaType: mediaType, caption: caption, captionMeta: captionMeta,
                 displayDuration: displayDuration, peerUserIds: recipients, toStory: toStory
             )
-            return [
-                "undeliveredUserIds": result.undeliveredPeerUserIds,
-                "storyUndelivered": result.storyUndelivered,
-            ] as [String: Any]
+            return nil
         }
     }
 

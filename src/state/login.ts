@@ -1,4 +1,5 @@
 import { Obscura } from '../native/ObscuraModule';
+import { logError } from '../utils/log';
 import { startSession, useStore } from './store';
 
 export const MIN_PASSWORD_LENGTH = 12;
@@ -13,14 +14,23 @@ export function credentialsProblem(username: string, password: string): string |
   return null;
 }
 
-async function signIn(): Promise<void> {
-  await Obscura.connect();
+/**
+ * Enter the session once `connecting` settles. The core keeps reconnecting by itself, so a failed
+ * first connect only fails the sign-in when it left the core logged out.
+ */
+async function enterSession(connecting: Promise<void>): Promise<void> {
+  try {
+    await connecting;
+  } catch (e) {
+    if ((await Obscura.getAuthState()) !== 'authenticated') throw e;
+    logError('signIn.connect', e);
+  }
   await startSession();
 }
 
 export async function register(username: string, password: string): Promise<void> {
   await Obscura.registerUser(username, password);
-  await signIn();
+  await enterSession(Obscura.connect());
 }
 
 export type LogInResult = 'signedIn' | 'invalidCredentials' | 'linkRequired';
@@ -45,7 +55,7 @@ export async function logIn(username: string, password: string): Promise<LogInRe
     case 'existingDevice':
       break;
   }
-  await signIn();
+  await enterSession(Obscura.connect());
   return 'signedIn';
 }
 
@@ -68,8 +78,7 @@ export async function linkThisDevice(
     throw Object.assign(new Error('Link cancelled'), { code: 'CANCELLED' });
   }
   onCode(code);
-  await Obscura.completeLink();
-  await startSession();
+  await enterSession(Obscura.completeLink());
 }
 
 export function cancelLink(): Promise<void> {
@@ -85,5 +94,5 @@ export function cancelPendingLinkOnUnmount(): Promise<void> {
 /** For a lost primary: delete every device of the account and start over with this phone as primary. */
 export async function resetAccount(username: string, password: string): Promise<void> {
   await Obscura.resetAccount(username, password);
-  await signIn();
+  await enterSession(Obscura.connect());
 }

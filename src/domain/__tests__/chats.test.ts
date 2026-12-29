@@ -3,6 +3,7 @@ import {
   chatTimeline,
   conversationItems,
   friendActivities,
+  messageStatus,
   pixBadgeFor,
   pixStatus,
   unseenVisibleMessageIds,
@@ -41,6 +42,7 @@ function msg(
     authorUserId,
     sentAt,
     viewedAt,
+    sending: false,
     content,
   };
 }
@@ -60,6 +62,7 @@ function pixItem(
     authorUserId,
     sentAt,
     viewedAt,
+    sending: false,
     attachment: {
       id: 'att_1',
       mediaType: 'photo',
@@ -72,10 +75,25 @@ function pixItem(
 
 describe('pixStatus', () => {
   it('reads direction from the author and state from viewedAt', () => {
-    expect(pixStatus({ authorUserId: ME, viewedAt: null }, ME)).toBe('sent_pending');
-    expect(pixStatus({ authorUserId: ME, viewedAt: 1 }, ME)).toBe('sent_opened');
-    expect(pixStatus({ authorUserId: 'x', viewedAt: null }, ME)).toBe('received_new');
-    expect(pixStatus({ authorUserId: 'x', viewedAt: 1 }, ME)).toBe('received_viewed');
+    const sending = false;
+    expect(pixStatus({ authorUserId: ME, viewedAt: null, sending }, ME)).toBe('sent_pending');
+    expect(pixStatus({ authorUserId: ME, viewedAt: 1, sending }, ME)).toBe('sent_opened');
+    expect(pixStatus({ authorUserId: 'x', viewedAt: null, sending }, ME)).toBe('received_new');
+    expect(pixStatus({ authorUserId: 'x', viewedAt: 1, sending }, ME)).toBe('received_viewed');
+  });
+
+  it('is sending until delivered, unless the friend already opened it', () => {
+    const sending = true;
+    expect(pixStatus({ authorUserId: ME, viewedAt: null, sending }, ME)).toBe('sending');
+    expect(pixStatus({ authorUserId: ME, viewedAt: 1, sending }, ME)).toBe('sent_opened');
+  });
+});
+
+describe('messageStatus', () => {
+  it('distinguishes received, sending and sent messages', () => {
+    expect(messageStatus({ authorUserId: 'x', sending: false }, ME)).toBe('received');
+    expect(messageStatus({ authorUserId: ME, sending: true }, ME)).toBe('sending');
+    expect(messageStatus({ authorUserId: ME, sending: false }, ME)).toBe('sent');
   });
 });
 
@@ -111,6 +129,22 @@ describe('chatTimeline', () => {
     ]);
   });
 
+  it('carries the delivery status of own messages and pix', () => {
+    const items: ConversationItem[] = [
+      msg('m_in', 1, BOB.userId, BOB.userId, 'hi'),
+      msg('m_sent', 2, ME, BOB.userId, 'yo'),
+      { ...msg('m_sending', 3, ME, BOB.userId, 'still there?'), sending: true },
+      { ...pixItem('p_sending', 4, ME, BOB.userId), sending: true },
+    ];
+
+    expect(chatTimeline(items, BOB.userId, ME).map(item => [item.id, item.status])).toEqual([
+      ['m_in', 'received'],
+      ['m_sent', 'sent'],
+      ['m_sending', 'sending'],
+      ['p_sending', 'sending'],
+    ]);
+  });
+
   it('omits captions and media fields from pix timeline items so captions cannot leak in chat', () => {
     const items: ConversationItem[] = [
       pixItem('p_new', 20, BOB.userId, BOB.userId, null, 'hidden until opened'),
@@ -122,7 +156,6 @@ describe('chatTimeline', () => {
       kind: 'pix',
       id: 'p_new',
       sentAt: 20,
-      authorUserId: BOB.userId,
       status: 'received_new',
     });
     expect('caption' in item).toBe(false);
@@ -213,6 +246,21 @@ describe('friendActivities & activityPreview', () => {
       text: 'Tap to chat',
       highlight: false,
     });
+  });
+});
+
+describe('activityPreview while sending', () => {
+  it('says the latest own message or pix is still sending, without a delivered badge', () => {
+    const [message] = friendActivities([BOB], ME, [
+      { ...msg('m1', 10, ME, BOB.userId, 'yo'), sending: true },
+    ]);
+    expect(activityPreview(message, ME)).toEqual({ text: 'Sending: yo', highlight: false });
+
+    const [pix] = friendActivities([BOB], ME, [
+      { ...pixItem('p1', 10, ME, BOB.userId), sending: true },
+    ]);
+    expect(activityPreview(pix, ME)).toEqual({ text: 'Pix sending…', highlight: false });
+    expect(pix.badge).toBeNull();
   });
 });
 

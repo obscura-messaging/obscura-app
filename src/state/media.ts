@@ -65,14 +65,14 @@ const PHOTO_QUALITY = 80;
 
 /**
  * Upload a capture once, send it as a pix to each recipient and optionally post it as a story.
- * Resolves the usernames it could not reach; their pix are stored and retried by the outbox. Temp
- * files are deleted only once everything is stored, so a failure can be retried without reshooting.
+ * The core delivers them from there. Temp files are deleted only once everything is stored, so a
+ * failed upload can be retried without reshooting.
  */
 export async function sendCapture(
   capture: Capture,
   recipients: readonly Friend[],
   toStory: boolean,
-): Promise<string[]> {
+): Promise<void> {
   const { path, mediaType, caption, captionMeta, displayDuration } = capture;
   // Photos are re-encoded natively, which drops the camera's EXIF (location, device). A failed
   // resize fails the send rather than uploading the original file with that metadata.
@@ -80,7 +80,7 @@ export async function sendCapture(
     mediaType === 'photo'
       ? await Obscura.resizeImage(path, PHOTO_MAX_DIMENSION, PHOTO_QUALITY)
       : null;
-  const result = await Obscura.sendCapture({
+  await Obscura.sendCapture({
     path: resized?.path ?? path,
     mediaType,
     caption,
@@ -97,9 +97,4 @@ export async function sendCapture(
   for (const temp of new Set([path, resized?.path ?? path])) {
     Obscura.deleteFile(temp).catch(e => logError('cleanup', e));
   }
-  const undelivered = new Set(result.undeliveredUserIds);
-  return [
-    ...recipients.filter(f => undelivered.has(f.userId)).map(f => f.username),
-    ...(result.storyUndelivered ? ['My story'] : []),
-  ];
 }

@@ -1,40 +1,19 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::ObscuraError;
+use crate::store::outbox::{self, SENDING};
 use crate::types::{
     ConversationContent, ConversationItem, ConversationKind, EntryModel, MAX_EPHEMERAL_AGE_MS,
     MediaType, ProfileItem, StoredAttachment, StoryItem, expires_at,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FriendReplyAction {
-    Accept,
-    ReplyAccept,
-}
+/// Columns `row_to_conversation` reads.
+const CONVERSATION_COLUMNS: &str = "id, peer_user_id, kind, author_user_id, sent_at, viewed_at,
+    content, media_ref, content_key, nonce, media_type, caption, caption_meta, display_duration";
 
-impl FriendReplyAction {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            FriendReplyAction::Accept => "accept",
-            FriendReplyAction::ReplyAccept => "reply_accept",
-        }
-    }
-
-    pub fn from_db(s: &str) -> Option<Self> {
-        match s {
-            "accept" => Some(FriendReplyAction::Accept),
-            "reply_accept" => Some(FriendReplyAction::ReplyAccept),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingFriendReply {
-    pub envelope_id: String,
-    pub peer_user_id: String,
-    pub action: FriendReplyAction,
-}
+/// Columns `row_to_story` reads.
+const STORY_COLUMNS: &str = "id, author_user_id, sent_at, content,
+    media_ref, content_key, nonce, media_type, caption_meta";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepOutcome {
@@ -59,60 +38,6 @@ pub fn record_envelope(conn: &Connection, envelope_id: &str) -> Result<bool, Obs
     )
     .map(|rows| rows > 0)
     .map_err(ObscuraError::from)
-}
-
-pub fn get_pending_friend_reply(
-    conn: &Connection,
-    envelope_id: &str,
-) -> Result<Option<PendingFriendReply>, ObscuraError> {
-    let row: Option<(String, String)> = conn
-        .query_row(
-            "SELECT peer_user_id, action FROM pending_friend_replies WHERE envelope_id = ?1",
-            params![envelope_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    match row {
-        Some((peer_user_id, action_str)) => {
-            let action = FriendReplyAction::from_db(&action_str).ok_or_else(|| {
-                ObscuraError::storage(format!("Invalid pending friend reply action: {action_str}"))
-            })?;
-            Ok(Some(PendingFriendReply {
-                envelope_id: envelope_id.to_owned(),
-                peer_user_id,
-                action,
-            }))
-        }
-        None => Ok(None),
-    }
-}
-
-pub fn put_pending_friend_reply(
-    conn: &Connection,
-    envelope_id: &str,
-    peer_user_id: &str,
-    action: FriendReplyAction,
-) -> Result<(), ObscuraError> {
-    conn.execute(
-        "INSERT OR REPLACE INTO pending_friend_replies (envelope_id, peer_user_id, action) VALUES (?1, ?2, ?3)",
-        params![envelope_id, peer_user_id, action.as_str()],
-    )?;
-    Ok(())
-}
-
-pub fn complete_pending_friend_reply(
-    conn: &Connection,
-    envelope_id: &str,
-) -> Result<(), ObscuraError> {
-    conn.execute(
-        "DELETE FROM pending_friend_replies WHERE envelope_id = ?1",
-        params![envelope_id],
-    )?;
-    conn.execute(
-        "INSERT OR IGNORE INTO processed_envelopes (envelope_id) VALUES (?1)",
-        params![envelope_id],
-    )?;
-    Ok(())
 }
 
 pub fn can_insert_conversation(conn: &Connection, id: &str) -> Result<bool, ObscuraError> {
@@ -155,8 +80,8 @@ pub fn insert_conversation(
         "INSERT OR REPLACE INTO conversation_entries (
             id, peer_user_id, kind, author_user_id, sent_at, viewed_at, expires_at,
             content, media_ref, content_key, nonce, media_type, caption, caption_meta,
-            display_duration, undelivered
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0)",
+            display_duration
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             item.id,
             item.peer_user_id,
@@ -183,10 +108,9 @@ pub fn get_conversation(
     id: &str,
 ) -> Result<Option<ConversationItem>, ObscuraError> {
     conn.query_row(
-        "SELECT id, peer_user_id, kind, author_user_id, sent_at, viewed_at,
-                content, media_ref, content_key, nonce, media_type, caption, caption_meta,
-                display_duration
-         FROM conversation_entries WHERE id = ?1",
+        &format!(
+            "SELECT {CONVERSATION_COLUMNS}, {SENDING} FROM conversation_entries WHERE id = ?1"
+        ),
         params![id],
         row_to_conversation,
     )
@@ -195,12 +119,10 @@ pub fn get_conversation(
 }
 
 pub fn get_messages(conn: &Connection) -> Result<Vec<ConversationItem>, ObscuraError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, peer_user_id, kind, author_user_id, sent_at, viewed_at,
-                content, media_ref, content_key, nonce, media_type, caption, caption_meta,
-                display_duration
-         FROM conversation_entries ORDER BY sent_at ASC, id ASC",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CONVERSATION_COLUMNS}, {SENDING} FROM conversation_entries
+         ORDER BY sent_at ASC, id ASC"
+    ))?;
     let rows = stmt.query_map([], row_to_conversation)?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(ObscuraError::from)
@@ -209,26 +131,10 @@ pub fn get_messages(conn: &Connection) -> Result<Vec<ConversationItem>, ObscuraE
 pub fn get_messages_with_attachments(
     conn: &Connection,
 ) -> Result<Vec<(ConversationItem, Option<StoredAttachment>)>, ObscuraError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, peer_user_id, kind, author_user_id, sent_at, viewed_at,
-                content, media_ref, content_key, nonce, media_type, caption, caption_meta,
-                display_duration
-         FROM conversation_entries ORDER BY sent_at ASC, id ASC",
-    )?;
-    let rows = stmt.query_map([], row_to_conversation_with_attachment)?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(ObscuraError::from)
-}
-
-pub fn get_undelivered_messages(
-    conn: &Connection,
-) -> Result<Vec<(ConversationItem, Option<StoredAttachment>)>, ObscuraError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, peer_user_id, kind, author_user_id, sent_at, viewed_at,
-                content, media_ref, content_key, nonce, media_type, caption, caption_meta,
-                display_duration
-         FROM conversation_entries WHERE undelivered = 1 ORDER BY sent_at ASC, id ASC",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CONVERSATION_COLUMNS}, {SENDING} FROM conversation_entries
+         ORDER BY sent_at ASC, id ASC"
+    ))?;
     let rows = stmt.query_map([], row_to_conversation_with_attachment)?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(ObscuraError::from)
@@ -255,18 +161,6 @@ pub fn mark_conversation_viewed(
          SET viewed_at = ?1, expires_at = ?2
          WHERE id = ?3 AND viewed_at IS NULL",
         params![viewed_at, exp, id],
-    )?;
-    Ok(())
-}
-
-pub fn set_conversation_undelivered(
-    conn: &Connection,
-    id: &str,
-    undelivered: bool,
-) -> Result<(), ObscuraError> {
-    conn.execute(
-        "UPDATE conversation_entries SET undelivered = ?1 WHERE id = ?2",
-        params![i64::from(undelivered), id],
     )?;
     Ok(())
 }
@@ -325,8 +219,8 @@ pub fn insert_story(
     conn.execute(
         "INSERT OR REPLACE INTO story_entries (
             id, author_user_id, sent_at, expires_at, content,
-            media_ref, content_key, nonce, media_type, caption_meta, undelivered
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
+            media_ref, content_key, nonce, media_type, caption_meta
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             item.id,
             item.author_user_id,
@@ -343,24 +237,11 @@ pub fn insert_story(
     Ok(())
 }
 
-pub fn set_story_undelivered(
-    conn: &Connection,
-    id: &str,
-    undelivered: bool,
-) -> Result<(), ObscuraError> {
-    conn.execute(
-        "UPDATE story_entries SET undelivered = ?1 WHERE id = ?2",
-        params![i64::from(undelivered), id],
-    )?;
-    Ok(())
-}
-
 pub fn get_stories(conn: &Connection, now: i64) -> Result<Vec<StoryItem>, ObscuraError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, author_user_id, sent_at, content,
-                media_ref, content_key, nonce, media_type, caption_meta
-         FROM story_entries WHERE expires_at > ?1 ORDER BY sent_at ASC, id ASC",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {STORY_COLUMNS}, {SENDING} FROM story_entries WHERE expires_at > ?1
+         ORDER BY sent_at ASC, id ASC"
+    ))?;
     let rows = stmt.query_map(params![now], row_to_story)?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(ObscuraError::from)
@@ -369,24 +250,9 @@ pub fn get_stories(conn: &Connection, now: i64) -> Result<Vec<StoryItem>, Obscur
 pub fn get_all_stories(
     conn: &Connection,
 ) -> Result<Vec<(StoryItem, Option<StoredAttachment>)>, ObscuraError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, author_user_id, sent_at, content,
-                media_ref, content_key, nonce, media_type, caption_meta
-         FROM story_entries ORDER BY sent_at ASC, id ASC",
-    )?;
-    let rows = stmt.query_map([], row_to_story_with_attachment)?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(ObscuraError::from)
-}
-
-pub fn get_undelivered_stories(
-    conn: &Connection,
-) -> Result<Vec<(StoryItem, Option<StoredAttachment>)>, ObscuraError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, author_user_id, sent_at, content,
-                media_ref, content_key, nonce, media_type, caption_meta
-         FROM story_entries WHERE undelivered = 1 ORDER BY sent_at ASC, id ASC",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {STORY_COLUMNS}, {SENDING} FROM story_entries ORDER BY sent_at ASC, id ASC"
+    ))?;
     let rows = stmt.query_map([], row_to_story_with_attachment)?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(ObscuraError::from)
@@ -424,8 +290,8 @@ pub fn upsert_profile_if_newer(
 pub fn insert_profile(conn: &Connection, item: &ProfileItem) -> Result<(), ObscuraError> {
     conn.execute(
         "INSERT OR REPLACE INTO profile_entries (
-            user_id, author_device_id, updated_at, display_name, bio, undelivered
-        ) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            user_id, author_device_id, updated_at, display_name, bio
+        ) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             item.user_id,
             item.author_device_id,
@@ -437,33 +303,10 @@ pub fn insert_profile(conn: &Connection, item: &ProfileItem) -> Result<(), Obscu
     Ok(())
 }
 
-pub fn set_profile_undelivered(
-    conn: &Connection,
-    user_id: &str,
-    updated_at: i64,
-    undelivered: bool,
-) -> Result<(), ObscuraError> {
-    conn.execute(
-        "UPDATE profile_entries SET undelivered = ?1 WHERE user_id = ?2 AND updated_at = ?3",
-        params![i64::from(undelivered), user_id, updated_at],
-    )?;
-    Ok(())
-}
-
 pub fn get_profiles(conn: &Connection) -> Result<Vec<ProfileItem>, ObscuraError> {
     let mut stmt = conn.prepare(
         "SELECT user_id, author_device_id, updated_at, display_name, bio
          FROM profile_entries ORDER BY user_id ASC",
-    )?;
-    let rows = stmt.query_map([], row_to_profile)?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(ObscuraError::from)
-}
-
-pub fn get_undelivered_profiles(conn: &Connection) -> Result<Vec<ProfileItem>, ObscuraError> {
-    let mut stmt = conn.prepare(
-        "SELECT user_id, author_device_id, updated_at, display_name, bio
-         FROM profile_entries WHERE undelivered = 1 ORDER BY user_id ASC",
     )?;
     let rows = stmt.query_map([], row_to_profile)?;
     rows.collect::<Result<Vec<_>, _>>()
@@ -541,6 +384,7 @@ pub fn sweep_expired_in_tx(conn: &Connection, now: i64) -> Result<SweepOutcome, 
             "DELETE FROM conversation_entries WHERE id = ?1",
             params![id],
         )?;
+        outbox::remove_entry(conn, id)?;
     }
 
     for (id, media_ref) in &expired_stories {
@@ -557,7 +401,9 @@ pub fn sweep_expired_in_tx(conn: &Connection, now: i64) -> Result<SweepOutcome, 
             params![id, now],
         )?;
         conn.execute("DELETE FROM story_entries WHERE id = ?1", params![id])?;
+        outbox::remove_entry(conn, id)?;
     }
+    let unsent_expired = outbox::remove_expired(conn, now)?;
 
     let erased_deleted = conn.execute(
         "DELETE FROM erased_entries WHERE erased_at <= ?1",
@@ -572,6 +418,7 @@ pub fn sweep_expired_in_tx(conn: &Connection, now: i64) -> Result<SweepOutcome, 
 
     let should_checkpoint = !expired_messages.is_empty()
         || !expired_stories.is_empty()
+        || unsent_expired > 0
         || erased_deleted > 0
         || !purged_media_refs.is_empty();
 
@@ -692,6 +539,7 @@ fn row_to_conversation_with_attachment(
             sent_at: r.get(4)?,
             viewed_at: r.get(5)?,
             content,
+            sending: r.get(14)?,
         },
         attachment,
     ))
@@ -713,6 +561,7 @@ fn row_to_story_with_attachment(
             content: r.get(3)?,
             attachment: attachment.as_ref().map(StoredAttachment::as_ref),
             caption_meta: r.get(8)?,
+            sending: r.get(9)?,
         },
         attachment,
     ))

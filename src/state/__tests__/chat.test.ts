@@ -52,6 +52,29 @@ describe('sendChatMessage', () => {
   });
 });
 
+describe('sendChatMessage offline', () => {
+  it('stores the message as sending without waiting for the typing signal', async () => {
+    bridge.__setFriends([BOB]);
+    await loadSession();
+    bridge.__setUnreachable([BOB.userId]);
+    const releaseTyping = bridge.__deferNext('stopTyping');
+
+    await sendChatMessage(BOB.userId, 'later');
+
+    expect(useStore.getState().messages).toEqual([
+      expect.objectContaining({ content: 'later', sending: true }),
+    ]);
+    releaseTyping();
+  });
+
+  it('rejects a message to someone who is not a friend and stores nothing', async () => {
+    await expect(sendChatMessage(BOB.userId, 'hi')).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+    });
+    expect(await Obscura.getMessages()).toEqual([]);
+  });
+});
+
 describe('notifyTyping & nextPeerTypingState', () => {
   it('sends sendTyping on non-empty input, stopTyping when cleared, and logs failures without throwing', async () => {
     await notifyTyping(BOB.userId, '', '');
@@ -104,6 +127,12 @@ describe('notifyTyping & nextPeerTypingState', () => {
         model: 'directMessage',
       }),
     ).toBe(false);
+    expect(
+      nextPeerTypingState(true, BOB.userId, {
+        type: 'entryDelivered',
+        model: 'directMessage',
+      }),
+    ).toBe(true);
     expect(
       nextPeerTypingState(true, BOB.userId, {
         type: 'friendsChanged',

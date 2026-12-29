@@ -30,6 +30,17 @@ pub fn get_local(conn: &Connection) -> Result<Option<LocalDevice>, ObscuraError>
     .map_err(ObscuraError::from)
 }
 
+/// The account this device belongs to.
+pub fn local_user(conn: &Connection) -> Result<Option<String>, ObscuraError> {
+    conn.query_row(
+        "SELECT d.user_id FROM device_identity i JOIN devices d ON d.device_id = i.device_id",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(ObscuraError::from)
+}
+
 pub fn store_local(
     conn: &Connection,
     user_id: &str,

@@ -5,6 +5,7 @@ import {
   displayMs,
   initSlidePlayback,
   initialViewerCursor,
+  ownStoryLabel,
   isSlideDisplayed,
   pixToSlide,
   pixViewerGroups,
@@ -445,6 +446,7 @@ describe('slide projections & viewer groups', () => {
       content: 'hello story',
       attachment: { id: 'att_s', mediaType: 'photo' },
       captionMeta: { style: 'bar', y: 0.5 },
+      sending: false,
     };
     const storyNewer: StoryItem = {
       id: 's2',
@@ -453,6 +455,7 @@ describe('slide projections & viewer groups', () => {
       content: 'second story',
       attachment: null,
       captionMeta: null,
+      sending: false,
     };
     const carolStory: StoryItem = {
       id: 's3',
@@ -461,6 +464,7 @@ describe('slide projections & viewer groups', () => {
       content: 'carol story',
       attachment: null,
       captionMeta: null,
+      sending: false,
     };
 
     const grouped = storyGroups([storyNewer, storyOlder, carolStory], identity);
@@ -474,6 +478,7 @@ describe('slide projections & viewer groups', () => {
       authorUserId: BOB.userId,
       sentAt: 100,
       viewedAt: null,
+      sending: false,
       attachment: { id: 'att_p', mediaType: 'video' },
       caption: 'watch this',
       captionMeta: null,
@@ -497,6 +502,7 @@ describe('slide projections & viewer groups', () => {
       authorUserId: BOB.userId,
       sentAt: 50,
       viewedAt: null,
+      sending: false,
       content: 'not a pix',
     };
 
@@ -535,6 +541,13 @@ describe('slide projections & viewer groups', () => {
       mine: { userId: 'uMe', username: 'me', stories: [] },
       others: [],
     });
+
+    const ownStory: StoryItem = { ...storyOlder, id: 's_own', authorUserId: 'uMe' };
+    const labelFor = (...stories: StoryItem[]) =>
+      ownStoryLabel(storyGroups(stories, identity).mine);
+    expect(labelFor()).toBe('My story');
+    expect(labelFor(ownStory)).toBe('My story');
+    expect(labelFor(ownStory, { ...ownStory, id: 's_own2', sending: true })).toBe('Sending…');
 
     expect(
       pixViewerGroups(

@@ -39,6 +39,7 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
         fun onFriendsChanged()
         fun onIdentityChanged()
         fun onMessageReceived(model: EntryModel)
+        fun onEntryDelivered(model: EntryModel)
         fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean)
         fun onPushToken(token: String)
         fun onAppStateChanged(state: AppState)
@@ -115,6 +116,10 @@ object ObscuraSession : ObscuraLogger, ClientEventListener, SessionManagerListen
 
     override fun onMessageReceived(model: EntryModel) {
         sink?.onMessageReceived(model)
+    }
+
+    override fun onEntryDelivered(model: EntryModel) {
+        sink?.onEntryDelivered(model)
     }
 
     override fun onPeerTypingChanged(peerUserId: String, isTyping: Boolean) {

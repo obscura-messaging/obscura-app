@@ -247,27 +247,36 @@ impl GatewayInner {
     }
 
     async fn drive(self: &Arc<Self>, attempt: Arc<PendingAttempt>) -> Result<(), ObscuraError> {
-        if let Err(e) = self.open_attempt(&attempt).await {
-            let (closing, state_change) = {
-                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                if st.phase.pending_attempt().map(|p| p.id) == Some(attempt.id) {
-                    st.generation += 1;
-                    let sock = st.phase.take_opening_socket();
-                    let change = transition(&mut st, GatewayPhase::Disconnected);
-                    (sock, change)
-                } else {
-                    (None, None)
-                }
-            };
-            if let Some(sock) = closing {
-                sock.close_socket();
-            }
-            if let Some(new_state) = state_change {
-                (self.on_state_changed)(new_state);
-            }
-            return Err(e);
+        let res = self.open_attempt(&attempt).await;
+        if let Err(ref e) = res {
+            self.attempt_failed(&attempt, e);
         }
-        await_attempt(&attempt).await
+        res
+    }
+
+    /// Retries a failed attempt later, unless it was disconnected meanwhile or the session was
+    /// refused.
+    fn attempt_failed(self: &Arc<Self>, attempt: &PendingAttempt, error: &ObscuraError) {
+        let (closing, state_change) = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.phase.pending_attempt().map(|p| p.id) != Some(attempt.id) {
+                return;
+            }
+            st.generation += 1;
+            let socket = st.phase.take_opening_socket();
+            let change = if matches!(error, ObscuraError::NotAuthenticated) {
+                transition(&mut st, GatewayPhase::Disconnected)
+            } else {
+                self.schedule_reconnect(&mut st)
+            };
+            (socket, change)
+        };
+        if let Some(sock) = closing {
+            sock.close_socket();
+        }
+        if let Some(new_state) = state_change {
+            (self.on_state_changed)(new_state);
+        }
     }
 
     fn detach(self: &Arc<Self>) -> Detached {
@@ -475,20 +484,26 @@ impl GatewayInner {
     }
 
     fn ended(self: &Arc<Self>, generation: u64, cause: ObscuraError, close_socket: bool) {
-        let (was_open, old_socket, attempt) = {
+        let (was_open, old_socket, attempt, state_change) = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if st.generation != generation {
                 return;
             }
             st.generation += 1;
             match &mut st.phase {
-                GatewayPhase::Connected { socket } => (true, Some(Arc::clone(socket)), None),
+                GatewayPhase::Connected { socket } => {
+                    let socket = Arc::clone(socket);
+                    let change = self.schedule_reconnect(&mut st);
+                    (true, Some(socket), None, change)
+                }
                 GatewayPhase::Connecting { attempt, socket }
                 | GatewayPhase::Reconnecting(ReconnectStep::Opening { attempt, socket }) => {
-                    (false, socket.take(), Some(Arc::clone(attempt)))
+                    (false, socket.take(), Some(Arc::clone(attempt)), None)
                 }
                 GatewayPhase::Disconnected
-                | GatewayPhase::Reconnecting(ReconnectStep::Backoff(_)) => (false, None, None),
+                | GatewayPhase::Reconnecting(ReconnectStep::Backoff(_)) => {
+                    (false, None, None, None)
+                }
             }
         };
         if close_socket && let Some(sock) = old_socket {
@@ -496,63 +511,45 @@ impl GatewayInner {
         }
         if was_open {
             (self.log)(format!("GATEWAY dropped: {cause}"));
-            self.schedule_reconnect();
-        } else if let Some(att) = attempt {
+        }
+        if let Some(new_state) = state_change {
+            (self.on_state_changed)(new_state);
+        }
+        if let Some(att) = attempt {
             att.complete(Err(cause));
         }
     }
 
-    fn schedule_reconnect(self: &Arc<Self>) {
-        let state_change = {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let delay_ms = (1_000u64 << st.reconnect_attempts.min(5)).min(30_000);
-            st.reconnect_attempts = st.reconnect_attempts.saturating_add(1);
-            let gw = Arc::clone(self);
-            let job = crate::runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                let attempt = {
-                    let mut st = gw.state.lock().unwrap_or_else(|p| p.into_inner());
-                    if !matches!(
-                        st.phase,
-                        GatewayPhase::Reconnecting(ReconnectStep::Backoff(_))
-                    ) {
-                        return;
-                    }
-                    st.next_attempt_id += 1;
-                    let att = Arc::new(PendingAttempt::new(st.next_attempt_id));
-                    st.phase = GatewayPhase::Reconnecting(ReconnectStep::Opening {
-                        attempt: Arc::clone(&att),
-                        socket: None,
-                    });
-                    att
-                };
-                if let Err(e) = gw.open_attempt(&attempt).await {
-                    (gw.log)(format!("GATEWAY reconnect failed: {e}"));
-                    let (closing, should_reschedule) = {
-                        let mut st = gw.state.lock().unwrap_or_else(|p| p.into_inner());
-                        if st.phase.pending_attempt().map(|p| p.id) == Some(attempt.id) {
-                            st.generation += 1;
-                            (st.phase.take_opening_socket(), true)
-                        } else {
-                            (None, false)
-                        }
-                    };
-                    if let Some(sock) = closing {
-                        sock.close_socket();
-                    }
-                    if should_reschedule {
-                        gw.schedule_reconnect();
-                    }
+    /// Takes the caller's lock, so a concurrent `detach` either precedes the decision to
+    /// reconnect or aborts it.
+    fn schedule_reconnect(self: &Arc<Self>, st: &mut State) -> Option<ConnectionState> {
+        let delay_ms = (1_000u64 << st.reconnect_attempts.min(5)).min(30_000);
+        st.reconnect_attempts = st.reconnect_attempts.saturating_add(1);
+        let gw = Arc::clone(self);
+        let job = crate::runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let attempt = {
+                let mut st = gw.state.lock().unwrap_or_else(|p| p.into_inner());
+                if !matches!(
+                    st.phase,
+                    GatewayPhase::Reconnecting(ReconnectStep::Backoff(_))
+                ) {
+                    return;
                 }
-            });
-            transition(
-                &mut st,
-                GatewayPhase::Reconnecting(ReconnectStep::Backoff(job)),
-            )
-        };
-        if let Some(new_state) = state_change {
-            (self.on_state_changed)(new_state);
-        }
+                st.next_attempt_id += 1;
+                let att = Arc::new(PendingAttempt::new(st.next_attempt_id));
+                st.phase = GatewayPhase::Reconnecting(ReconnectStep::Opening {
+                    attempt: Arc::clone(&att),
+                    socket: None,
+                });
+                att
+            };
+            if let Err(e) = gw.open_attempt(&attempt).await {
+                (gw.log)(format!("GATEWAY reconnect failed: {e}"));
+                gw.attempt_failed(&attempt, &e);
+            }
+        });
+        transition(st, GatewayPhase::Reconnecting(ReconnectStep::Backoff(job)))
     }
 
     fn is_current(&self, generation: u64) -> bool {

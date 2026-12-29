@@ -42,7 +42,9 @@ boundary is constrained as it is.
   are lossy wake-ups—for example, events emitted on iOS before JS attaches a
   listener are dropped, and background push drains run without JS. That is why
   the core's durable domain tables are the source of truth, and why the app
-  always refreshes all slices, flushes the outbox, and sweeps expired records on
-  cold start, reconnect, and foreground transition.
+  always refreshes all slices and sweeps expired records on cold start,
+  reconnect, and foreground transition. Sending needs no such trigger from JS:
+  the core owes and delivers entries by itself, so a queued entry goes out even
+  when JS never runs.
 
 [core]: CORE.md

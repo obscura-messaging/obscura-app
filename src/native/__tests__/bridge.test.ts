@@ -1,3 +1,4 @@
+import { UNVERIFIED_IDENTITY } from '../../domain/friends';
 import { Obscura, onObscuraEvent, type ObscuraEvent } from '../ObscuraModule';
 import { getFakeBridge } from '../__fixtures__/reactNativeMock';
 
@@ -39,6 +40,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_bob',
         sentAt: 100,
         viewedAt: null,
+        sending: false,
         content: 'hello',
       },
       {
@@ -48,6 +50,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_bob',
         sentAt: 200,
         viewedAt: 250,
+        sending: false,
         attachment: { id: 'att_1', mediaType: 'video' },
         caption: 'clip',
         captionMeta: JSON.stringify(boldMeta),
@@ -60,6 +63,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_self',
         sentAt: 300,
         viewedAt: null,
+        sending: true,
         attachment: { id: 'att_2', mediaType: 'photo' },
         caption: null,
         captionMeta: 'invalid-json',
@@ -77,6 +81,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_bob',
         sentAt: 100,
         viewedAt: null,
+        sending: false,
         content: 'hello',
       },
       {
@@ -86,6 +91,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_bob',
         sentAt: 200,
         viewedAt: 250,
+        sending: false,
         attachment: { id: 'att_1', mediaType: 'video' },
         caption: 'clip',
         captionMeta: boldMeta,
@@ -98,6 +104,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_self',
         sentAt: 300,
         viewedAt: null,
+        sending: true,
         attachment: { id: 'att_2', mediaType: 'photo' },
         caption: null,
         captionMeta: null,
@@ -115,6 +122,7 @@ describe('Obscura.getMessages', () => {
         authorUserId: 'u_self',
         sentAt: 300,
         viewedAt: null,
+        sending: false,
         attachment: { id: 'att_2', mediaType: 'image/jpeg' },
         caption: null,
         captionMeta: null,
@@ -138,6 +146,7 @@ describe('Obscura.getStories', () => {
         content: 'sunset',
         attachment: { id: 'att_1', mediaType: 'photo' },
         captionMeta: JSON.stringify(barMeta),
+        sending: false,
       },
       {
         id: 's_video',
@@ -146,6 +155,7 @@ describe('Obscura.getStories', () => {
         content: 'movie',
         attachment: { id: 'att_2', mediaType: 'video' },
         captionMeta: null,
+        sending: true,
       },
       {
         id: 's_null_att',
@@ -154,6 +164,7 @@ describe('Obscura.getStories', () => {
         content: 'text only',
         attachment: null,
         captionMeta: null,
+        sending: false,
       },
       {
         id: 's_omitted_att',
@@ -161,6 +172,7 @@ describe('Obscura.getStories', () => {
         sentAt: 400,
         content: 'also text only',
         captionMeta: null,
+        sending: false,
       },
     ];
 
@@ -174,6 +186,7 @@ describe('Obscura.getStories', () => {
         content: 'sunset',
         attachment: { id: 'att_1', mediaType: 'photo' },
         captionMeta: barMeta,
+        sending: false,
       },
       {
         id: 's_video',
@@ -182,6 +195,7 @@ describe('Obscura.getStories', () => {
         content: 'movie',
         attachment: { id: 'att_2', mediaType: 'video' },
         captionMeta: null,
+        sending: true,
       },
       {
         id: 's_null_att',
@@ -190,6 +204,7 @@ describe('Obscura.getStories', () => {
         content: 'text only',
         attachment: null,
         captionMeta: null,
+        sending: false,
       },
       {
         id: 's_omitted_att',
@@ -198,6 +213,7 @@ describe('Obscura.getStories', () => {
         content: 'also text only',
         attachment: null,
         captionMeta: null,
+        sending: false,
       },
     ]);
   });
@@ -205,9 +221,14 @@ describe('Obscura.getStories', () => {
 
 describe('error code propagation', () => {
   it('propagates native rejection codes on one-shot failures without poisoning subsequent calls', async () => {
-    bridge.__failNext('sendMessage', 'SEND_FAILED', 'reached nobody');
+    bridge.__setFriends([
+      { userId: 'u_bob', username: 'bob', status: 'accepted', identity: UNVERIFIED_IDENTITY },
+    ]);
+    bridge.__failNext('sendMessage', 'STORAGE_ERROR', 'disk full');
 
-    await expect(Obscura.sendMessage('u_bob', 'hi')).rejects.toMatchObject({ code: 'SEND_FAILED' });
+    await expect(Obscura.sendMessage('u_bob', 'hi')).rejects.toMatchObject({
+      code: 'STORAGE_ERROR',
+    });
     await expect(Obscura.sendMessage('u_bob', 'hi again')).resolves.toEqual(expect.any(String));
   });
 

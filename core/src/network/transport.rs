@@ -51,6 +51,8 @@ pub trait ClientEventListener: Send + Sync {
     fn on_identity_changed(&self);
     fn on_friend_request_received(&self);
     fn on_message_received(&self, model: EntryModel);
+    /// An entry's `sending` became false; re-read entries of `model`.
+    fn on_entry_delivered(&self, model: EntryModel);
     fn on_peer_typing_changed(&self, peer_user_id: String, is_typing: bool);
 }
 

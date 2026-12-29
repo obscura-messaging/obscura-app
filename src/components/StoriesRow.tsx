@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, ScrollView, StyleSheet } from 'react-nati
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Avatar } from './Avatar';
-import { storyGroups } from '../domain/viewer';
+import { ownStoryLabel, storyGroups } from '../domain/viewer';
 import { useIdentity, useStories } from '../state/store';
 import type { RootStackParamList } from '../navigation/types';
 import { useTheme, useThemedStyles, type Theme } from '../theme';
@@ -60,7 +60,7 @@ export function StoriesRow() {
       contentContainerStyle={styles.rowContent}
     >
       <StoryCircle
-        label="My story"
+        label={ownStoryLabel(mine)}
         username={mine.username}
         empty={mine.stories.length === 0}
         onPress={() =>
