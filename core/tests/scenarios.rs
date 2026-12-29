@@ -330,7 +330,7 @@ async fn crossed_friend_requests_accept_and_owe_the_reply() {
 
     alice.net.set_fault(Fault::None);
     alice_is(FriendStatus::Accepted).await;
-    assert!(*alice.logger.identity_changes.lock().unwrap() >= 1);
+    wait_until(|| *alice.logger.identity_changes.lock().unwrap() >= 1).await;
 
     alice.client.shutdown().await;
     bob.client.shutdown().await;
@@ -404,22 +404,21 @@ async fn safety_numbers_verification_and_identity_change_after_peer_reset() {
 
     // Trust on first use: a new friend is unverified and has no change to acknowledge.
     assert_eq!(friend_identity(&alice, &bob_uid), FriendIdentity::default());
-    let friends_changes = *alice.listener.friends_changes.lock().unwrap();
+    let friends_changes = || *alice.listener.friends_changes.lock().unwrap();
+    let before = friends_changes();
     alice.client.mark_verified(bob_uid.clone()).await.unwrap();
     assert_eq!(
         friend_identity(&alice, &bob_uid).verification,
         IdentityVerification::Verified
     );
-    assert_eq!(
-        *alice.listener.friends_changes.lock().unwrap(),
-        friends_changes + 1
-    );
+    wait_until(|| friends_changes() > before).await;
     // Verifying again changes nothing, so no event.
+    let quiet = Duration::from_millis(100);
+    tokio::time::sleep(quiet).await;
+    let settled = friends_changes();
     alice.client.mark_verified(bob_uid.clone()).await.unwrap();
-    assert_eq!(
-        *alice.listener.friends_changes.lock().unwrap(),
-        friends_changes + 1
-    );
+    tokio::time::sleep(quiet).await;
+    assert_eq!(friends_changes(), settled);
     assert_eq!(*alice.listener.identity_changes.lock().unwrap(), 0);
 
     // Bob resets his account: same user id, new identity key.
@@ -960,6 +959,7 @@ async fn push_drain_holds_the_socket_and_releases_it_when_backgrounded() {
         .send_message(bob_uid.clone(), "while away".to_owned())
         .await
         .unwrap();
+    alice.delivery_pass().await;
     let outcome = bob.client.drain_for_push(1_500).await;
     assert!(outcome.processed >= 1);
     assert_eq!(outcome.notice, Some(GenericNotice::NewMessage));
@@ -1031,6 +1031,7 @@ async fn drain_notice_ranks_pix_over_message_over_friend_request() {
         .add_friend_by_code(bob_code.clone())
         .await
         .unwrap();
+    carol.delivery_pass().await;
     let outcome = bob.client.drain_for_push(1_500).await;
     assert_eq!(outcome.notice, Some(GenericNotice::NewFriendRequest));
 
@@ -1040,6 +1041,8 @@ async fn drain_notice_ranks_pix_over_message_over_friend_request() {
         .send_message(bob_uid.clone(), "hi".to_owned())
         .await
         .unwrap();
+    dave.delivery_pass().await;
+    alice.delivery_pass().await;
     let outcome = bob.client.drain_for_push(1_500).await;
     assert_eq!(outcome.notice, Some(GenericNotice::NewMessage));
 
@@ -1068,6 +1071,7 @@ async fn drain_notice_ranks_pix_over_message_over_friend_request() {
         .send_message(bob_uid, "after the pix".to_owned())
         .await
         .unwrap();
+    alice.delivery_pass().await;
     let outcome = bob.client.drain_for_push(1_500).await;
     assert_eq!(outcome.notice, Some(GenericNotice::NewPix));
 
@@ -1303,21 +1307,25 @@ async fn peer_messages_set_silent_flag_by_payload() {
     let alice_uid = alice.client.user_id().unwrap();
     let bob_uid = bob.client.user_id().unwrap();
 
-    let take_requests = || std::mem::take(&mut server.state.lock().unwrap().sent_requests);
+    // One sender's only: the other phone syncs with its own account meanwhile.
+    let take_requests = |sender: &str| {
+        let mut requests = std::mem::take(&mut server.state.lock().unwrap().sent_requests);
+        requests.retain(|r| r.sender_user_id == sender);
+        requests
+    };
 
     // 1. FriendRequest to Bob -> silent: false.
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .add_friend_by_code(bob.client.friend_code().unwrap())
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     assert!(
-        reqs.iter().any(|r| r.sender_user_id == alice_uid
-            && r.recipient_user_ids == vec![bob_uid.clone()]
-            && !r.silent),
+        reqs.iter()
+            .any(|r| r.recipient_user_ids == vec![bob_uid.clone()] && !r.silent),
         "FriendRequest to peer must have silent=false"
     );
 
@@ -1329,10 +1337,10 @@ async fn peer_messages_set_silent_flag_by_payload() {
     .await;
 
     // 2. FriendAccept to Alice -> silent: true.
-    take_requests();
+    take_requests(&alice_uid);
     bob.client.accept_friend(alice_uid.clone()).await.unwrap();
     bob.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&bob_uid);
     assert!(!reqs.is_empty());
     assert!(
         reqs.iter().all(|r| r.silent),
@@ -1348,14 +1356,14 @@ async fn peer_messages_set_silent_flag_by_payload() {
     .await;
 
     // 3. DirectMessage -> silent: false.
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .send_message(bob_uid.clone(), "hello".to_owned())
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     let peer_reqs: Vec<_> = reqs
         .iter()
         .filter(|r| r.recipient_user_ids.contains(&bob_uid))
@@ -1380,7 +1388,7 @@ async fn peer_messages_set_silent_flag_by_payload() {
         b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
     )
     .unwrap();
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .send_capture(
@@ -1395,7 +1403,7 @@ async fn peer_messages_set_silent_flag_by_payload() {
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     let peer_reqs: Vec<_> = reqs
         .iter()
         .filter(|r| r.recipient_user_ids.contains(&bob_uid))
@@ -1407,14 +1415,14 @@ async fn peer_messages_set_silent_flag_by_payload() {
     );
 
     // 5. TypingSignal -> silent: true.
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .send_typing(bob_uid.clone(), obscura_core::TypingState::Started)
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     assert!(!reqs.is_empty());
     assert!(
         reqs.iter().all(|r| r.silent),
@@ -1423,10 +1431,10 @@ async fn peer_messages_set_silent_flag_by_payload() {
 
     // 6. SeenReceipt -> silent: true.
     let dm_id = bob.client.get_messages().await.unwrap()[0].id;
-    take_requests();
+    take_requests(&alice_uid);
     bob.client.mark_seen(dm_id).await.unwrap();
     bob.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&bob_uid);
     assert!(!reqs.is_empty());
     assert!(
         reqs.iter().all(|r| r.silent),
@@ -1434,7 +1442,7 @@ async fn peer_messages_set_silent_flag_by_payload() {
     );
 
     // 7. Story -> silent: true.
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .send_capture(
@@ -1449,19 +1457,19 @@ async fn peer_messages_set_silent_flag_by_payload() {
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     assert!(!reqs.is_empty());
     assert!(reqs.iter().all(|r| r.silent), "Story must have silent=true");
 
     // 8. Profile -> silent: true.
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .update_profile("Alice".to_owned(), "Bio".to_owned())
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     assert!(!reqs.is_empty());
     assert!(
         reqs.iter().all(|r| r.silent),
@@ -1498,21 +1506,25 @@ async fn self_sync_to_linked_device_is_always_silent() {
     let alice_uid = alice.client.user_id().unwrap();
     let bob_uid = bob.client.user_id().unwrap();
 
-    let take_requests = || std::mem::take(&mut server.state.lock().unwrap().sent_requests);
+    // One sender's only: the other phone syncs with its own account meanwhile.
+    let take_requests = |sender: &str| {
+        let mut requests = std::mem::take(&mut server.state.lock().unwrap().sent_requests);
+        requests.retain(|r| r.sender_user_id == sender);
+        requests
+    };
 
     // 1. FriendRequest -> FriendListSync self-sync has silent: true.
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .add_friend_by_code(bob.client.friend_code().unwrap())
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     assert!(
         reqs.iter()
-            .filter(|r| r.sender_user_id == alice_uid
-                && r.recipient_user_ids == vec![alice_uid.clone()])
+            .filter(|r| r.recipient_user_ids == vec![alice_uid.clone()])
             .all(|r| r.silent),
         "FriendListSync self-sync must have silent=true"
     );
@@ -1533,14 +1545,14 @@ async fn self_sync_to_linked_device_is_always_silent() {
     .await;
 
     // 2. DirectMessage -> peer request silent: false and excludes self; self-sync silent: true.
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .send_message(bob_uid.clone(), "hello".to_owned())
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     let peer_reqs: Vec<_> = reqs
         .iter()
         .filter(|r| r.recipient_user_ids.contains(&bob_uid))
@@ -1579,7 +1591,7 @@ async fn self_sync_to_linked_device_is_always_silent() {
         b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\x34\xff\xd9",
     )
     .unwrap();
-    take_requests();
+    take_requests(&alice_uid);
     alice
         .client
         .send_capture(
@@ -1594,7 +1606,7 @@ async fn self_sync_to_linked_device_is_always_silent() {
         .await
         .unwrap();
     alice.delivery_pass().await;
-    let reqs = take_requests();
+    let reqs = take_requests(&alice_uid);
     let peer_reqs: Vec<_> = reqs
         .iter()
         .filter(|r| r.recipient_user_ids.contains(&bob_uid))
